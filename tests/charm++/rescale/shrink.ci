@@ -9,6 +9,7 @@ mainmodule shrink {
   readonly CProxy_Slot slots;
   readonly int numCells;
   readonly bool startup;
+  readonly bool setClientOften;
   readonly CkGroupID mcastId;
   readonly CProxySection_Cell sectionProxy;
   message SectionMsg;
@@ -20,6 +21,8 @@ mainmodule shrink {
     entry [reductiontarget] void sum(CmiInt8 s);
     entry [reductiontarget] void sectionSum(CmiInt8 s);
     entry [reductiontarget] void ownDone();
+    entry [reductiontarget] void lateSectionSum(CmiInt8 s);
+    entry void passed();
     entry [reductiontarget] void census(int n[len], int len);
     entry [reductiontarget] void branchCount(int n);
     entry [reductiontarget] void nodeBranchCount(int n);
@@ -88,7 +91,8 @@ mainmodule shrink {
     entry void pingLate();
     entry void ping(int it);
     entry void announced(CkDataMsg *m);
-    entry void makeSection(bool cClient, bool lateClient);
+    entry void makeSection(int cClient, bool lateClient);
+    entry void dynSection(int run);
     entry void haveSection(CProxySection_Cell s);
     entry [reductiontarget] void sectionSum(CmiInt8 s);
     entry void multicast(int it);

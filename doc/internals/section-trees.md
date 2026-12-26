@@ -153,20 +153,24 @@ of the available PEs, `heirOf`, which every PE computes from the step's
 availability vector (`CkSectionsSend`). It contributes its values for the
 step (`CentralLB::RescaleSectionsArrived`) after the answer, so the rescale
 point is ordered when every record has arrived. The receiver keeps them
-packed. They count only if the sender does leave; the next step's replace
-them. A section made, given a client or used for a reduction after it was
-sent postpones the rescale point (vote entry 8), and the next step sends it
-again.
+packed, and unpacks them only in a rescale in which the sender leaves and it
+is the sender's heir: a request can be refused after its step has sent the
+records, and at the next request the heir of the same PE can be another one.
+At the rescale point a PE that leaves packs its records once more; if the
+bytes differ from those it sent (a section was made, given another client or
+used for a reduction), the point is postponed (vote entry 8), and the next
+step sends them again.
 
-After a rescale that removes PEs, `rescaleReset` runs on every PE that stays. Nothing is in flight
-then: the vote at the rescale point has found no section contribution open
+After a rescale that removes PEs, `rescaleReset` runs on every PE that stays.
+Nothing is in flight then: the vote at the rescale point has found no section contribution open
 and no entry method message (entries 2 and 6). It
 
 - unpacks the records from PEs that left into `homes` and `inherited`;
-- frees every tree entry except the current root entries, whose children and
-  local members it clears, and sets `needRebuild` to 2, so that the section's
-  next multicast builds a tree over the PEs of now. The root entry keeps the
-  member list, the reduction number and the client, whose PE is renumbered;
+- replaces each section's root entry by a new one, as a rebuild does, with
+  `needRebuild` 2, so that the section's next multicast builds a tree over the
+  PEs of now. The new entry has the old one's member list, branching factor,
+  reduction number and client, whose PE is renumbered;
+- frees every other tree entry;
 - clears `seqTo` and `seqFrom`, which are keyed by PE number;
 - adds 1 to `_ckSectionEpoch`, the number of rescales that removed PEs. A PE
   that joins gets the number from PE 0.
@@ -174,8 +178,11 @@ and no entry method message (entries 2 and 6). It
 `sectionsRefusingRemoval` counts the sections that cannot be kept, and the
 request is refused at its step ([combo P49],
 [feature-combinations.md](feature-combinations.md)): group sections, whose
-member list is PE numbers, cross-array sections, and sections homed on a PE
-that leaves whose client is a C function there.
+member list is PE numbers, cross-array sections, and sections whose client
+runs on a PE that is unavailable at the step (a C function there, or an entry
+method of one group branch, nodegroup branch or chare there; `clientStays`).
+It is refused too on any PE that has made a CkDyn section ([ckdyn.md](ckdyn.md),
+"Sections"): `CkDynMgr`'s table and its section ids hold PE numbers.
 
 A member's cookie names a tree entry that is gone. The cookie holds the epoch
 it was made in, and `contribute` aborts when that is not the present one: the

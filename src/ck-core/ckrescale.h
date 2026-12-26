@@ -124,16 +124,18 @@ void _ckRescaleOrderRequestPoint(const CkCallback &done, const std::vector<char>
 // Converse persistent channel ends.
 void _ckRescaleRefusedState(int *counts);
 // CkMulticastMgr's sections homed on this PE that a rescale cannot carry over
-// when only the PEs with a nonzero stays do. atPoint: at the rescale point, also
-// those that changed after CkSectionsSend.
-int CkSectionsRefusingRemoval(const std::vector<char> &stays, bool atPoint);
+// when only the PEs with a nonzero stays do, and the CkDyn sections made here.
+int CkSectionsRefusingRemoval(const std::vector<char> &stays);
+// Nonzero if this PE's sections have changed since CkSectionsSend sent them.
+int CkSectionsChanged();
+// ckdyn.C: the entries of this PE's table of CkDyn sections, which hold PE numbers.
+int CkDynSectionsMade();
 // On every PE at the end of a step that carries a request that removes PEs, with
 // the step's availability vector. An unavailable PE sends its sections to the PE
 // that has them if it leaves; arrived is sent as many times as this returns.
 int CkSectionsSend(const std::vector<char> &avail, const CkCallback &arrived);
-// On every PE that stays, after a rescale that changed the oldPes PEs: whether
-// some left, and the number that joined.
-void CkSectionRescaleReset(int oldPes, bool removed, int joined);
+// On every PE that stays, after a rescale that changed the oldPes PEs.
+void CkSectionRescaleReset(int oldPes);
 // What a PE that joins needs to know of the sections.
 void CkPupSectionHomes(PUP::er &p);
 // This PE has just joined and is unpacking the state of the running job.

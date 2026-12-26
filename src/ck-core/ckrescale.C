@@ -136,7 +136,8 @@ void pointCheck(long *v) {
   v[8] = g_changes ? (long)qd->getCreated() : 0;
   v[9] = g_changes ? (long)qd->getProcessed() : 0;
   v[10] = g_changes && qd->active();
-  v[11] = g_removes ? CkSectionsRefusingRemoval(g_keep, true) : 0;
+  v[11] = g_removes ? CkSectionsRefusingRemoval(g_keep) : 0;
+  if (g_leaves) v[11] += CkSectionsChanged();
   // One can have arrived after the step counted them.
   char what[128];
   long buffered = 0;
@@ -357,7 +358,6 @@ void _ckRescaleStateHandler(void *msg) {
 }
 
 void CkRescaleResume() {
-  const bool removed = g_removes;
   g_changes = g_removes = g_leaves = false;
   const bool joined = CmiRescaleFirstPass() == CmiRescalePass();
   if (CmiRescaleMembershipChanged()) {
@@ -384,8 +384,7 @@ void CkRescaleResume() {
     g_waitingDone.rescaleRenumber();
   }
   CkReductionRescaleReset();
-  if (CmiRescaleMembershipChanged())
-    CkSectionRescaleReset(g_oldCount, removed, CkNumPes() - CmiRescaleKeptNodes());
+  if (CmiRescaleMembershipChanged()) CkSectionRescaleReset(g_oldCount);
   g_notices = 1;
   CkLocationRescaleReset();
   if (CkMyPe() == 0 && CmiRescaleKeptNodes() < CkNumPes()) sendState();

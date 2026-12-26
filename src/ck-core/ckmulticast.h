@@ -54,6 +54,8 @@ class CkMulticastMgr: public CkDelegateMgr
         std::map<std::pair<int, void *>, mCastRoot *> inherited;
         /// Packed records from PEs that may leave (recvRecords)
         std::map<int, std::vector<char> > records;
+        std::vector<char> sentRecords;  // what sendRecords last sent
+        std::vector<char> packRecords() const;
         std::unordered_set<mCastEntry *> entries;
         mCastEntry *keepEntry(mCastEntry *e) { entries.insert(e); return e; }
         void setProxyCookie(CkSectionInfo &c, mCastEntry *entry);
@@ -78,7 +80,8 @@ class CkMulticastMgr: public CkDelegateMgr
 	}
 
         // ------------------------- Rescale (doc/internals/section-trees.md) ------------------------
-        int sectionsRefusingRemoval(const std::vector<char> &stays, bool atPoint) const;
+        int sectionsRefusingRemoval(const std::vector<char> &stays) const;
+        bool sectionsChanged() const { return packRecords() != sentRecords; }
         int sendRecords(const CkCallback &arrived);
         /// entry
         void recvRecords(int srcPe, const std::vector<char> &bytes, const CkCallback &arrived);

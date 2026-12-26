@@ -52,9 +52,22 @@
  * refused for a group section, and for such a client if the home leaves; then
  * no PE leaves.
  *
+ * -cclient=fn: as -cclient, with the client that takes a function and a parameter.
+ * -client=<pe> with a request that drops the PE must be refused too.
+ *
  * -lateclient, with -homed: in the first step that carries a request, the home
- * sets the client again before each message it takes, so after it has sent
- * the section to the PE that takes it over. The rescale point must be postponed once.
+ * sets another client before each message it takes, so after it has sent
+ * the section to the PE that takes it over. The rescale point must be
+ * postponed once, and the results must then go to that client.
+ *
+ * -refusedfirst, with -lateclient and +rescale_max_postponements 1: the first
+ * request is refused after the home has sent its sections; the rest must work.
+ *
+ * -setclient: the last PE sets the client again before each multicast.
+ *
+ * -dyn: Main makes a CkDyn section when it makes the first request, which must
+ * be refused if it drops PEs. If not, a section id made at the end on the last
+ * PE, which joined, must be of the same run as one made on PE 0.
  *
  * -stale: as -section, and after the first rescale the members contribute
  * without a multicast, which must abort.
@@ -87,6 +100,7 @@
  * and the message must arrive.
  */
 #include "ckmulticast.h"
+#include "ckdyn.h"
 #include "shrink.decl.h"
 #include <algorithm>
 #include <cstring>
@@ -103,6 +117,7 @@
 /* readonly */ CProxy_Slot slots;
 /* readonly */ int numCells;
 /* readonly */ bool startup;
+/* readonly */ bool setClientOften;
 /* readonly */ CkGroupID mcastId;
 /* readonly */ CProxySection_Cell sectionProxy;
 
@@ -129,6 +144,14 @@ static int latesPerRound(int pe) { return pe == 1 && CkNumPes() > 2 ? 1 + MORE_L
 
 static void directReply(void *main, void *m);
 static void sectionSumHere(void *m);
+
+// A section of an element that does not exist, so that no Cell gets its messages.
+static CkDynSectionID dynSection() {
+  const int index = numCells;
+  CkDynSectionID sid;
+  CkDynSectionCreateArray(((CkGroupID)cells.ckGetArrayID()).idx, 1, 1, &index, 2, nullptr, &sid);
+  return sid;
+}
 
 class SectionMsg : public CkMcastBaseMsg, public CMessage_SectionMsg {
 public:
@@ -157,7 +180,9 @@ class Main : public CBase_Main {
   CProxy_Worker worker;
   bool quiet = false, chain = false, run = false, section = false, fixed = false, early = false, gotEarly = false;
   bool again = false, cookiesOld = true;
-  bool stale = false, groupSection = false, own = false, cClient = false, lateClient = false;
+  bool stale = false, groupSection = false, own = false, lateClient = false;
+  bool late = false, refusedFirst = false, dyn = false;
+  int cClient = 0;  // 1: a CkCallback of a C function, 2: function and parameter
   int homePe = -1, clientPe = -1;
   CProxySection_Branch branchSection;
 
@@ -222,7 +247,23 @@ public:
         continue;
       }
       if (!strcmp(m->argv[i], "-cclient")) {
-        cClient = true;
+        cClient = 1;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-cclient=fn")) {
+        cClient = 2;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-refusedfirst")) {
+        refusedFirst = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-setclient")) {
+        setClientOften = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-dyn")) {
+        dyn = true;
         continue;
       }
       if (!strncmp(m->argv[i], "-chare=", 7)) {
@@ -254,6 +295,7 @@ public:
     demands = CProxy_Demand::ckNew(DEMANDS);
     if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
     if (fixed) CProxy_Fixed::ckNew();
+    if (dyn) CkDynCreateManagers();
     if (section && homePe < 0) {
       sectionProxy = CProxySection_Cell::ckNew(cells, 0, numCells - 1, 2);
       sectionProxy.ckSectionDelegate(CProxy_CkMulticastMgr(mcastId).ckLocalBranch());
@@ -289,8 +331,8 @@ public:
                 lateNodePings, (int)made);
       if (numProps != PROPS * CkNumPes())
         CkAbort("shrink: %d Props, expected %d\n", numProps, PROPS * CkNumPes());
-      CkPrintf("shrink: PASSED, %d PEs at the end\n", CkNumPes());
-      CkExit();
+      if (dyn) branches[CkNumPes() - 1].dynSection(dynSection().reserved);
+      else passed();
       return;
     }
     if (made <= carried) {  // the first time before any rescale
@@ -350,9 +392,15 @@ public:
     nodeBranches.ping(it);
   }
 
+  void passed() {
+    CkPrintf("shrink: PASSED, %d PEs at the end\n", CkNumPes());
+    CkExit();
+  }
+
   void request() {
     std::vector<char> keep(CkNumPes(), 1);
     const Change &c = lists[requested++];
+    if (dyn && !c.leave.empty()) dynSection();
     for (int pe : c.leave) keep.at(pe) = 0;
     expectPes = CkNumPes() - c.leave.size() + c.join;
     CkRescaleRequest(expectPes, keep.data(),
@@ -380,7 +428,14 @@ public:
     part();
   }
 
+  // -lateclient
+  void lateSectionSum(CmiInt8 s) {
+    late = true;
+    sectionSum(s);
+  }
+
   void sectionSum(CmiInt8 s) {
+    if (lateClient && carried > 0 && !late) CkAbort("shrink: the section has its old client\n");
     CmiInt8 expected = 0;
     for (int i = 0; i < numCells; i += 2) expected += valueAfter(i, it);
     if (s != expected)
@@ -485,6 +540,14 @@ public:
     const CkRescaleReply r = *(CkRescaleReply *)m->getData();
     delete m;
     CkPrintf("shrink: request %d: %s\n", r.seq, r.text);
+    if (refusedFirst) {
+      if (r.outcome != CK_RESCALE_REFUSED) CkAbort("shrink: the first request was not refused\n");
+      refusedFirst = lateClient = false;
+      expectPes = CkNumPes();
+      lists.erase(lists.begin());
+      requested = heardFrom = 0;
+      return;
+    }
     const std::vector<int> &leave = lists.at(carried).leave;
     if (std::find(leave.begin(), leave.end(), workerPe) != leave.end()) {
       if (r.outcome != CK_RESCALE_REFUSED || !strstr(r.text, "singleton chare"))
@@ -495,10 +558,13 @@ public:
       return;
     }
     const bool homeLeaves = std::find(leave.begin(), leave.end(), homePe) != leave.end();
-    if ((cClient && homeLeaves) || groupSection || fixed) {
+    const bool clientLeaves = std::find(leave.begin(), leave.end(), clientPe) != leave.end();
+    const bool dynRefused = dyn && !leave.empty();
+    if ((cClient && homeLeaves) || clientLeaves || dynRefused || groupSection || fixed) {
       if (r.outcome != CK_RESCALE_REFUSED ||
           !strstr(r.text, !fixed ? "[combo P49]" : "Fixed does not support that: it is fixed"))
         CkAbort("shrink: the request was not refused for the section or the group\n");
+      if (dynRefused) return passed();  // its section's member does not exist: never quiet
       expectPes = CkNumPes();
       lists.clear();
       requested = 0;
@@ -529,6 +595,10 @@ public:
 };
 
 static void directReply(void *main, void *m) { ((Main *)main)->replyNow((CkDataMsg *)m); }
+
+static void sectionSumFn(CkSectionInfo, void *, int, void *data) {
+  mainProxy.sectionSum(*(CmiInt8 *)data);
+}
 
 static void sectionSumHere(void *m) {
   mainProxy.sectionSum(*(CmiInt8 *)((CkReductionMsg *)m)->getData());
@@ -767,7 +837,7 @@ public:
   }
   // -lateclient
   static void setClient(void *) {
-    CkCallback cb(CkReductionTarget(Main, sectionSum), mainProxy);
+    CkCallback cb(CkReductionTarget(Main, lateSectionSum), mainProxy);
     CProxy_CkMulticastMgr(mcastId).ckLocalBranch()->setReductionClient(sectionProxy, &cb);
   }
   static void stepDone() {
@@ -776,14 +846,20 @@ public:
     if (++steps == 1) handle = CcdCallOnConditionKeep(CcdSCHEDLOOP, setClient, nullptr);
     if (steps == 2) CcdCancelCallOnConditionKeep(CcdSCHEDLOOP, handle);
   }
-  void makeSection(bool cClient, bool lateClient) {
+  void dynSection(int run) {
+    if (::dynSection().reserved != run)
+      CkAbort("shrink: PE %d makes CkDyn section ids of another run than PE 0\n", CkMyPe());
+    mainProxy.passed();
+  }
+  void makeSection(int cClient, bool lateClient) {
     if (lateClient) LBManager::Object()->AddMigrationDoneFn(stepDone);
     CkMulticastMgr *mgr = CProxy_CkMulticastMgr(mcastId).ckLocalBranch();
     CProxySection_Cell s = CProxySection_Cell::ckNew(cells, 0, numCells - 1, 2);
     s.ckSectionDelegate(mgr);
     CkCallback cb(CkReductionTarget(Main, sectionSum), mainProxy);
-    if (cClient) cb = CkCallback(sectionSumHere);
-    mgr->setReductionClient(s, &cb);
+    if (cClient == 1) cb = CkCallback(sectionSumHere);
+    if (cClient == 2) mgr->setReductionClient(s, sectionSumFn);
+    else mgr->setReductionClient(s, &cb);
     thisProxy.haveSection(s);
   }
   // A PE that joins gets PE 0's copy.
@@ -792,6 +868,10 @@ public:
   void multicast(int it) {
     SectionMsg *m = new SectionMsg;
     m->it = it;
+    if (setClientOften) {
+      CkCallback cb(CkReductionTarget(Main, sectionSum), mainProxy);
+      CProxy_CkMulticastMgr(mcastId).ckLocalBranch()->setReductionClient(sectionProxy, &cb);
+    }
     sectionProxy.section(m);
   }
   void pingLate() {

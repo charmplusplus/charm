@@ -566,20 +566,30 @@ void CkCallbackInit() {
   CpvAccess(nextThreadCB)=1;
 }
 
-void CkCallback::rescaleRenumber() {
-  int *pe = nullptr;
-  switch (type) {
-  case resumeThread: pe = &d.thread.onPE; break;
-  case callCFn: pe = &d.cfn.onPE; break;
-  case sendChare: case isendChare: pe = &d.chare.id.onPE; break;
-  case sendGroup: case isendGroup:
-  case sendNodeGroup: case isendNodeGroup: pe = &d.group.onPE; break;
-  case sendFuture: pe = &d.future.fut.pe; break;
-  default: return;  // names no PE
+// Where cb holds a PE number, or nullptr.
+static int *peField(CkCallback &cb) {
+  switch (cb.type) {
+  case CkCallback::resumeThread: return &cb.d.thread.onPE;
+  case CkCallback::callCFn: return &cb.d.cfn.onPE;
+  case CkCallback::sendChare: case CkCallback::isendChare: return &cb.d.chare.id.onPE;
+  case CkCallback::sendGroup: case CkCallback::isendGroup:
+  case CkCallback::sendNodeGroup: case CkCallback::isendNodeGroup: return &cb.d.group.onPE;
+  case CkCallback::sendFuture: return &cb.d.future.fut.pe;
+  default: return nullptr;
   }
-  // The id that ckNew returns has -(PE+1).
+}
+
+int CkCallback::rescalePe() const {
+  const int *pe = peField(const_cast<CkCallback &>(*this));
+  if (pe == nullptr) return -1;
+  return *pe < 0 ? -*pe - 1 : *pe;  // the id that ckNew returns has -(PE+1)
+}
+
+void CkCallback::rescaleRenumber() {
+  int *pe = peField(*this);
+  if (pe == nullptr) return;
   const bool isVirtual = *pe < 0;
-  const int now = CmiRescaleNewNode(isVirtual ? -*pe - 1 : *pe);
+  const int now = CmiRescaleNewNode(rescalePe());
   if (now < 0) type = invalid;
   else *pe = isVirtual ? -now - 1 : now;
 }

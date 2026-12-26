@@ -5,6 +5,7 @@
 #include "ckdyn-impl.h"
 #include "register.h"
 #include "ckcheckpoint.h"
+#include "ckrescale.h"
 #include "LBManager.h"
 #include "spanningTree.h"
 #include "conv-ccs.h"
@@ -1718,13 +1719,17 @@ extern "C" int CkDynGetReductionNumber(const CkDynTarget *t) {
 
 CkDynMgr::CkDynMgr() {}
 CkDynMgr::CkDynMgr(CkMigrateMessage *m) : CBase_CkDynMgr(m) {}
-/* Only a checkpoint packs this group, so unpacking means a restart. With a
+/* Unpacking means a restart, except on a PE that joins a running job. With a
    different PE count every branch is unpacked from PE 0's bytes, which hold
    the same count. */
 void CkDynMgr::pup(PUP::er &p) {
   CBase_CkDynMgr::pup(p);
   p | restarts;
-  if (p.isUnpacking()) restarts++;
+  if (p.isUnpacking() && !_ckRescaleJoining()) restarts++;
+}
+
+int CkDynSectionsMade() {
+  return _ckdynMgrGID.isZero() ? 0 : (int)CProxy_CkDynMgr(_ckdynMgrGID).ckLocalBranch()->sections.size();
 }
 
 void CkDynMgr::checkRun(const CkDynSectionID &sid, const char *what) const {
