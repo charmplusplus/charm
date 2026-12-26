@@ -237,12 +237,17 @@ survival, single-trigger resume, and post-resume message delivery;
 `LBManager::syncResumeSteps()` across element modes, manual `CkStartLB`,
 `TreeLB` (`3level.json` and default 3-level tree), `+LBPeerDecision`,
 `+LBForceBatches`, `DistributedLB`, and `DiffusionLB`, both under the default
-and under `+LBNoSyncResume`. Its `-hold 0` rows (two processes; GreedyCentralLB
-with every element calling AtSync and with a single trigger, TreeLB's default
-tree, DiffusionLB) check the resume on every PE: the elements on PE 0 hold the
-moves of step 0 with `ReadyMigrate(false)`, and at quiescence the most steps
-any PE has resumed (`LBManager::resumeEpoch`) must be 0 while some PE holds a
-move (`CkReportHeldLBMoves`), and 1 under `+LBNoSyncResume`.
+and under `+LBNoSyncResume`. Its `-hold 0` rows (one process x 4 PEs and 2 x 2;
+GreedyCentralLB with every element calling AtSync and with a single trigger,
+TreeLB, DiffusionLB) check the resume on every PE: the elements on PE 0 hold
+the moves of step 0 with `ReadyMigrate(false)`, and at quiescence the
+destination of each held move must not have resumed step 0
+(`LBManager::resumeEpoch`, per PE) in either mode, and the most steps any PE
+has resumed must be 0, or 1 under `+LBNoSyncResume`. Under `+LBNoSyncResume`
+the destination check is what tests a balancer's arrival counts (DiffusionLB's
+`arrivalsByRank`, read only in that mode). DistributedLB cannot run `-hold`:
+it starts its own quiescence detection inside the step, and one detection
+runs every pending callback.
 
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the

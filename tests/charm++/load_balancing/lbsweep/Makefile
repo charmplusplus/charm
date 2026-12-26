@@ -368,6 +368,22 @@ test: lbsweep sync_resume_check
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 4 +LBSyncResume +balancer RotateLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 4 -setasync 1 +balancer GreedyCentralLB)
 	$(call src_aborts,-mode 0 -steps 4 -setasync 1 +LBNoSyncResume +balancer GreedyCentralLB,CkLBSetAsync(true) cannot be combined with +LBNoSyncResume \[combo M93\])
+	# -hold 0: the Work elements on PE 0 hold the moves of step 0 with
+	# ReadyMigrate(false). At quiescence some element on PE 0 must hold a move,
+	# the destination of each held move must not have resumed step 0, and no
+	# PE may have; under +LBNoSyncResume some PE must have. One process x 4 PEs
+	# in the one-process run, 2 x 2 in the two-process run (where TreeLB's
+	# default tree balances step 0 within each process). CentralLB with the
+	# single trigger (mode 4) and with every element calling AtSync; TreeLB;
+	# DiffusionLB, whose step ends on DistBaseLB's move ledger by default and
+	# on arrival counts under +LBNoSyncResume.
+	$(call run, ./sync_resume_check +p4 -mode 4 -steps 3 -expectsync 3 -hold 0 +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer TreeLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer TreeLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer DiffusionLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer DiffusionLB)
 ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	# -stall 1: element 0 holds its move with ReadyMigrate(false); the stall
 	# reports of PE 0 (the held move) and PE 1 (the missing arrival) must print.
@@ -540,19 +556,6 @@ ifneq ($(RUN_PROCS),)
 	# together, including subtree steps.
 	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +balancer TreeLB)
 	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer TreeLB)
-	# -hold 0: the Work elements on PE 0 hold the moves of step 0 with
-	# ReadyMigrate(false). At quiescence some PE must hold a move and no PE may
-	# have resumed step 0; under +LBNoSyncResume some PE must have. CentralLB
-	# with the single trigger (mode 4) and with every element calling AtSync;
-	# TreeLB's default tree, where step 0 is balanced within each process;
-	# DiffusionLB, whose step ends on DistBaseLB's move ledger.
-	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 4 -steps 3 -expectsync 3 -hold 0 +balancer GreedyCentralLB)
-	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer GreedyCentralLB)
-	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer GreedyCentralLB)
-	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer TreeLB)
-	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer TreeLB)
-	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer DiffusionLB)
-	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer DiffusionLB)
 ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	for m in 0 1 2 3 4 5 6 7; do \
 	  $(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode $$m -steps 4 -expectsync 4 +balancer RotateLB) || exit 1; \
