@@ -628,15 +628,16 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# from before the passes) ends step 0 at 1.275 with 56 migrations and
 	# prints no pass line. Four passes end step 0 at 1.125 with 86, where one
 	# pass needs a second step to reach 1.200; pass 4 moves nothing. The
-	# lines of the four passes pin each pass's largest load, cut and objects
-	# handed on (a cut that rose would show here). Objects received in a pass
-	# are handed on in a later one, and their final holder places some for
-	# an origin that is not its neighbour. With +LBDiffusionPasses 2 the cap
-	# stops step 0 at pass 2 (1.200). The same path with two PEs per process
-	# (-map spread) gives the same passes; the placements the origins
-	# receive then name PEs that are not the process's first, which a
-	# relay's token must carry through. The step 0 lines were the same in 30
-	# runs, half with +randomized_msgq.
+	# lines of the four passes pin each pass's largest load and objects handed
+	# on, and the cut in bytes must not rise from one pass to the next (the
+	# byte count itself is not pinned: message sizes differ by platform).
+	# Objects received in a pass are handed on in a later one, and their final
+	# holder places some for an origin that is not its neighbour. With
+	# +LBDiffusionPasses 2 the cap stops step 0 at pass 2 (1.200). The same
+	# path with two PEs per process (-map spread) gives the same passes; the
+	# placements the origins receive then name PEs that are not the process's
+	# first, which a relay's token must carry through. The step 0 lines were
+	# the same in 30 runs, half with +randomized_msgq.
 	$(RUN_PROCS8) $(call run, ./lbsweep +p8 $(path8) +LBDiffusionPasses 1 +LBDebug 2) > passes.out 2>&1 || { cat passes.out; exit 1; }
 	cat passes.out
 	grep -q "process 3: load [0-9.]*, neighbours 2 4$$" passes.out
@@ -645,10 +646,11 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS8) $(call run, ./lbsweep +p8 $(path8) +LBDebug 2) > passes.out 2>&1 || { cat passes.out; exit 1; }
 	cat passes.out
 	grep -q "^lbsweep: step 0 (improve): max/avg 1.500 -> 1.125, global bound 1.000, migrations 86 of 160$$" passes.out
-	grep -q "step 0 pass 1: largest process 1.275000 of the mean, cut 3072 bytes, 56 object(s) handed on$$" passes.out
-	grep -q "step 0 pass 2: largest process 1.200000 of the mean, cut 3072 bytes, 30 object(s) handed on$$" passes.out
-	grep -q "step 0 pass 3: largest process 1.125000 of the mean, cut 3072 bytes, 7 object(s) handed on$$" passes.out
-	grep -q "step 0 pass 4: largest process 1.125000 of the mean, cut 3072 bytes, 0 object(s) handed on$$" passes.out
+	grep -q "step 0 pass 1: largest process 1.275000 of the mean, cut [0-9]* bytes, 56 object(s) handed on$$" passes.out
+	grep -q "step 0 pass 2: largest process 1.200000 of the mean, cut [0-9]* bytes, 30 object(s) handed on$$" passes.out
+	grep -q "step 0 pass 3: largest process 1.125000 of the mean, cut [0-9]* bytes, 7 object(s) handed on$$" passes.out
+	grep -q "step 0 pass 4: largest process 1.125000 of the mean, cut [0-9]* bytes, 0 object(s) handed on$$" passes.out
+	awk '/step 0 pass [0-9]+: largest process/ { for (i = 1; i <= NF; i++) if ($$i == "cut") c[++n] = $$(i + 1) } END { if (n != 4) exit 1; for (i = 2; i <= n; i++) if (c[i] + 0 > c[i - 1] + 0) exit 1 }' passes.out || { echo "lbsweep: the cut rose between passes, or a pass line is missing"; exit 1; }
 	grep -q "step 0: 4 pass(es), stop nomove, kept pass 4: largest process 1.125000 of the mean (pass 1 1.275000)$$" passes.out
 	grep -q "hands on [0-9]* object(s) received in earlier passes$$" passes.out
 	grep -q "placement(s) to process [0-9]* (not a neighbour)$$" passes.out
