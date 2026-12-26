@@ -12336,9 +12336,9 @@ it is when they ask.
 - Owner calls may continue in ``ckJustMigrated`` and ``ResumeFromSync``,
   except ``destroy``: an owner that migrated at the step destroys no region or
   counter (by ``destroy``, by assigning over the handle, or by its handle's
-  destructor) between its arrival and its ``ResumeFromSync``,
-  ``ckJustMigrated`` included, since an origin may not have the new access
-  yet; that aborts, naming the owner and the call. Destroy before ``AtSync``,
+  destructor) between its arrival and its ``ResumeFromSync``, its ``pup``
+  and ``ckJustMigrated`` included, since an origin may not have the new
+  access yet; that aborts, naming the owner and the call. Destroy before ``AtSync``,
   or from ``ResumeFromSync`` on. Deleting the element there (``ckDestroy``)
   aborts too, naming it. Destroying its whole array there is allowed only
   when the array's elements hold no targets of other objects' regions or

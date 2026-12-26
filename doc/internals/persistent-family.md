@@ -471,9 +471,14 @@ check the owner call, and start the teardown:
    is gone (`handleGone`), and counts one processed.
 
 Converse's counter destroy completes after the regions paired with the
-counter in `CmiTargetMake` are destroyed, which gives the rule that a
-counter's destroy completes after its regions'; until then the counter's
-destroy also holds its quiescence count. A reply that answers no
+counter in `CmiTargetMake` are destroyed (by `makeTarget`, and again from
+each region's `counterIds` at a migrated owner's arrival, Owner migration
+step 4), which gives the rule that a counter's destroy completes after its
+regions'; until then the counter's destroy also holds its quiescence count.
+`regionLanded` reads the landed count of every counter in `counterIds` that
+is still in the owner record, so it relies on this pairing: a counter whose
+Converse destroy has completed is still in the record until its done
+callback runs. A reply that answers no
 waiting teardown (the origin's array was destroyed on the owner's PE since,
 `CkPersistentArrayGone`) is dropped, with its counts.
 
@@ -1183,11 +1188,23 @@ details 5.1). The steps:
    destroyed channel, so a pup may call it on every unpack.
 4. **The access update** (`CkPersistentArrived`). Every region and counter
    whose id travelled must have arrived, and every region of user memory must
-   have been reopened, or the migration aborts. Then each origin object in the
+   have been reopened, or the migration aborts. `sendUpdates` first pairs
+   each region again with every counter in its `counterIds` still in the
+   record (`CmiTargetMake` with `CMI_PIECE_ALL`; the target is not used),
+   also when no origin record names the pair any more because the origins'
+   array was destroyed (`CkPersistentArrayGone` erased the records): without
+   it the counter's Converse destroy completes at once and frees the Converse
+   counter that the region's later destroy reads (`regionLanded`;
+   `region_pairs`). For a device region the call also exports the region's
+   IPC handle when the process has the shared counter area, and marks the
+   counter to flush the device's network writes when it fires, as
+   `makeTarget` did before the migration and as the calls for the origin
+   records do. Then each origin object in the
    records gets one `OpUpdate` (`sendUpdates`) with the new epoch, the owner's
    PE and incarnation and, per target, a `CmiTarget` made from the new region
-   and counter (`CmiTargetMake`, which pairs them in Converse again); the
-   objects other than the owner itself are entered in `acksWaiting` (a hash
+   and counter (`CmiTargetMake`; the pairing above has paired every region
+   and counter an origin record names, so this call only makes the target);
+   the objects other than the owner itself are entered in `acksWaiting` (a hash
    set by object, `CkObjIdHash`: one lookup per acknowledgement), and the
    owner's own targets are updated at once (`toSelf`). At the origin
    (`handleUpdate`) each key's entry is found or created and takes the access
@@ -1221,14 +1238,19 @@ the old PE, against the new counter, whose landed count started at 0
 (`CmiCounterCreateFrom`), and its entry, `Destroyed`, would refuse the update
 that follows; the owner's destroy would then wait forever. So an owner that
 migrated at a step makes no destroy between its arrival and its
-`ResumeFromSync`, `ckJustMigrated` included. `CkPersistentArrived` sets the
-record's `stepArrived` when the owner brought live regions or counters;
+`ResumeFromSync`, its `pup` and `ckJustMigrated` included. The record's
+`arrived` is set during the element's `pup` (`pupOwnerSection`, before the
+element's own data) until `CkPersistentArrived`, which sets `stepArrived`
+when the owner brought live regions or counters;
 `CkPersistentResumeFromSync`, called by `ckResumeFromSync` before the
-element's `ResumeFromSync`, clears it. While it is set, `CkRegion::destroy`,
-`CkCounter::destroy` and the release of a live handle (assigning over it, its
+element's `ResumeFromSync`, clears `stepArrived`. While either is set,
+`CkRegion::destroy`, `CkCounter::destroy` and the release of a live handle (assigning over it, its
 destructor) abort with a message naming the owner and the call
 (`checkNotArriving`; `region_errors destroy_justmigrated`,
-`release_justmigrated`; `destroy_resumed` destroys from `ResumeFromSync`).
+`release_justmigrated`, `destroy_in_pup`, `release_in_pup`;
+`destroy_resumed` destroys from `ResumeFromSync`). A destroy in the `pup`
+that waits for no origin would also complete at once and free a Converse
+region or counter that `sendUpdates` then passes to `CmiTargetMake`.
 At a step resumed together every acknowledgement has come before any
 `ResumeFromSync`; an owner whose only origin is itself sends no update that
 can be overtaken.
@@ -1466,9 +1488,9 @@ prints a warning: a put lands without a message and is not recorded.
   migration's pack, at a step not resumed together, aborts the migration
   (Synchronized resume).
 - A destroy by an owner between its arrival at a step and its
-  `ResumeFromSync` aborts (Q36, Owner migration); its deletion there is
-  allowed, and its destroys send their detaches once every origin has
-  acknowledged the access update.
+  `ResumeFromSync`, its `pup` included, aborts (Q36, Owner migration); its
+  deletion there is allowed, and its destroys send their detaches once every
+  origin has acknowledged the access update.
 - The `.local` part of the owner's check and of a counter's destroy is
   inexact. `counterLanded` compares `CmiCounterLanded`, which counts every
   contribution and every `.local` completion together, with the origins'
@@ -1694,4 +1716,8 @@ and under 13 ns between processes on Anvil.
   `region_sdag`, `region_qd`, `region_errors` (with the deletion aborts),
   `region_ckpt`, `region_bound`, `region_arraygone` (arrays destroyed whole),
   `region_migrate` (migrations at steps, with `-measure`), `region_contents`,
-  `region_holds` (step holds). `benchmarks/charm++/persistent`: `putcost`.
+  `region_holds` (step holds), `region_pairs` (a counter's destroy after its
+  regions' once the owner migrated with no origin record of the pair left;
+  `mixed_origins`: a record left for the region and another counter;
+  `-device`: the region is a device region, under the mock device).
+  `benchmarks/charm++/persistent`: `putcost`.
