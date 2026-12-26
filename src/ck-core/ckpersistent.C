@@ -3095,15 +3095,38 @@ StepHold stepHoldCause(const CkPersistentObj* po, char* buf, size_t n) {
 // What makes an owner not quiet when it is packed at its load-balancing step,
 // or null: a destroy in progress, or a cause of a step hold that arose after
 // the hold was checked (in ckAboutToMigrate).
+// A destroy in progress of po's, in words: a counter's destroy ends only
+// after the destroys of the regions whose targets name it, so a live such
+// region is named.
+void destroyText(const CkPersistentObj* po, char* buf, size_t n) {
+  for (const auto& c : po->counters) {
+    if (c.second->state == CkPersistentState::Live) continue;
+    for (const auto& r : po->regions) {
+      const std::vector<uint32_t>& ids = r.second->counterIds;
+      if (r.second->state == CkPersistentState::Live && std::find(ids.begin(), ids.end(), c.first) != ids.end()) {
+        snprintf(buf, n,
+                 "a destroy is in progress: that of its counter %u, which waits for the destroy of its region %u, "
+                 "whose targets name it; destroy that region before the migration, or together with the counter",
+                 c.first, r.first);
+        return;
+      }
+    }
+  }
+  snprintf(buf, n, "a destroy is in progress (of one of its regions or counters)");
+}
+
 const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
-  if (destroyInProgress(po)) return "a destroy is in progress";
+  if (destroyInProgress(po)) {
+    destroyText(po, buf, n);
+    return buf;
+  }
   return ownerHoldCause(po, buf, n) != StepHold::None ? buf : nullptr;
 }
 
 // Aborts when the owner is not quiet (ownerNotQuiet) at its pack; cell: the
 // matrix cell of the migration (M4 at a step; P3, M24 or M40 outside one).
 void abortIfNotQuiet(const CkPersistentObj* po, const char* cell) {
-  char b[96], why[160];
+  char b[96], why[256];
   if (const char* w = ownerNotQuiet(po, why, sizeof(why)))
     CkAbort("Migration of %s: %s [combo %s]. A destroy in progress at a load-balancing step aborts the migration "
             "of an element that owns regions or counters (outside a step, under +region_messages, it delays it); "
@@ -3456,24 +3479,7 @@ void stepHoldSoon(CkPersistentObj* po) {
 // stepHoldCause does not describe.
 void holdText(const CkPersistentObj* po, char* buf, size_t n) {
   buf[0] = '\0';
-  if (po->heldAsync && destroyInProgress(po)) {
-    // a counter's destroy ends only after the destroys of the regions naming it
-    for (const auto& c : po->counters) {
-      if (c.second->state == CkPersistentState::Live) continue;
-      for (const auto& r : po->regions) {
-        const std::vector<uint32_t>& ids = r.second->counterIds;
-        if (r.second->state == CkPersistentState::Live && std::find(ids.begin(), ids.end(), c.first) != ids.end()) {
-          snprintf(buf, n,
-                   "the destroy of its counter %u, which waits for the destroy of its region %u, whose targets "
-                   "name it; destroy that region before the migration, or together with the counter",
-                   c.first, r.first);
-          return;
-        }
-      }
-    }
-    snprintf(buf, n, "a destroy of one of its regions or counters is in progress");
-    return;
-  }
+  if (po->heldAsync && destroyInProgress(po)) return destroyText(po, buf, n);
   if (stepHoldCause(po, buf, n) == StepHold::None) snprintf(buf, n, "nothing now; released at the next check");
 }
 
@@ -3488,7 +3494,7 @@ void stepHoldPoll(void*, double) {
     p.stepWarned = now;
     std::string list;
     for (size_t k = 0; k < p.stepHeld.size() && k < 3; k++) {
-      char b[96], why[200], line[400];
+      char b[96], why[256], line[480];
       CkPersistentObj* po = p.stepHeld[k];
       holdText(po, why, sizeof(why));
       snprintf(line, sizeof(line), "%s%s%s, for %.0f s: %s", k > 0 ? "; " : "", describe(po->self, b, sizeof(b)),
