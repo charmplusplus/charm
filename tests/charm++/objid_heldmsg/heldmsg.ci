@@ -35,6 +35,11 @@ mainmodule heldmsg {
     entry void sendWhileLanding(int idx, bool bound);
     entry void letItLand();
     entry void checkBoth(int idx);
+    // refused: a bound insertion while its sibling arrives from another process
+    entry void placeAcross(int idx, int to);
+    entry void waitPacking(int idx, int to);
+    entry void insertAhead(int idx, int from);
+    entry void aheadDone(int from);
     // bound
     entry void sendToSib(int idx);
   };

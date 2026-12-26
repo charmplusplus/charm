@@ -7919,7 +7919,10 @@ permissible to bind arrays of different types or of the same type. It is
 also permissible to have different numbers of elements in the arrays,
 although elements of A which have no corresponding element in B obey no
 special semantics. Any method may be used to create the elements of any
-bound array.
+bound array. An element must not be inserted while an element bound to it
+may be migrating between processes: insert it before the migration, or
+after it has completed (at quiescence, for example). If the inserted
+element is there first, the run aborts when the migrating one arrives.
 
 Bound arrays are often useful if A[i] and B[i] perform different aspects
 of the same computation, and thus will run most efficiently if they lie

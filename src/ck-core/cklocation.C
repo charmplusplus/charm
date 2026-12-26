@@ -3840,14 +3840,47 @@ void CkLocMgr::holdInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayInd
                              const int listenerData[CK_ARRAYLISTENER_MAXLEN],
                              CmiUInt8 siblingId)
 {
-  heldInsertions[siblingId].emplace_back(mgr->ckGetGroupID(), msg, idx, listenerData);
+  HeldInsertions& h = heldInsertions[siblingId];
+  if (h.list.empty())
+  {
+    h.since = CkWallTimer();
+    warnHeldInsertionsAfter(siblingId, h.since, _migrationHoldWarnSeconds);
+  }
+  h.list.emplace_back(mgr->ckGetGroupID(), msg, idx, listenerData);
+}
+
+// Print a line if the insertions held for id since `since` are still held after
+// `seconds`, and again every kHoldWarnEvery. The timer only prints. It carries the
+// group id, not this: the manager can be deleted meanwhile.
+void CkLocMgr::warnHeldInsertionsAfter(CmiUInt8 id, double since, double seconds)
+{
+  struct Timer
+  {
+    CkGroupID gid;
+    CmiUInt8 id;
+    double since;
+  };
+  CcdCallFnAfter(
+      [](void* arg, double) {
+        const Timer t = *(Timer*)arg;
+        delete (Timer*)arg;
+        CkLocMgr* m = (CkLocMgr*)CkLocalBranch(t.gid);
+        if (m == nullptr) return;
+        auto it = m->heldInsertions.find(t.id);
+        if (it == m->heldInsertions.end() || it->second.since != t.since) return;
+        CkPrintf("[%d] Warning: the insertion of bound array element %s has waited %.0f s for"
+                 " the arrival of the element it is bound to, which is migrating to this PE\n",
+                 CkMyPe(), idx2str(it->second.list.front().idx), CkWallTimer() - t.since);
+        m->warnHeldInsertionsAfter(t.id, t.since, kHoldWarnEvery);
+      },
+      new Timer{thisgroup, id, since}, 1000.0 * seconds);
 }
 
 void CkLocMgr::releaseHeldInsertions(CmiUInt8 id)
 {
   auto it = heldInsertions.find(id);
   if (it == heldInsertions.end()) return;
-  std::vector<DeferredInsertion> work = std::move(it->second);
+  std::vector<DeferredInsertion> work = std::move(it->second.list);
   heldInsertions.erase(it);
   for (DeferredInsertion& d : work)
   {
@@ -5631,7 +5664,8 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
   if (elementNrec(msg->id) != nullptr)
     CkAbort("Array element %s arrived on PE %d after an element of an array bound to its"
             " array was inserted there. Do not insert a bound element while the other"
-            " elements of its index may be moving between processes.",
+            " elements of its index may be migrating between processes; insert it before,"
+            " or after the migration has completed [combo M93].",
             idx2str(idx), CkMyPe());
 
   // Create a record for this element. The record tells the balancer of an

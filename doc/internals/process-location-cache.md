@@ -545,9 +545,12 @@ Bound arrays: a record can stand on a PE without this array's element. A message
 held there for that element follows the record when it leaves, and goes to the home
 when it dies. An insertion that reaches the destination of a sibling's move before
 the landing waits for it (`CkLocMgr::holdInsertion`), since a second record would be
-replaced by the landing's. That covers moves within a process, which the shared table
+replaced by the landing's. The process's own write says that the migration message is
+on its way, so the wait ends with that message; a wait over 5 s prints a warning, and
+again every 10 s. That covers moves within a process, which the shared table
 shows. After a move between processes the destination cannot tell, and the landing
-aborts if an insertion made a record there first (until 12-2026 it deleted that
+aborts with the message of combo M93 (feature-combinations.md) if an insertion made a
+record there first (until 12-2026 it deleted that
 record, which the inserted element still used).
 
 The

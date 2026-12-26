@@ -1,4 +1,5 @@
 #include <atomic>
+#include <cstring>
 #include "heldmsg.decl.h"
 
 // Messages that reach a PE the location table names, where the element is not
@@ -23,6 +24,9 @@
 // bound arrays (sib is bound to lead): a message held for sib[i] on lead[i]'s PE must
 //   follow when lead[i] leaves or dies before sib[i] is created; and an insertion of
 //   sib[i] during lead[i]'s landing must join the landed element.
+// With the argument "refused" (needs PE 2 in another process): sib[i] is inserted on the
+//   destination PE while lead[i] is on its way there from another process, whose table
+//   that PE does not see. The landing must abort with the message of combo M93.
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ CProxy_Driver driver;
@@ -171,6 +175,25 @@ public:
   }
 
   void sendToSib(int idx) { sib[idx].hold(); }
+
+  void placeAcross(int idx, int to)
+  {
+    packing = releasePack = false;
+    lead[idx].insert(CkMyPe());
+    thisProxy[0].waitPacking(idx, to);
+    lead[idx].moveTo(to, true);
+  }
+  void waitPacking(int idx, int to)
+  {
+    while (!packing.load()) {}
+    thisProxy[to].insertAhead(idx, CkMyPe());
+  }
+  void insertAhead(int idx, int from)
+  {
+    sib[idx].insert(CkMyPe());               // queued here, handled next
+    thisProxy[CkMyPe()].aheadDone(from);     // then the sibling may leave
+  }
+  void aheadDone(int from) { thisProxy[from].letItLand(); }
 };
 
 Elem::Elem()
@@ -188,7 +211,7 @@ Elem::Elem()
 class Main : public CBase_Main
 {
   int hits[NKINDS], hitPe[NKINDS], made = 0, phase = 0, idx = 0;
-  bool created = false;
+  bool created = false, refused = false;
   int third = 2;  // the PE that may be in another process
   const char* what = "";
 
@@ -226,6 +249,7 @@ class Main : public CBase_Main
 public:
   Main(CkArgMsg* m)
   {
+    refused = m->argc > 1 && strcmp(m->argv[1], "refused") == 0;
     delete m;
     mainProxy = thisProxy;
     CkArrayOptions opts;
@@ -257,6 +281,16 @@ public:
                       Seconds);
             },
             this, Seconds * 1000);
+        if (refused)
+        {
+          if (CkNodeOf(third) == 0)
+            CkAbort("objid_heldmsg: refused: PE %d must be in another process\n", third);
+          begin("refused", homedAt(lead, 0));
+          driver[1].placeAcross(idx, third);
+          phase = 100;  // reached only if the landing does not abort
+          next();
+          return;
+        }
         begin("reborn", homedAt(arr, 1));
         driver[1].spinAsHome(idx, 0, third);
         next();

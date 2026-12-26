@@ -690,7 +690,13 @@ private:
   };
   std::vector<DeferredInsertion> deferredInsertions;  // this PE's, waiting for a tranche
   // Insertions of bound elements waiting for a sibling to land here, by id
-  std::unordered_map<CmiUInt8, std::vector<DeferredInsertion>> heldInsertions;
+  struct HeldInsertions
+  {
+    double since = 0;  // when the first of them came
+    std::vector<DeferredInsertion> list;
+  };
+  std::unordered_map<CmiUInt8, HeldInsertions> heldInsertions;
+  void warnHeldInsertionsAfter(CmiUInt8 id, double since, double seconds);
 
   // Bind idx -> id in the process's index table (stored as the full id, which is
   // never 0: an element id alone can be). True if the index was bound to an older
