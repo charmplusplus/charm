@@ -12147,6 +12147,24 @@ decides only once quiescence is detected, work in progress delays that
 decision instead (a partly filled round keeps quiescence from being
 detected), so no migration is delayed and no warning is printed.
 
+**What a program may rely on at ``ResumeFromSync``.** The waits above are
+what the runtime system does so that a migration loses no data: they apply
+to an element that migrates, and a program does not read them. An owner
+that stays on its PE may run its ``ResumeFromSync`` before puts and signals
+issued before the step have landed, and before gets issued before the step
+have read its pieces; under ``+region_messages`` ("Message Mode" below) the
+transfers follow a migrating owner instead of delaying it. The rules are
+those of any other time, the same with and without ``+region_messages``:
+
+- a counter's action says that the round's puts and signals have landed
+  (for puts without a counter, quiescence detection or a destroy says so);
+- the owner changes a piece only once the origins that read it with gets
+  have told it that their gets are done (``CkGet`` above), and an origin
+  learns that its get has written ``dst`` from ``.local`` or ``.done``.
+
+So an owner does not check or rewrite a piece in ``ResumeFromSync`` because
+the step has passed, even when a balancer migrates every element.
+
 An action queued for an object on another PE is not seen.
 
 **Where to issue the next iteration's puts.** The recommended place is after
@@ -12425,12 +12443,12 @@ the transport does:
   is sent, and the step rules above for owners whose targets other objects
   hold (resume together, ``ReadyMigrate(false)`` between ``AtSync`` and
   ``ResumeFromSync``, no destroy before ``ResumeFromSync``) do not apply to
-  such an owner. Nor does the step's wait for the puts issued before
-  ``AtSync``: they follow the owner and may land after its migration, and an
-  uncounted one even after its ``ResumeFromSync``; likewise a get issued
-  before ``AtSync`` completes before its origin's ``ResumeFromSync`` but may
-  read what the owner wrote in its own ``ResumeFromSync`` (each PE resumes on
-  its own). A program that must know that a put has landed uses a counter.
+  such an owner. Nor does the step's wait for the transfers issued before
+  ``AtSync``: they follow the owner and may land after its migration. The
+  rules of "What a program may rely on at ``ResumeFromSync``" above hold in
+  both modes: a counter's action says that puts have landed, and an owner
+  changes a piece only once the origins that read it have said that their
+  gets are done.
 - **Deleting an owner.** A put or signal that reaches an owner element after
   its deletion is dropped (deleting an owner is legal); its region's destroy
   does not wait for it. A get that reaches a deleted owner aborts, naming the

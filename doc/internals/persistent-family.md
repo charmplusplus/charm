@@ -1595,17 +1595,18 @@ A stream of new gets, or of rounds whose actions keep firing, delays the
 migration until it pauses, as for the post API's hold (M60).
 
 At a step a `msgOwner` asks no counts, so its migration does not wait for
-the puts its origins issued before their `AtSync`: they follow it, and an
-uncounted one can land after its `ResumeFromSync` (the manual says so). The
-same holds for a get's request: the origin's Gets hold keeps the origin
-until the reply, but no step resumes on every PE together for a `msgOwner`,
-so the owner's PE can resume, and the owner rewrite the piece in its
-`ResumeFromSync`, before the request reaches it. `region_holds halo
--nocounter -get` therefore accepts, under the option, the owner's bytes of
-the round or of the next round (anything else fails) and prints how many
-gets read the next round's (11 and 13 of 30 runs did, plain and with
-`+randomized_msgq`). Whether a step should order these (a count request carrying
-`staged`) is Kale's open question Q205.
+the transfers its origins issued before their `AtSync`: they follow it.
+Neither mode tells a program anything at `ResumeFromSync` about the
+transfers issued before `AtSync` (Kale's decision Q219, 2026-12-25). Direct
+mode waits for them only to migrate an owner (`requestCounts`, whose one
+caller is `CkPersistentBeforeMigrate` for an element leaving its PE), so that
+the migration loses no data; an owner that stays can resume before they land,
+and a get can read a piece after its owner resumed. The rules for programs are
+the manual's, in both modes ("What a program may rely on at
+`ResumeFromSync`"): a counter's action (for puts without a counter,
+quiescence detection or a destroy) says that puts have landed, and the owner
+changes a piece only after the origins that read it have signalled that
+their gets are done.
 
 **Known limits of the home's decision.** A message for a deleted owner is
 dropped only where the element's home knows of the death
