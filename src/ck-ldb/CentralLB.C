@@ -1615,13 +1615,9 @@ void CentralLB::MigrationDoneImpl (int balancing)
     // the moves of elements that joined with AtSync(0) are counted instead.
     lbmgr->takeSyncResume(balancing);
     rescaleBalancing = balancing;
-    LBManager::RescaleStepData d = {};
-    const int pendingArrivals = future_migrates_expected > future_migrates_completed
-                                    ? future_migrates_expected - future_migrates_completed
-                                    : 0;
-    lbmgr->rescaleStepValues(&d, this, pendingArrivals);
-    contribute(sizeof(d), &d, rescaleStepReducer,
-               CkCallback(CkIndex_CentralLB::RescaleStepDone(nullptr), thisProxy[0]));
+    rescaleAwaited = 1 + lbmgr->rescaleSendSections(
+        CkCallback(CkIndex_CentralLB::RescaleSectionsArrived(), thisProxy[CkMyPe()]));
+    RescaleSectionsArrived();
   }
   // if sync resume invoke a barrier
   else if (lbmgr->takeSyncResume(balancing)) {
@@ -1643,6 +1639,21 @@ void CentralLB::MigrationDoneImpl (int balancing)
 void CentralLB::ResumeClients()
 {
   ResumeClients(1);
+}
+
+// Contributes this PE's values once the PE that takes over its sections has them.
+void CentralLB::RescaleSectionsArrived()
+{
+#if CMK_LBDB_ON
+  if (--rescaleAwaited > 0) return;
+  LBManager::RescaleStepData d = {};
+  const int pendingArrivals = future_migrates_expected > future_migrates_completed
+                                  ? future_migrates_expected - future_migrates_completed
+                                  : 0;
+  lbmgr->rescaleStepValues(&d, this, pendingArrivals);
+  contribute(sizeof(d), &d, rescaleStepReducer,
+             CkCallback(CkIndex_CentralLB::RescaleStepDone(nullptr), thisProxy[0]));
+#endif
 }
 
 // PE 0: every PE has finished the step that carries a rescale request.

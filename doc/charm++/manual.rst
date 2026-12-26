@@ -15047,14 +15047,14 @@ run of one process, refuses the request.
   at the step while one is on a PE that it removes, or while one exists
   that was created from there with an id (``CProxy_X::ckNew`` that returns
   a proxy).
-- Sections. An array section that was created and delegated on PE 0 is kept,
-  with its reduction client, and the runtime builds its multicast tree
-  again. After PEs were removed, a member's first contribution to the
+- Sections. An array section is kept, with its reduction client, wherever it
+  was created: its proxies stay valid, and the runtime builds its multicast
+  tree again. After PEs were removed, a member's first contribution to the
   section must follow a multicast to it, from which the member takes its
   cookie with ``CkGetSectionInfo``; one with an older cookie aborts. A
   request that removes PEs is refused while there is a group section, a
-  cross-array section, or a section created on a PE that leaves or that gets
-  a new number (one above a PE that leaves).
+  cross-array section, or a section created on a PE that leaves whose
+  reduction client is a C function (use an entry method).
 - Groups that depend on the number of PEs at their creation. A group or
   nodegroup can refuse a change of the PEs: it overrides
   ``const char *ckRescaleRefusal() const`` and returns the reason, and a
@@ -15325,7 +15325,7 @@ point; a ``migrateMe`` or a migration hold still in progress there
 postpones it. Exit: a ``CkExit`` that reaches PE 0 while a rescale point
 is ordered takes effect after it; a request made after the exit has
 started is refused, and one pending at the exit gets no reply. Removing
-PEs: PE 0 stays, every section is an array section made on PE 0, no entry
+PEs: PE 0 stays, every section is a section of one array, no entry
 method message or quiescence detection is in progress at the step, and
 the program does not use PE numbers it stored before the rescale. The
 paragraphs above give the details and the checks.

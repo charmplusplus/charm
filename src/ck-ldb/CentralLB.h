@@ -118,6 +118,7 @@ public:
   // A step that carries a rescale request: PE 0 orders the rescale point once
   // every PE has finished the step's migrations, and resumes the clients after
   // its outcome (doc/internals/rescale.md).
+  void RescaleSectionsArrived();
   void RescaleStepDone(CkReductionMsg *m);
   void RescalePointDone(CkDataMsg *m);
   void ResumeAfterRescale(int balancing, int finishedSeq, bool addedPes);
@@ -273,6 +274,7 @@ private:
   std::vector<LDObjData> keptLoads;
   void useStepLoads();
   int rescaleBalancing = 0;  // PE 0: MigrationDoneImpl's balancing at a rescale step
+  int rescaleAwaited = 0;    // RescaleSectionsArrived calls to come
   // The availability vector in PE 0's statistics of this step, which the step
   // plans from and its decision carries.
   std::vector<char> statsAvailVector;

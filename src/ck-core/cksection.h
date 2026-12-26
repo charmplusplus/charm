@@ -34,7 +34,8 @@ public:
   void *val;
   /// Array/group ID of the array/group that has been sectioned
   CkGroupID aid;
-  /// The PE that val is valid on
+  /// The PE that val is valid on. In a section proxy, with val, the section's
+  /// name: the number its first home PE had at the start of the run.
   int pe;
   /// Counter tracking the last reduction that has traversed this section (used by CkMulticast)
   int redNo;

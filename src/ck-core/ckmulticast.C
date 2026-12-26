@@ -77,7 +77,7 @@ class sectionRedInfo {
     public:
         sectionRedInfo(): npProcessed(0),
                          storedCallback(NULL),
-                         storedClientParam(NULL),
+                         storedClient(NULL), storedClientParam(NULL),
                          redNo(0), mixed(0) {
             for (int8_t i=0; i<MAXFRAGS; i++)
                 lcount [i] = ccount [i] = gcount [i] = 0;
@@ -229,8 +229,24 @@ struct mCastRoot {
   /// sub-section's result with the reducer. Else NULL.
   ck::impl::XArraySectionReducer *xred = NULL;
   CkCallback *xcb = NULL;
-  mCastRoot(mCastEntry *e): cur(e) {}
+  /// The section's name, in its proxies' cookies: the first home PE's number
+  /// at the start of the run (homeName) and the record's address there
+  int home;
+  void *name;
+  /// The PE that takes the record over in a rescale has it, with this
+  /// reduction number and the present client
+  bool sent = false;
+  int sentRedNo = 0;
+  mCastRoot(mCastEntry *e, int h, void *n = NULL): cur(e), home(h), name(n ? n : this) {}
 };
+
+/// After a rescale that changed the PEs: for each number that a process of this
+/// run has had (_ckRescaleStartNode), the PE that has its sections now. Empty
+/// before: a name is a PE. A process that can rescale has one PE.
+static std::vector<int> sectionHomes;
+
+static int homeName() { return sectionHomes.empty() ? CkMyPe() : _ckRescaleStartNode(); }
+static int homePe(const CkSectionInfo &s) { return sectionHomes.empty() ? s.pe : sectionHomes.at(s.pe); }
 
 /// Give the sub-sections recs of one cross-array section their final reducer.
 /// Neither object is freed: a section is never destroyed.
@@ -283,10 +299,10 @@ static inline CkSectionInfo entryCookie(mCastEntry *e)
 void CkMulticastMgr::setProxyCookie(CkSectionInfo &c, mCastEntry *entry)
 {
   c.get_aid() = entry->getAid();
-  homes.push_back(new mCastRoot(entry));
+  homes.push_back(new mCastRoot(entry, homeName()));
   c.get_val() = homes.back();
   c.epoch = _ckSectionEpoch;
-  c.get_pe() = CkMyPe();
+  c.get_pe() = homeName();
   // contribute refuses this cookie
   c.get_redNo() = -1;
 }
@@ -303,23 +319,35 @@ void CkMulticastMgr::checkCookie(const CkSectionInfo &s, const char *what)
             "before it contributes.", what);
 }
 
-/// The record proxy cookie s names if this PE is the section's home, else NULL
-static mCastRoot *homeRecord(const CkSectionInfo &s, const char *what)
+/// On its home PE: the record of the section named (home, name)
+mCastRoot *CkMulticastMgr::findRecord(int home, void *name, const char *what)
 {
-  CkMulticastMgr::checkCookie(s, what);
-  if (s.pe != CkMyPe()) return NULL;
-  checkRoot(s.val, what);
-  return (mCastRoot *)s.val;
+  if (home == homeName()) {
+    checkRoot(name, what);
+    return (mCastRoot *)name;
+  }
+  auto it = inherited.find(std::make_pair(home, name));
+  if (it == inherited.end())
+    CkAbort("CkMulticastMgr %s: PE %d has no section registered by process %d of this run with "
+            "this cookie", what, CkMyPe(), home);
+  return it->second;
 }
 
-/// The root entry behind proxy cookie s, for a call valid only on the section's home PE
-static mCastEntry *localRoot(const CkSectionInfo &s, const char *what)
+/// The record proxy cookie s names if this PE is the section's home, else NULL
+mCastRoot *CkMulticastMgr::homeRecord(const CkSectionInfo &s, const char *what)
+{
+  checkCookie(s, what);
+  return homePe(s) == CkMyPe() ? findRecord(s.pe, s.val, what) : NULL;
+}
+
+/// The record behind proxy cookie s, for a call valid only on the section's home PE
+mCastRoot *CkMulticastMgr::localRecord(const CkSectionInfo &s, const char *what)
 {
   mCastRoot *rec = homeRecord(s, what);
   if (rec == NULL)
     CkAbort("CkMulticastMgr %s: called on PE %d, but the section's home is PE %d",
-            what, CkMyPe(), s.pe);
-  return rec->cur;
+            what, CkMyPe(), homePe(s));
+  return rec;
 }
 
 
@@ -875,7 +903,7 @@ void CkMulticastMgr::recvCookie(CkSectionInfo sid, CkSectionInfo child)
 /// tree. Nothing to do while the tree is being built, or for a group section.
 void CkMulticastMgr::rebuild(CkSectionInfo &sectId)
 {
-  mCastEntry *root = localRoot(sectId, "rebuild");
+  mCastEntry *root = localRecord(sectId, "rebuild")->cur;
   if (!root->notReady()) root->needRebuild = 2;
 }
 
@@ -991,11 +1019,14 @@ void CkMulticastMgr::sendToSection(CkDelegateData *pd,int ep,void *m, CkSectionI
   mCastRoot *rec = homeRecord(s, "multicast");
   if (rec == NULL) {
     // The section's home is another PE: the whole message goes there. In
-    // transit its cookie holds the record, this PE and this PE's sequence
-    // number for the home PE. seqTo is this PE's: a branch runs on its own PE.
+    // transit its cookie holds the section's name (val, and home in epoch),
+    // this PE and this PE's sequence number for the home PE. seqTo is this
+    // PE's: a branch runs on its own PE.
+    const int home = homePe(s);
     CkAssert(this == CProxy_CkMulticastMgr(thisgroup).ckLocalBranch());
-    msg->_cookie = CkSectionInfo(CkMyPe(), s.get_val(), (int)seqTo[s.get_pe()]++, s.get_aid());
-    CProxy_CkMulticastMgr(thisgroup)[s.get_pe()].recvFromRemote(msg);
+    msg->_cookie = CkSectionInfo(CkMyPe(), s.get_val(), (int)seqTo[home]++, s.get_aid());
+    msg->_cookie.epoch = s.get_pe();
+    CProxy_CkMulticastMgr(thisgroup)[home].recvFromRemote(msg);
     return;
   }
   sendFromHome(rec, msg);
@@ -1005,9 +1036,7 @@ void CkMulticastMgr::sendToSection(CkDelegateData *pd,int ep,void *m, CkSectionI
 void CkMulticastMgr::recvFromRemote(multicastGrpMsg *msg)
 {
   inOrder(msg->_cookie.get_pe(), (unsigned int)msg->_cookie.get_redNo(), [this, msg] {
-    mCastRoot *rec = (mCastRoot *)msg->_cookie.get_val();
-    checkRoot(rec, "multicast");
-    sendFromHome(rec, msg);
+    sendFromHome(findRecord(msg->_cookie.epoch, msg->_cookie.get_val(), "multicast"), msg);
   });
 }
 
@@ -1271,12 +1300,12 @@ void CkMulticastMgr::setReductionClient(CProxySection_Group &proxy, CkCallback *
 void CkMulticastMgr::setSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb)
 {
   if (secs.empty()) return;
-  int home = secs[0].pe;
+  const int home = homePe(secs[0]);
   for (const CkSectionInfo &s : secs) {
     checkCookie(s, "setReductionClient");
-    if (s.pe != home)
+    if (homePe(s) != home)
       CkAbort("CkMulticastMgr setReductionClient: the sub-sections of a cross-array section "
-              "have different home PEs (%d and %d)", home, s.pe);
+              "have different home PEs (%d and %d)", home, homePe(s));
   }
   if (home == CkMyPe()) {
     homeSectionClient(secs, cb);
@@ -1304,8 +1333,8 @@ void CkMulticastMgr::homeSectionClient(const std::vector<CkSectionInfo> &secs, c
 {
   std::vector<mCastRoot *> recs;
   for (const CkSectionInfo &sec : secs) {
-    localRoot(sec, "setReductionClient");
-    recs.push_back((mCastRoot *)sec.val);
+    recs.push_back(localRecord(sec, "setReductionClient"));
+    recs.back()->sent = false;
   }
   if (recs.size() > 1) {
     /** @warning: setReductionClient in cross section reduction should be phased out
@@ -1336,11 +1365,13 @@ void CkMulticastMgr::homeSectionClient(const std::vector<CkSectionInfo> &secs, c
 void CkMulticastMgr::setReductionClient(CProxySection_ArrayElement &proxy, redClientFn fn,void *param)
 {
   CkSectionInfo &id = proxy.ckGetSectionInfo();
-  if (id.get_val() != NULL && id.get_pe() != CkMyPe())
+  if (id.get_val() != NULL && homePe(id) != CkMyPe())
     CkAbort("CkMulticastMgr setReductionClient: a C-function client can be set only on the "
             "section's home PE %d, not on PE %d; use a CkCallback client when the section's "
-            "owner migrates", id.get_pe(), CkMyPe());
-  mCastEntry *entry = localRoot(id, "setReductionClient");
+            "owner migrates", homePe(id), CkMyPe());
+  mCastRoot *rec = localRecord(id, "setReductionClient");
+  rec->sent = false;
+  mCastEntry *entry = rec->cur;
   entry->red.storedClient = fn;
   entry->red.storedClientParam = param;
 }
@@ -1839,16 +1870,97 @@ void CkMulticastMgr::updateRedNo(mCastEntryPtr entry, int red)
 
 int _ckSectionEpoch = 0;
 
-/// The sections homed here that a rescale after which only the PEs with a
-/// nonzero keep stay cannot carry over: a proxy names its home by number.
-int CkMulticastMgr::sectionsRefusingRemoval(const std::vector<char> &keep) const
+/// The present PEs, by the availability vector of the step that carries the
+/// request, among which the sections of the PEs that leave are divided. Every
+/// PE has the same vector.
+static std::vector<int> heirs;
+
+static int heirOf(int pe) { return heirs[pe % heirs.size()]; }
+
+/// The client of a section homed here can run on another PE when only the PEs
+/// with a nonzero stays do
+static bool clientCanMove(const sectionRedInfo &red, const std::vector<char> &stays)
 {
-  const auto end = keep.begin() + std::min<size_t>(keep.size(), CkMyPe() + 1);
-  const bool homeChanges = std::find(keep.begin(), end, 0) != end;
+  if (red.storedClient != NULL) return false;
+  const CkCallback *cb = red.storedCallback;
+  return cb == NULL || (cb->type != CkCallback::call1Fn &&
+                        (cb->type != CkCallback::callCFn || stays[cb->d.cfn.onPE]));
+}
+
+/// The sections homed here that a rescale after which only the PEs with a
+/// nonzero stays do cannot carry over; at the rescale point also those that
+/// have changed since sendRecords, if this PE leaves.
+int CkMulticastMgr::sectionsRefusingRemoval(const std::vector<char> &stays, bool atPoint) const
+{
   int n = 0;
-  for (const mCastRoot *rec : homes)
-    n += homeChanges || rec->xred != NULL || rec->cur->isGrpSec();
+  for (const mCastRoot *rec : homes) {
+    const sectionRedInfo &red = rec->cur->red;
+    if (rec->xred != NULL || rec->cur->isGrpSec()) n++;
+    else if (stays[CkMyPe()]) continue;
+    else if (atPoint) n += !rec->sent || rec->sentRedNo != red.redNo;
+    else n += !clientCanMove(red, stays);
+  }
   return n;
+}
+
+/// What a section's next home needs; r is NULL when unpacking, which makes the record.
+static mCastRoot *pupRecord(PUP::er &p, mCastRoot *r)
+{
+  int home = 0;
+  CmiUInt8 name = 0;
+  CkArrayID aid;
+  if (r != NULL) {
+    home = r->home;
+    name = (CmiUInt8)r->name;
+    aid = r->cur->getAid();
+  }
+  p | home;
+  p | name;
+  p | aid;
+  if (r == NULL) {
+    r = new mCastRoot(new mCastEntry(aid), home, (void *)name);
+    r->cur->setReady();
+  }
+  mCastEntry *e = r->cur;
+  p | e->bfactor;
+  p | e->allElem;
+  p | e->red.redNo;
+  bool client = e->red.storedCallback != NULL;
+  p | client;
+  if (client) {
+    if (p.isUnpacking()) e->red.storedCallback = new CkCallback;
+    p | *e->red.storedCallback;
+  }
+  return r;
+}
+
+/// On a PE that may leave: sends its records to its heir, which answers with
+/// arrived. Returns the number of answers to come.
+int CkMulticastMgr::sendRecords(const CkCallback &arrived)
+{
+  std::vector<mCastRoot *> movable;
+  for (mCastRoot *rec : homes)
+    if (rec->xred == NULL && !rec->cur->isGrpSec()) movable.push_back(rec);
+  if (movable.empty()) return 0;
+  PUP::sizer s;
+  for (mCastRoot *rec : movable) pupRecord(s, rec);
+  std::vector<char> bytes(s.size());
+  PUP::toMem p(bytes.data());
+  for (mCastRoot *rec : movable) {
+    pupRecord(p, rec);
+    rec->sent = true;
+    rec->sentRedNo = rec->cur->red.redNo;
+  }
+  CProxy_CkMulticastMgr(thisgroup)[heirOf(CkMyPe())].recvRecords(CkMyPe(), bytes, arrived);
+  return 1;
+}
+
+/// entry: kept until a rescale in which srcPe leaves. They replace the ones it
+/// sent at an earlier step.
+void CkMulticastMgr::recvRecords(int srcPe, const std::vector<char> &bytes, const CkCallback &arrived)
+{
+  records[srcPe] = bytes;
+  arrived.send();
 }
 
 /// After a rescale that removed PEs: nothing is in flight. Every tree is
@@ -1859,6 +1971,16 @@ void CkMulticastMgr::rescaleReset()
   seqTo.clear();
   seqFrom.clear();
   CkAssert(early.empty());
+  // The records of the PEs that left; the PEs' old numbers are used.
+  for (auto &r : records) {
+    if (CmiRescaleNewNode(r.first) >= 0) continue;
+    PUP::fromMem p(r.second.data());
+    while (p.size() < r.second.size()) {
+      homes.push_back(pupRecord(p, NULL));
+      inherited[std::make_pair(homes.back()->home, homes.back()->name)] = homes.back();
+    }
+  }
+  records.clear();
   for (mCastRoot *rec : homes) {
     mCastEntry *root = rec->cur;
     CkAssert(!root->notReady() && root->msgBuf.isEmpty() && root->red.futureMsgs.empty());
@@ -1884,17 +2006,43 @@ static void forEachManager(F f)
     if (auto *mgr = dynamic_cast<CkMulticastMgr *>(CkpvAccess(_groupTable)->find(gid).getObj())) f(mgr);
 }
 
-int CkSectionsRefusingRemoval(const std::vector<char> &keep)
+int CkSectionsRefusingRemoval(const std::vector<char> &stays, bool atPoint)
 {
   int n = 0;
-  forEachManager([&](CkMulticastMgr *mgr) { n += mgr->sectionsRefusingRemoval(keep); });
+  forEachManager([&](CkMulticastMgr *mgr) { n += mgr->sectionsRefusingRemoval(stays, atPoint); });
   return n;
 }
 
-void CkSectionRescaleReset()
+int CkSectionsSend(const std::vector<char> &avail, const CkCallback &arrived)
 {
-  if (CkMyRank() == 0) _ckSectionEpoch++;
-  forEachManager([](CkMulticastMgr *mgr) { mgr->rescaleReset(); });
+  heirs.clear();
+  for (int pe = 0; pe < CkNumPes(); pe++)
+    if (avail[pe]) heirs.push_back(pe);
+  int n = 0;
+  if (!avail[CkMyPe()]) forEachManager([&](CkMulticastMgr *mgr) { n += mgr->sendRecords(arrived); });
+  return n;
+}
+
+void CkSectionRescaleReset(int oldPes, bool removed, int joined)
+{
+  if (sectionHomes.empty())
+    for (int pe = 0; pe < oldPes; pe++) sectionHomes.push_back(pe);
+  if (removed) {
+    for (int &pe : sectionHomes) {
+      const int now = CmiRescaleNewNode(pe);
+      pe = now >= 0 ? now : CmiRescaleNewNode(heirOf(pe));
+    }
+    _ckSectionEpoch++;
+    forEachManager([](CkMulticastMgr *mgr) { mgr->rescaleReset(); });
+  }
+  // The PEs that join are the last, in the order of their numbers of the run.
+  for (int k = joined; k > 0; k--) sectionHomes.push_back(CkNumPes() - k);
+}
+
+void CkPupSectionHomes(PUP::er &p)
+{
+  p | _ckSectionEpoch;
+  p | sectionHomes;
 }
 
 #include "CkMulticast.def.h"

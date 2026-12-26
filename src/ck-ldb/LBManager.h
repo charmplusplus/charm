@@ -517,6 +517,8 @@ class LBManager : public CBase_LBManager
     int leftPe;  // this PE if kRescaleLeft is nonzero, else INT_MAX
     char left[160];
   };
+  // At the end of a step that carries a request: CkSectionsSend, if it removes PEs.
+  int rescaleSendSections(const CkCallback& arrived) const;
   void rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer, int pendingArrivals) const;
   // PE 0, at the end of a step that carries seq, with the values summed over
   // the PEs: true to order the rescale point; otherwise *finished is the

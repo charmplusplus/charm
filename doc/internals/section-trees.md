@@ -133,12 +133,36 @@ client, and the load balancer's record of a multicast sent off home.
 
 ## Rescale
 
-A rescale (`rescale.md`) in which every PE stays, or that only adds PEs,
-leaves the sections as they are: no PE gets a new number. After one that
-removes PEs, `rescaleReset` runs on every PE that stays. Nothing is in flight
+A proxy's cookie, whose copies are anywhere in the program's data, names the
+section by a pair that never changes: the address of its record on its first
+home PE, and the number that PE's process had at the start of the run
+(`_ckRescaleStartNode`; a process that joined has the next number no process
+had before). `sectionHomes`, the same on every PE, gives for each such number
+the PE that has its sections now; it is empty, and the number is the PE,
+until a rescale changes the PEs. On that PE the record is at the address in
+the cookie if the PE made the section, else in `inherited`.
+
+A rescale (`rescale.md`) in which every PE stays leaves the sections as they
+are. One that adds PEs only adds them to `sectionHomes`; they get the table
+from PE 0.
+
+A PE that leaves hands its sections over. At the end of a step that carries a
+request to remove PEs, every unavailable PE sends the records of its array
+sections (name, members, branching factor, reduction number, client) to one
+of the available PEs, `heirOf`, which every PE computes from the step's
+availability vector (`CkSectionsSend`). It contributes its values for the
+step (`CentralLB::RescaleSectionsArrived`) after the answer, so the rescale
+point is ordered when every record has arrived. The receiver keeps them
+packed. They count only if the sender does leave; the next step's replace
+them. A section made, given a client or used for a reduction after it was
+sent postpones the rescale point (vote entry 8), and the next step sends it
+again.
+
+After a rescale that removes PEs, `rescaleReset` runs on every PE that stays. Nothing is in flight
 then: the vote at the rescale point has found no section contribution open
 and no entry method message (entries 2 and 6). It
 
+- unpacks the records from PEs that left into `homes` and `inherited`;
 - frees every tree entry except the current root entries, whose children and
   local members it clears, and sets `needRebuild` to 2, so that the section's
   next multicast builds a tree over the PEs of now. The root entry keeps the
@@ -147,13 +171,11 @@ and no entry method message (entries 2 and 6). It
 - adds 1 to `_ckSectionEpoch`, the number of rescales that removed PEs. A PE
   that joins gets the number from PE 0.
 
-A proxy's cookie stays valid because the home keeps its number and its
-records. `sectionsRefusingRemoval` counts the sections for which that is not
-so, and the request is refused at its step ([combo P49],
-[feature-combinations.md](feature-combinations.md)): the home leaves, or gets
-a new number because a PE with a lower one leaves. PE 0 does neither. Group
-sections, whose member list is PE numbers, and cross-array sections are
-refused as well.
+`sectionsRefusingRemoval` counts the sections that cannot be kept, and the
+request is refused at its step ([combo P49],
+[feature-combinations.md](feature-combinations.md)): group sections, whose
+member list is PE numbers, cross-array sections, and sections homed on a PE
+that leaves whose client is a C function there.
 
 A member's cookie names a tree entry that is gone. The cookie holds the epoch
 it was made in, and `contribute` aborts when that is not the present one: the

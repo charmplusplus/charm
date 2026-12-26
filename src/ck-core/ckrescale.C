@@ -50,7 +50,6 @@ struct RescaleStateMsg {
   int resumeEpoch;            // LBManager's
   int lbIndex;                // LBManager's current balancer
   int centralPe;              // +LBCentPE's, in the present numbering
-  int sectionEpoch;           // _ckSectionEpoch
   size_t size;
 };
 
@@ -137,7 +136,7 @@ void pointCheck(long *v) {
   v[8] = g_changes ? (long)qd->getCreated() : 0;
   v[9] = g_changes ? (long)qd->getProcessed() : 0;
   v[10] = g_changes && qd->active();
-  v[11] = g_removes ? CkSectionsRefusingRemoval(g_keep) : 0;
+  v[11] = g_removes ? CkSectionsRefusingRemoval(g_keep, true) : 0;
   // One can have arrived after the step counted them.
   char what[128];
   long buffered = 0;
@@ -271,6 +270,7 @@ void _ckRescalePointHandler(void *msg) {
 
 // PE 0's readonlies, groups and nodegroups, in the order of a checkpoint.
 static void pupState(PUP::er &p) {
+  CkPupSectionHomes(p);
   CkPupROData(p);
   CkPupGroupData(p);
   CkPupNodeGroupData(p);
@@ -293,7 +293,6 @@ static void sendState() {
     m->resumeEpoch = LBManager::Object() != nullptr ? LBManager::Object()->resumeEpoch() : 0;
     m->lbIndex = LBManager::Object() != nullptr ? LBManager::Object()->currentLB() : 0;
     m->centralPe = _lb_args.central_pe();
-    m->sectionEpoch = _ckSectionEpoch;
     m->size = s.size();
     PUP::toMem p(m + 1, PUP::er::IS_CHECKPOINT);
     pupState(p);
@@ -341,7 +340,6 @@ void _ckRescaleStateHandler(void *msg) {
   g_startNode = m->startNode;
   g_startCount = m->startCount;
   _lb_args.central_pe() = m->centralPe;
-  _ckSectionEpoch = m->sectionEpoch;
   _inrestart = g_joining = true;
   PUP::fromMem p(m + 1, PUP::er::IS_CHECKPOINT);
   pupState(p);
@@ -386,7 +384,8 @@ void CkRescaleResume() {
     g_waitingDone.rescaleRenumber();
   }
   CkReductionRescaleReset();
-  if (removed) CkSectionRescaleReset();
+  if (CmiRescaleMembershipChanged())
+    CkSectionRescaleReset(g_oldCount, removed, CkNumPes() - CmiRescaleKeptNodes());
   g_notices = 1;
   CkLocationRescaleReset();
   if (CkMyPe() == 0 && CmiRescaleKeptNodes() < CkNumPes()) sendState();

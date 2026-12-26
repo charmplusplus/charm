@@ -19,6 +19,7 @@ mainmodule shrink {
     entry void earlyArrived();
     entry [reductiontarget] void sum(CmiInt8 s);
     entry [reductiontarget] void sectionSum(CmiInt8 s);
+    entry [reductiontarget] void ownDone();
     entry [reductiontarget] void census(int n[len], int len);
     entry [reductiontarget] void branchCount(int n);
     entry [reductiontarget] void nodeBranchCount(int n);
@@ -42,6 +43,9 @@ mainmodule shrink {
     entry void balance();
     entry void section(SectionMsg *m);
     entry void contributeAgain();
+    entry void multicastOwn();
+    entry void ownSection(SectionMsg *m);
+    entry [reductiontarget] void ownSum(CmiInt8 s);
   };
   chare Worker {
     entry Worker();
@@ -84,7 +88,8 @@ mainmodule shrink {
     entry void pingLate();
     entry void ping(int it);
     entry void announced(CkDataMsg *m);
-    entry void makeSection();
+    entry void makeSection(bool cClient, bool lateClient);
+    entry void haveSection(CProxySection_Cell s);
     entry [reductiontarget] void sectionSum(CmiInt8 s);
     entry void multicast(int it);
   };
