@@ -5,6 +5,7 @@ mainmodule region_device_migrate {
   readonly int rounds;
   readonly int ckMalloc;
   readonly size_t bigBytes;
+  readonly int migrateMeMode;
 
   initnode void initCase(void);
   initproc void setMockDevice(void);
@@ -24,6 +25,7 @@ mainmodule region_device_migrate {
 
   array [1D] E {
     entry E();
+    entry void moved();
     entry void setup();
     entry void takeTargets(int side, CkTarget u, CkTarget a);
     entry void go(int r);

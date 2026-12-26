@@ -34,6 +34,9 @@
 #   test-2nodes    two hosts, one process each (TESTRUN_LAUNCHER must place
 #                  them on two hosts): the network and staged paths, and
 #                  migration between the hosts (1 and 2 PEs per process).
+#   test-messages, test-2nodes-messages, test-mock-messages
+#                  the same under +region_messages, plus migrations outside
+#                  a step (migrateMe, +LBAsync).
 
 -include ../../../common.mk
 
@@ -181,6 +184,29 @@ test-2nodes: all
 	$(call device_path,2nodes-staged,+p2 procs=2 nodes=2 expect=staged +nordma,$(STAGED_LINE))
 	$(call migrate_run,test-2nodes-p2-procs-2-nodes-2-big-64,TESTRUN_PROCS=2,+p2 procs=2 nodes=2 -big 64 $(STEP))
 	$(call migrate_run,test-2nodes-p4-procs-2-nodes-2,TESTRUN_PROCS=2,+p4 procs=2 nodes=2 $(STEP))
+
+# Under +region_messages (doc/internals/persistent-family.md, Message mode,
+# "Device regions"): the lines of test, test-2nodes and test-mock again with
+# the option (the expect= lines print "skipped:", since the transfers through
+# an array element's regions are then messages), and region_device_migrate
+# with migrations outside a step: migrateMe (-migrateme) and +LBAsync.
+test-messages: all
+	$(MAKE) test TESTOPTS="$(TESTOPTS) +region_messages"
+	$(call migrate_run,msg-p2-migrateme,,+p2 -migrateme +region_messages)
+	$(call migrate_run,msg-p2-lbasync,,+p2 $(STEP) +LBAsync +region_messages)
+	$(call migrate_run,msg-p4-procs-2-migrateme,TESTRUN_PROCS=2,+p4 procs=2 -migrateme +region_messages)
+	$(call migrate_run,msg-p4-procs-2-lbasync,TESTRUN_PROCS=2,+p4 procs=2 $(STEP) +LBAsync +region_messages)
+
+test-2nodes-messages: all
+	$(MAKE) test-2nodes TESTOPTS="$(TESTOPTS) +region_messages"
+	$(call migrate_run,msg-2nodes-p2-migrateme,TESTRUN_PROCS=2,+p2 procs=2 nodes=2 -big 64 -migrateme +region_messages)
+	$(call migrate_run,msg-2nodes-p4-lbasync,TESTRUN_PROCS=2,+p4 procs=2 nodes=2 $(STEP) +LBAsync +region_messages)
+
+test-mock-messages: all
+	$(MAKE) test-mock TESTOPTS="$(TESTOPTS) +region_messages"
+	$(call migrate_run,msg-mock-p2-migrateme,,+p2 -big 64 -migrateme +region_messages)
+	$(call migrate_run,msg-mock-p2-lbasync,,+p2 -big 64 $(STEP) +LBAsync +region_messages)
+	$(call migrate_run,msg-mock-p4-procs-2-migrateme,TESTRUN_PROCS=2,+p4 procs=2 -big 64 -migrateme +region_messages)
 
 # GPU=mock: what the mock can carry (no CkDeviceMalloc, no device pool).
 test-mock: all
