@@ -328,10 +328,14 @@ move has not left (`lbOrderedTo` set; `CkReportHeldLBMoves`, with the reason:
 a closed migration window, migration holds, a move left in `nextPe` after the
 window was opened outside an entry method, or a queued move). Moves of
 elements that joined with `AtSync(0)` are counted apart, since the step does
-not wait for them. Under synchronized resume, when the PE waits for an arrival
-or holds a move the step waits for, it adds that `+LBNoSyncResume` gives
-per-PE resume. A PE with neither prints nothing and looks again a second
-later, so a slow step on many PEs prints only where the moves are.
+not wait for them. At a step resumed together (under synchronized resume, and
+at a step that carries a rescale request whatever the flag, `step_rescale`),
+when the PE waits for an arrival or holds a move the step waits for, it adds
+that no PE resumes before the step's moves have landed, and either that
+`+LBNoSyncResume` gives per-PE resume or, at a rescale step, that the step
+resumes together under `+LBNoSyncResume` too. A PE with neither prints
+nothing and looks again a second later, so a slow step on many PEs prints only
+where the moves are.
 `LBManager::arrivalWaitReportedForTest` says whether the report printed;
 lbsweep's `sync_resume_check -stall 1` (with `+LBStallReportDelay 0`) holds
 one move with `ReadyMigrate(false)` and checks the lines of both PEs. The report only prints; it changes no protocol state. Its usual

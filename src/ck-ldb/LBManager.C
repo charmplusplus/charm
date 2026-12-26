@@ -1051,11 +1051,16 @@ void LBManager::arrivalWatch()
            CkMyPe(), arrivalWaitStep, waited, arrivals > 0 ? arrivals : 0, held, async,
            held ? ":" : "");
   CkReportHeldLBMoves(8);
-  if (_lb_args.syncResume() && (arrivals > 0 || waitedFor > 0))
+  // A step that carries a rescale request resumes together under
+  // +LBNoSyncResume too (CentralLB::RescaleStepDone).
+  const bool rescale = step_rescale != 0;
+  if ((_lb_args.syncResume() || rescale) && (arrivals > 0 || waitedFor > 0))
     CkPrintf("[%d]   no PE resumes until every move of the step has landed, so a move "
-             "that leaves only after some ResumeFromSync never does; +LBNoSyncResume "
-             "gives per-PE resume\n",
-             CkMyPe());
+             "that leaves only after some ResumeFromSync never does; %s\n",
+             CkMyPe(),
+             rescale ? "this step carries a rescale request, which resumes every PE together "
+                       "even under +LBNoSyncResume"
+                     : "+LBNoSyncResume gives per-PE resume");
   fflush(stdout);
 }
 

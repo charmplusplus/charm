@@ -3782,7 +3782,9 @@ The detailed APIs of these two methods are described as follows:
    and open the window again only from a ``ResumeFromSync()``; a
    device-channel put waiting for credit from a receiver that releases
    only in ``ResumeFromSync()`` is another case. Programs that need that
-   order use *+LBNoSyncResume*. A step held this way prints, after two
+   order use *+LBNoSyncResume*, except at a step that carries a rescale
+   request (``CkRescaleRequest``): such a step resumes every processor
+   together whatever the flag. A step held this way prints, after two
    minutes (ten seconds with *+LBDebug*, or the seconds given with
    *+LBStallReportDelay*), the elements on each processor whose ordered
    moves have not left. Once migrations are
@@ -4258,10 +4260,12 @@ Below are the descriptions about the compiler and runtime options:
         ``ResumeFromSync()`` while elements on other PEs are still
         stopped or in transit; in particular, it starts no new step from
         a single trigger and has no migratable non-``AtSync()``
-        objects. Aborts if combined
-        with *+LBSyncResume*, *+LBAsync* / ``CkLBSetAsync(true)``, a
-        restart from a checkpoint taken in asynchronous mode, or
-        persistent regions and counters (``CkRegion``, ``CkCounter``).
+        objects. A step that carries a rescale request
+        (``CkRescaleRequest``) still resumes every PE together. Aborts
+        if combined with *+LBSyncResume*, *+LBAsync* /
+        ``CkLBSetAsync(true)``, a restart from a checkpoint taken in
+        asynchronous mode, or persistent regions and counters
+        (``CkRegion``, ``CkCounter``).
 
    -  | *+LBAsync*
       | ``AtSyncStart()`` returns once the element has joined the step,
