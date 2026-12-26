@@ -1981,9 +1981,10 @@ struct CkTargetPath {
     }
     return p;
   }
-  // A message-mode transfer with a stream is refused (P35's message).
+  // A message-mode transfer through a host region with a stream is refused
+  // (P35's message).
   static void msgStream(const CkTarget& t, const CkPutOpts* opts, const char* call) {
-    if (opts == nullptr || opts->stream_ == nullptr) return;
+    if (opts == nullptr || opts->stream_ == nullptr || t.conv.memKind == CMI_MEM_DEVICE) return;
     char b[96];
     CkAbort("%s: a stream with a host region of another process, or of an array element under +region_messages "
             "(%s), cannot be carried [combo P35]; give no stream, or make the region device memory\n",
