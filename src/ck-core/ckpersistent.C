@@ -3832,8 +3832,8 @@ void CkPersistentArrayGone(CkArrayID aid) {
     }
     if (erased) noteOriginsGone(po);
     // M120: a get through a target of that array whose region's destroy has not
-    // reached the origin (an entry not ended) may be lost; one whose destroy
-    // did was waited for by that destroy, and its reply is on its way
+    // reached the origin (an entry not ended) may be lost. One whose destroy did
+    // is not checked: a destroy the program waited for waited for the get
     for (const auto& kv : po->msgGets) {
       auto e = po->used.find(kv.second.key);
       if (e != po->used.end() && e->second.state != CkTargetCache::Destroyed && inArray(e->second.owner))
