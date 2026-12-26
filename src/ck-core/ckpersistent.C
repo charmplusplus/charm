@@ -601,7 +601,7 @@ int64_t* stagedOwedOf(CkPersistentObj* po, const CkOriginRec& k) {
 // owed (stagedOwed), so a destroy waits for exactly the messages the origins
 // it asked reported and that have not arrived.
 void stagedBalance(CkPersistentObj* po, const CkOriginRec& k, int64_t d) {
-  auto it = po->msgBal.emplace(k, 0).first;
+  auto it = po->msgBal.try_emplace(k, 0).first;  // no node made when the key is there
   const int64_t before = it->second, after = before + d;
   const int64_t owed = std::max<int64_t>(0, -after) - std::max<int64_t>(0, -before);
   if (owed != 0)
