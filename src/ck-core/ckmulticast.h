@@ -57,6 +57,11 @@ class CkMulticastMgr: public CkDelegateMgr
         std::vector<char> sentRecords;  // what sendRecords last sent
         std::vector<char> packRecords() const;
         std::unordered_set<mCastEntry *> entries;
+        /// Between CkSectionBuildTrees and its last answer: for each PE asked,
+        /// the members asked for (index in homes, index in allElem), in order
+        std::map<int, std::vector<std::pair<int, int> > > asked;
+        /// The PEs of the members of each section of homes
+        std::vector<std::vector<int> > located;
         mCastEntry *keepEntry(mCastEntry *e) { entries.insert(e); return e; }
         void setProxyCookie(CkSectionInfo &c, mCastEntry *entry);
         mCastRoot *findRecord(int home, void *name, const char *what);
@@ -86,6 +91,12 @@ class CkMulticastMgr: public CkDelegateMgr
         /// entry
         void recvRecords(int srcPe, const std::vector<char> &bytes, const CkCallback &arrived);
         void rescaleReset();
+        void buildTrees();
+        /// entry
+        void locateMembers(int from, const std::vector<int> &ns, const std::vector<CkGroupID> &arrays,
+                           const std::vector<CkArrayIndex> &members);
+        /// entry
+        void membersLocated(int from, const std::vector<int> &pes);
 
         // ------------------------- Spanning Tree Setup ------------------------
         /// Stuff section member info into CkSectionInfo and call initCookie for the tree building
@@ -178,7 +189,7 @@ class CkMulticastMgr: public CkDelegateMgr
         void setSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb);
         void homeSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb);
         /// Call setup() to start the build of the spanning tree rooted at entry
-        void initCookie(mCastEntry *entry);
+        void initCookie(mCastEntry *entry, const std::vector<int> *pes = NULL);
         /// Actually trigger the multicast to a section of a chare array
         void sendToSection(CkDelegateData *pd,int ep,void *m, CkSectionID *sid, int opts);
         /// Mark old cookie spanning tree as old and build a new one

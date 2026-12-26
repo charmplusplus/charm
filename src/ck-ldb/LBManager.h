@@ -449,6 +449,7 @@ class LBManager : public CBase_LBManager
   void RescaleAnnounced(int seq, std::vector<char> keep);
   // PE 0, after a rescale: every PE's elements are known at their homes.
   void RescaleHomesInformed(CkReductionMsg* m);  // entry, every PE
+  void RescaleSectionStage();                    // entry, every PE
   void rescaleFinished(int seq);
   int rescaleArmed() const { return rescale_armed; }
   const std::vector<int>& rescaleLeaving() const { return rescale_leaving; }

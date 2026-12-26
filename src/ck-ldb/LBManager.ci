@@ -21,6 +21,7 @@ module LBManager {
     // A rescale request (CkRescaleRequest), announced to every PE.
     entry void RescaleAnnounced(int seq, std::vector<char> keep);
     entry void RescaleHomesInformed(CkReductionMsg* m);
+    entry void RescaleSectionStage();
     initnode void initnodeFn();
   };
 

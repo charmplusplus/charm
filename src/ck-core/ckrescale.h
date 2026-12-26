@@ -136,6 +136,14 @@ int CkDynSectionsMade();
 int CkSectionsSend(const std::vector<char> &avail, const CkCallback &arrived);
 // On every PE that stays, after a rescale that changed the oldPes PEs.
 void CkSectionRescaleReset(int oldPes);
+// On every PE, after a rescale that removed PEs, when the homes of the array
+// elements know where these are: builds the trees of the sections homed here.
+// Counted with _ckRescaleHomeNotice.
+void CkSectionBuildTrees();
+class CkSectionInfo;
+// Replaces the tree entry in a member's cookie from before a rescale that
+// removed PEs by the one of this PE. False if this PE has none.
+bool CkSectionRefreshCookie(CkSectionInfo &id);
 // What a PE that joins needs to know of the sections.
 void CkPupSectionHomes(PUP::er &p);
 // This PE has just joined and is unpacking the state of the running job.
@@ -143,11 +151,14 @@ bool _ckRescaleJoining();
 // The end of the survivor pass of _initCharm, on every PE.
 void CkRescaleResume();
 
-// Counts this PE's notices to homes that have not been answered (1: sent,
-// -1: answered). The rescale is complete when no PE has any.
+// Counts what this PE waits for in the present stage of the end of a rescale
+// (1: begun, -1: done). First stage: notices to the homes of the elements.
+// Second, only if PEs left: CkSectionBuildTrees.
 void _ckRescaleHomeNotice(int n);
-// PE 0: no PE has any.
-void _ckRescaleComplete();
+// PE 0: no PE waits any more.
+void _ckRescaleStageDone();
+// Every PE: the second stage.
+void _ckRescaleSectionStage();
 
 // This process's number before the last rescale.
 int _ckRescaleOldNode();

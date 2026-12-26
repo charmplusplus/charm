@@ -1902,8 +1902,10 @@ void LBManager::RescaleAnnounced(int seq, std::vector<char> keep)
 void LBManager::RescaleHomesInformed(CkReductionMsg* m)
 {
   delete m;
-  _ckRescaleComplete();
+  _ckRescaleStageDone();
 }
+
+void LBManager::RescaleSectionStage() { _ckRescaleSectionStage(); }
 
 void LBManager::rescaleFinished(int seq)
 {

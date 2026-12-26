@@ -174,9 +174,8 @@ and no entry method message (entries 2 and 6). It
 
 - unpacks the records from PEs that left into `homes` and `inherited`;
 - replaces each section's root entry by a new one, as a rebuild does, with
-  `needRebuild` 2, so that the section's next multicast builds a tree over the
-  PEs of now. The new entry has the old one's member list, branching factor,
-  reduction number and client, whose PE is renumbered;
+  the old one's member list, branching factor, reduction number and client,
+  whose PE is renumbered;
 - frees every other tree entry;
 - clears `seqTo` and `seqFrom`, which are keyed by PE number;
 - adds 1 to `_ckSectionEpoch`, the number of rescales that removed PEs. A PE
@@ -191,10 +190,31 @@ method of one group branch, nodegroup branch or chare there; `clientStays`).
 It is refused too on any PE that has made a CkDyn section ([ckdyn.md](ckdyn.md),
 "Sections"): `CkDynMgr`'s table and its section ids hold PE numbers.
 
-A member's cookie names a tree entry that is gone. The cookie holds the epoch
-it was made in, and `contribute` aborts when that is not the present one: the
-first contribution to a section after PEs were removed follows a multicast.
-Later contributions need none.
+Then the trees are built again, before the program goes on, in a second stage
+of the end of the rescale (`_ckRescaleStageDone` in `ckrescale.C`). It follows
+the first, in which the homes of the array elements learn where these are. The
+home PE of each section asks the elements' homes for the members' PEs
+(`buildTrees`, `locateMembers`) and sets the tree up over these
+(`initCookie`), without a message to any member. The rescale is complete when
+every root is ready.
+
+A member's cookie, a variable of the program, names a tree entry that is gone,
+but also holds the section's name (`home`, `name`) and the epoch it was made
+in. The setup records the new entry of each PE under the section's name in
+`treeEntries`. `contribute`, which has the cookie by reference, replaces the
+entry in a cookie of an older epoch by the one of its PE
+(`CkSectionRefreshCookie`) and keeps the reduction number. So does
+`CkSectionInfo::pup` when it packs a cookie: a member that moves takes along
+the entry of the PE it was on at the rescale, which counts its contributions.
+So a cookie of an older epoch is always on the PE where its member was at the
+last rescale that removed PEs. Copies of a cookie get the same entry. The
+trees must be complete before a member contributes, because a reduction with
+contributions through two trees can stall (issue #4670).
+
+A cookie that the program packs as bytes, or takes from a multicast message
+that was buffered while its element moved after the rescale, is not replaced
+when it leaves the PE. `contribute` aborts if the section has no entry on the
+new PE ([combo P49]); if it has one, the reduction does not complete.
 
 The proxy itself holds the manager's group id, not a pointer to a branch
 (`CProxy::ckDelegatedTo` in `charm++.h` looks the calling PE's branch up at

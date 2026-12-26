@@ -13,6 +13,7 @@ mainmodule shrink {
   readonly bool setClientOften;
   readonly bool cross;
   readonly bool half;
+  readonly bool atResume;
   readonly CkGroupID mcastId;
   readonly CProxySection_Cell sectionProxy;
   message SectionMsg;
@@ -50,8 +51,9 @@ mainmodule shrink {
     entry void recv(int it, CmiInt8 v);
     entry void balance();
     entry void section(SectionMsg *m);
-    entry void contributeAgain();
+    entry void contributeAgain(bool wrong);
     entry void multicastOwn();
+    entry void contributeOwn();
     entry void ownSection(SectionMsg *m);
     entry void release();
     entry [reductiontarget] void ownSum(CmiInt8 s);

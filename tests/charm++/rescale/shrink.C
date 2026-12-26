@@ -37,6 +37,12 @@
  * -again: the last PE multicasts only at the start and after a rescale that
  * removed PEs; in between the members contribute with the cookies they have.
  *
+ * -once, with -section, -homed, -cross or -own: one multicast at the start;
+ * after it the members only contribute, also after a rescale; without -cross
+ * and -own also directly in ResumeFromSync. With PEs that
+ * leave and join in one request, the step that follows it moves members before
+ * they contribute.
+ *
  * -client=<pe>: the section's client is the group's branch there.
  *
  * -homed=<pe>: as -section, but that PE makes the section, which is therefore
@@ -80,8 +86,8 @@
  * be refused if it drops PEs. If not, a section id made at the end on the last
  * PE, which joined, must be of the same run as one made on PE 0.
  *
- * -stale: as -section, and after the first rescale the members contribute
- * without a multicast, which must abort.
+ * -stale: as -section, and after the first rescale a member contributes with a
+ * cookie of a section that has no member on its PE, which must abort.
  *
  * -fixed: Main creates a group that refuses a change of the PEs
  * (ckRescaleRefusal); the first request must be refused with its reason.
@@ -131,6 +137,7 @@
 /* readonly */ bool startup;
 /* readonly */ bool setClientOften;
 /* readonly */ bool cross;
+/* readonly */ bool atResume;  // members contribute in ResumeFromSync, too
 /* readonly */ bool half;
 /* readonly */ CkGroupID mcastId;
 /* readonly */ CProxySection_Cell sectionProxy;
@@ -196,6 +203,7 @@ class Main : public CBase_Main {
   CProxy_Fresh fresh;  // the newest
   bool joinedNow = false;    // PEs joined in a step that has not ended yet
   size_t requested = 0, carried = 0;
+  int sumsIt = -1;  // the last iteration with a section sum
   int it = -1, waiting = 0, after = 0, expectPes;
   size_t made = 0;
   int numExtras = 0, latePings = 0, numLate = 0;
@@ -205,7 +213,7 @@ class Main : public CBase_Main {
   int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1;
   CProxy_Worker worker;
   bool quiet = false, chain = false, run = false, section = false, fixed = false, early = false, gotEarly = false;
-  bool again = false, cookiesOld = true;
+  bool again = false, once = false, cookiesOld = true;
   bool stale = false, groupSection = false, own = false, lateClient = false;
   bool late = false, refusedFirst = false, dyn = false, partClients = false;
   int parts = 0;  // of partTotal
@@ -247,6 +255,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-again")) {
         section = again = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-once")) {
+        once = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-stale")) {
@@ -323,6 +335,7 @@ public:
     expectPes = CkNumPes();
     latesOf.assign(CkNumPes(), 0);
     mainProxy = thisProxy;
+    atResume = once && section && !cross;
     numCells = 5 * CkNumPes() + 1;
     cells = CProxy_Cell::ckNew(false, numCells);
     if (cross) twins = CProxy_Cell::ckNew(true, TWINS);
@@ -426,7 +439,8 @@ public:
     if (it > lastIt) CkAbort("shrink: no reply after 60 iterations\n");
     if (!tooFew && requested == carried && requested < lists.size() && it > 0) request();
     const bool balance = it % 2 == 1;
-    waiting = (balance ? 4 : 3) + (workerPe >= 0) + section + own;
+    waiting = (balance ? 4 : 3) + (workerPe >= 0) + section + own +
+              (balance && atResume);
     if (workerPe >= 0) worker.ping();
     cells.step(it, balance);
     branches.ping(it);
@@ -461,14 +475,15 @@ public:
     if (s != expected)
       CkAbort("shrink: iteration %d: sum %lld, expected %lld\n", it, (long long)s,
               (long long)expected);
-    if (stale ? carried > 0 : again && !cookiesOld) {
-      cells.contributeAgain();
-      if (cross) twins.contributeAgain();
+    if (section && (stale ? carried > 0 : once ? it > 0 : again && !cookiesOld)) {
+      cells.contributeAgain(stale);
+      if (cross) twins.contributeAgain(false);
     }
     else if (section) {
       branches[CkNumPes() - 1].multicast(it);
       if (half && it == HALF_IT) CkStartQD(CkCallback(CkIndex_Main::halfDone(), thisProxy));
     }
+    else if (own && once && it > 0) cells.contributeOwn();
     else if (own) cells.multicastOwn();
     else balanceNow();
     cookiesOld = false;
@@ -504,7 +519,9 @@ public:
     if (s != expected)
       CkAbort("shrink: iteration %d: section sum %lld, expected %lld\n", it, (long long)s,
               (long long)expected);
-    if (!half || it != HALF_IT) balanceNow();
+    // The second sum of an iteration is the one from ResumeFromSync.
+    if (sumsIt != it && (!half || it != HALF_IT)) balanceNow();
+    sumsIt = it;
     part();
   }
 
@@ -746,6 +763,9 @@ public:
     delete m;
     arrayMcast()->contribute(sizeof(v), &v, CkReduction::sum_long_long, c);
   }
+  void contributeOwn() {
+    for (CkSectionInfo &c : ownCookies) arrayMcast()->contribute(sizeof(v), &v, CkReduction::sum_long_long, c);
+  }
   void ownSum(CmiInt8 s) {
     CmiInt8 expected = 0;
     for (int k = 0; k < 3; k++) expected += valueAfter((thisIndex + k) % numCells, it);
@@ -755,10 +775,14 @@ public:
     contribute(CkCallback(CkReductionTarget(Main, ownDone), mainProxy));
   }
   void reduce() { CProxy_CkMulticastMgr(mcastId).ckLocalBranch()->contribute(sizeof(v), &v, CkReduction::sum_long_long, cookie); }
-  void contributeAgain() {
+  void contributeAgain(bool wrong) {
+    if (wrong) cookie.home = CkNumPes() + 100;
     if (twin || thisIndex % 2 == 0) reduce();
   }
   void ResumeFromSync() {
+    if (atResume && thisIndex % 2 == 0)
+      CProxy_CkMulticastMgr(mcastId).ckLocalBranch()->contribute(
+          sizeof(v), &v, CkReduction::sum_long_long, cookie);
     std::vector<int> n(CkNumPes(), 0);
     n[CkMyPe()] = 1;
     for (int i = thisIndex % 2; i < DEMANDS; i += 2) demands[i].poke();

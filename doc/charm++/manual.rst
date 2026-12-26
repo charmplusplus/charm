@@ -15053,16 +15053,17 @@ run of one process, refuses the request.
   a proxy).
 - Sections. An array section, also one over several arrays, is kept, with
   its reduction client, wherever it was created: its proxies stay valid, and
-  the runtime builds its multicast tree again. After PEs were removed, a
-  member's first contribution to the section must follow a multicast to it,
-  from which the member takes its cookie with ``CkGetSectionInfo``; one with
-  an older cookie aborts. A request that removes PEs is refused while there
-  is a group section delegated to ``CkMulticastMgr``, a section made by a
-  program in another language through CkDyn, or a section whose reduction
-  client runs on a PE that leaves: a C function there, or an entry method of
-  one group branch or chare there. An entry method of an array element or of
-  the main chare is a client that stays. A group section that is not
-  delegated is not checked: it keeps the PE numbers it was made with.
+  the runtime builds its multicast tree again before the program goes on. A
+  member can go on contributing with the cookie it has; no multicast is
+  needed. For this the cookie is kept in the member and packed in its
+  ``pup`` method with the ``|`` operator, not as bytes. A request that
+  removes PEs is refused while there is a group section delegated to
+  ``CkMulticastMgr``, a section made by a program in another language
+  through CkDyn, or a section whose reduction client runs on a PE that
+  leaves: a C function there, or an entry method of one group branch or
+  chare there. An entry method of an array element or of the main chare is a
+  client that stays. A group section that is not delegated is not checked:
+  it keeps the PE numbers it was made with.
 - Groups that depend on the number of PEs at their creation. A group or
   nodegroup can refuse a change of the PEs: it overrides
   ``const char *ckRescaleRefusal() const`` and returns the reason, and a

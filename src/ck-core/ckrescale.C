@@ -322,10 +322,25 @@ static void setGroupNumbers() {
   CksvAccess(_numNodeGroups) = first;
 }
 
-// Notices to homes not answered yet, and one while the PE is in its resets.
+// What this PE waits for, and one while it is still beginning.
 static int g_notices = 0;
+static bool g_sectionStage = false;  // PE 0: it is still to come
 
-void _ckRescaleComplete() { finishOrder(CK_RESCALE_CARRIED_OUT); }
+void _ckRescaleStageDone() {
+  if (!g_sectionStage) {
+    finishOrder(CK_RESCALE_CARRIED_OUT);
+    return;
+  }
+  g_sectionStage = false;
+  LBManager *mgr = LBManager::Object();
+  CProxy_LBManager(mgr->ckGetGroupID()).RescaleSectionStage();
+}
+
+void _ckRescaleSectionStage() {
+  g_notices = 1;
+  CkSectionBuildTrees();
+  _ckRescaleHomeNotice(-1);
+}
 
 void _ckRescaleHomeNotice(int n) {
   g_notices += n;
@@ -385,9 +400,10 @@ void CkRescaleResume() {
   }
   CkReductionRescaleReset();
   if (CmiRescaleMembershipChanged()) CkSectionRescaleReset(g_oldCount);
+  g_sectionStage = CmiRescaleMembershipChanged() && CmiRescaleKeptNodes() < g_oldCount;
   g_notices = 1;
   CkLocationRescaleReset();
   if (CkMyPe() == 0 && CmiRescaleKeptNodes() < CkNumPes()) sendState();
-  // PE 0 calls finishOrder when every PE has got here and has its answers.
+  // PE 0 goes on (_ckRescaleStageDone) when every PE has got here and has its answers.
   _ckRescaleHomeNotice(-1);
 }

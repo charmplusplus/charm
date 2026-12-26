@@ -7,6 +7,7 @@ the bindings are written to the C language, although most
 clients, including the rest of Charm++, are actually C++.
 */
 #include "ck.h"
+#include "ckrescale.h"
 #include "trace.h"
 
 #include "pathHistory.h"
@@ -489,6 +490,8 @@ void CkSectionID::operator=(const CkSectionID &sid) {
 // CkMulticastMgr checkpoints neither: the section is delegated again after
 // the restart and its reduction numbers start again at 0.
 void CkSectionInfo::pup(PUP::er &p) {
+  // Its new entry is known only on the PE it leaves
+  if (p.isPacking()) CkSectionRefreshCookie(*this);
   p((char *)this, sizeof(*this));
   if (p.isUnpacking() && _inrestart && !_ckRescaleJoining()) {
     val = NULL;

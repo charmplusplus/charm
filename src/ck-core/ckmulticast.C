@@ -146,6 +146,9 @@ class mCastEntry
         int pe;
         /// Section ID of the root
         CkSectionInfo rootSid;
+        /// The section's name (mCastRoot)
+        int secHome = -1;
+        void *secName = NULL;
         multicastGrpMsgBuf msgBuf;
         /// Buffer storing the pending packets
         multicastGrpPacketBuf packetBuf;
@@ -241,6 +244,12 @@ struct mCastRoot {
 /// before: a name is a PE. A process that can rescale has one PE.
 static std::vector<int> sectionHomes;
 
+/// The tree entries on this PE, by section name, of the trees built at the end
+/// of the last rescale that removed PEs, for the cookies the members had then
+static std::map<std::pair<int, void *>, mCastEntry *> treeEntries;
+/// The trees of sections homed here that are being built there
+static int rescaleTrees = 0;
+
 static int homeName() { return sectionHomes.empty() ? CkMyPe() : _ckRescaleStartNode(); }
 static int homePe(const CkSectionInfo &s) { return sectionHomes.empty() ? s.pe : sectionHomes.at(s.pe); }
 
@@ -289,7 +298,10 @@ static inline void checkEntry(void *p, const char *what)
 /// The cookie the tree uses for an entry on this PE
 static inline CkSectionInfo entryCookie(mCastEntry *e)
 {
-  return CkSectionInfo(CkMyPe(), e, 0, e->getAid());
+  CkSectionInfo c(CkMyPe(), e, 0, e->getAid());
+  c.home = e->secHome;
+  c.name = e->secName;
+  return c;
 }
 
 /// Make c the proxy cookie of a section whose home is this PE, with root entry
@@ -297,6 +309,8 @@ void CkMulticastMgr::setProxyCookie(CkSectionInfo &c, mCastEntry *entry)
 {
   c.get_aid() = entry->getAid();
   homes.push_back(new mCastRoot(entry, homeName()));
+  entry->secHome = homes.back()->home;
+  entry->secName = homes.back()->name;
   c.get_val() = homes.back();
   c.epoch = _ckSectionEpoch;
   c.get_pe() = homeName();
@@ -390,6 +404,8 @@ public:
   CkSectionInfo parent;
   CkSectionInfo rootSid;
   int redNo;
+  /// Built at the end of a rescale: old cookies of the members take this tree's entries
+  bool forOldCookies;
   int forGrpSec(){
     CkAssert(nIdx);
     return ((void *)arrIdx == (void *)peElems);
@@ -429,6 +445,8 @@ mCastEntry::mCastEntry (mCastEntry *old):
   allGrpElem = old->allGrpElem;
   bfactor = old->bfactor;
   pe = old->pe;
+  secHome = old->secHome;
+  secName = old->secName;
   red.storedCallback = old->red.storedCallback;
   red.storedClient = old->red.storedClient;
   red.storedClientParam = old->red.storedClientParam;
@@ -584,7 +602,9 @@ void CkMulticastMgr::initGrpDelegateMgr(CProxySection_Group *proxy, int opts)
 }
 
 
-void CkMulticastMgr::initCookie(mCastEntry *entry)
+/// Build entry's tree over pes, the PEs of its members, or over their last
+/// known PEs if pes is NULL.
+void CkMulticastMgr::initCookie(mCastEntry *entry, const std::vector<int> *pes)
 {
   CkSectionInfo s = entryCookie(entry);
   const int n = entry->allElem.size();
@@ -594,12 +614,13 @@ void CkMulticastMgr::initCookie(mCastEntry *entry)
   std::map<int, std::vector<int>> elemBins;
   CkArray *array = CProxy_ArrayBase(s.get_aid()).ckLocalBranch();
   for (int i=0; i < n; i++) {
-    int ape = array->lastKnown(entry->allElem[i]);
+    int ape = pes ? (*pes)[i] : array->lastKnown(entry->allElem[i]);
     CmiAssert(ape >=0 && ape < CkNumPes());
     elemBins[ape].push_back(i);
   }
   // Create and initialize a setup message
   multicastSetupMsg *msg = new (n, (elemBins.size()+1)*2, 0) multicastSetupMsg;
+  msg->forOldCookies = pes != NULL;
   msg->nIdx = elemBins.size();
   msg->parent = CkSectionInfo(entry->getAid());
   msg->rootSid = s;
@@ -632,6 +653,7 @@ void CkMulticastMgr::initGrpCookie(mCastEntry *entry)
    // Create and initialize a setup message
    multicastSetupMsg *msg = new (0, n, 0) multicastSetupMsg;
    DEBUGF(("[%d] initGrpCookie: msg->arrIdx: %p\n", CkMyPe(), msg->arrIdx));
+   msg->forOldCookies = false;
    msg->nIdx = n;
    msg->parent = CkSectionInfo(entry->getAid());
    msg->rootSid = s;
@@ -704,6 +726,8 @@ void CkMulticastMgr::tryFree(mCastEntry *sect)
       mp[ sect->children[i].get_pe() ].freeup(sect->children[i], sect->sentToChild[i]);
   DEBUGF(("[%d] Free up on %p\n", CkMyPe(), sect));
   entries.erase(sect);
+  auto it = treeEntries.find(std::make_pair(sect->secHome, sect->secName));
+  if (it != treeEntries.end() && it->second == sect) treeEntries.erase(it);
   delete sect;
 }
 
@@ -725,6 +749,9 @@ void CkMulticastMgr::setup(multicastSetupMsg *msg)
     entry->aid = aid;
     entry->pe = CkMyPe();
     entry->rootSid = msg->rootSid;
+    entry->secHome = msg->rootSid.home;
+    entry->secName = msg->rootSid.name;
+    if (msg->forOldCookies) treeEntries[std::make_pair(entry->secHome, entry->secName)] = entry;
     entry->parentGrp = msg->parent;
     int factor = entry->bfactor = msg->bfactor;
 
@@ -812,6 +839,7 @@ void CkMulticastMgr::setup(multicastSetupMsg *msg)
             m->rootSid = msg->rootSid;
             m->redNo = msg->redNo;
             m->bfactor = msg->bfactor;
+            m->forOldCookies = msg->forOldCookies;
 
             // Give each child the number, indices and location of its children
             int cntElems = 0, i2 = 0;
@@ -857,7 +885,11 @@ void CkMulticastMgr::childrenReady(mCastEntry *entry)
     DEBUGF(("[%d] childrenReady entry %p groupsection?: %d,  Arrayelems: %zu, GroupElems: %zu, redNo: %d\n", CkMyPe(), entry, entry->isGrpSec(), entry->allElem.size(), entry->allGrpElem.size(), entry->red.redNo));
 
     if (entry->hasParent()) 
-        mCastGrp[entry->parentGrp.get_pe()].recvCookie(entry->parentGrp, CkSectionInfo(entry->getAid(), entry));
+        mCastGrp[entry->parentGrp.get_pe()].recvCookie(entry->parentGrp, entryCookie(entry));
+    else if (rescaleTrees > 0) {
+        rescaleTrees--;
+        _ckRescaleHomeNotice(-1);
+    }
 #if SPLIT_MULTICAST
     // clear packet buffer
     while (!entry->packetBuf.isEmpty()) 
@@ -1267,6 +1299,8 @@ void CkGetSectionInfo(CkSectionInfo &id, void *msg)
     id.get_val() = m->entry();
     id.get_aid() = m->_cookie.get_aid();
     id.epoch = m->_cookie.epoch;
+    id.home = m->_cookie.home;
+    id.name = m->_cookie.name;
   }
   // note: retain old redNo
 }
@@ -1409,10 +1443,10 @@ void CkMulticastMgr::contribute(int dataSize,void *data,CkReduction::reducerType
   checkCookie(id, "contribute");
   if (id.get_redNo() == -1)
     CmiAbort("contribute: the cookie is not one from CkGetSectionInfo (a section proxy's own cookie cannot be used to contribute)\n");
-  if (id.epoch != _ckSectionEpoch)
-    CkAbort("CkMulticastMgr contribute: the cookie is from before a rescale that removed PEs "
-            "[combo P49]. The first contribution to a section after one follows a multicast to "
-            "the section, from which the member takes its cookie (CkGetSectionInfo).");
+  if (!CkSectionRefreshCookie(id))
+    CkAbort("CkMulticastMgr contribute: the cookie is from before a rescale that removed PEs, and "
+            "PE %d has no member of its section [combo P49]. Keep a member's cookie in the member, "
+            "pack it in its pup with the | operator, and contribute from its entry methods.", CkMyPe());
   if (id.get_pe() == CkMyPe()) checkEntry(id.get_val(), "contribute");
 
   int8_t nFrags;
@@ -1922,6 +1956,8 @@ static mCastRoot *pupRecord(PUP::er &p, mCastRoot *r, bool &shared)
   p | aid;
   if (r == NULL) {
     r = new mCastRoot(new mCastEntry(aid), home, (void *)name);
+    r->cur->secHome = home;
+    r->cur->secName = r->name;
     r->cur->setReady();
   }
   mCastEntry *e = r->cur;
@@ -1998,7 +2034,7 @@ void CkMulticastMgr::recvRecords(int srcPe, const std::vector<char> &bytes, cons
 
 /// After a rescale that removed PEs: nothing is in flight. Every tree is
 /// dropped; a section keeps its root entry, with its members, reduction
-/// number and client, and its next multicast builds a new tree.
+/// number and client. buildTrees builds the new trees.
 void CkMulticastMgr::rescaleReset()
 {
   seqTo.clear();
@@ -2025,8 +2061,6 @@ void CkMulticastMgr::rescaleReset()
     mCastEntry *old = rec->cur;
     CkAssert(!old->notReady() && old->msgBuf.isEmpty() && old->red.futureMsgs.empty());
     rec->cur = new mCastEntry(old);
-    rec->cur->setReady();
-    rec->cur->needRebuild = 2;
     CkCallback *cb = rec->cur->red.storedCallback;
     if (cb != NULL && cb != rec->xcb) cb->rescaleRenumber();
     if (rec->xred == NULL || rec->xred == last) continue;
@@ -2038,6 +2072,75 @@ void CkMulticastMgr::rescaleReset()
   for (mCastEntry *e : entries) delete e;
   entries.clear();
   for (mCastRoot *rec : homes) keepEntry(rec->cur);
+}
+
+/// The end of a rescale that removed PEs: ask the array's home of each member
+/// of the sections homed here where the member is.
+void CkMulticastMgr::buildTrees()
+{
+  located.clear();
+  for (size_t s = 0; s < homes.size(); s++) {
+    mCastEntry *e = homes[s]->cur;
+    CkArray *array = CProxy_ArrayBase(e->getAid()).ckLocalBranch();
+    located.emplace_back(e->allElem.size());
+    for (size_t i = 0; i < e->allElem.size(); i++)
+      asked[array->homePe(e->allElem[i])].emplace_back(s, i);
+  }
+  rescaleTrees += homes.size();
+  _ckRescaleHomeNotice(homes.size());
+  for (const auto &a : asked) {
+    // Runs of members of one array
+    std::vector<int> ns;
+    std::vector<CkGroupID> arrays;
+    std::vector<CkArrayIndex> members;
+    for (const auto &m : a.second) {
+      mCastEntry *e = homes[m.first]->cur;
+      if (arrays.empty() || !(arrays.back() == (CkGroupID)e->getAid())) {
+        arrays.push_back(e->getAid());
+        ns.push_back(0);
+      }
+      ns.back()++;
+      members.push_back(e->allElem[m.second]);
+    }
+    CProxy_CkMulticastMgr(thisgroup)[a.first].locateMembers(CkMyPe(), ns, arrays, members);
+  }
+  if (asked.empty()) membersLocated(-1, {});  // sections with no member
+}
+
+/// entry: on the home of these array elements, which knows where they are
+void CkMulticastMgr::locateMembers(int from, const std::vector<int> &ns, const std::vector<CkGroupID> &arrays,
+                                   const std::vector<CkArrayIndex> &members)
+{
+  std::vector<int> pes;
+  for (size_t k = 0; k < ns.size(); k++) {
+    CkArray *array = CProxy_ArrayBase(arrays[k]).ckLocalBranch();
+    for (int i = 0; i < ns[k]; i++) pes.push_back(array->lastKnown(members[pes.size()]));
+  }
+  CProxy_CkMulticastMgr(thisgroup)[from].membersLocated(CkMyPe(), pes);
+}
+
+/// entry: with the last answer, build the trees
+void CkMulticastMgr::membersLocated(int from, const std::vector<int> &pes)
+{
+  auto it = asked.find(from);
+  if (it != asked.end()) {
+    for (size_t k = 0; k < pes.size(); k++) located[it->second[k].first][it->second[k].second] = pes[k];
+    asked.erase(it);
+  }
+  if (!asked.empty()) return;
+  for (size_t s = 0; s < homes.size(); s++) initCookie(homes[s]->cur, &located[s]);
+  located.clear();
+}
+
+bool CkSectionRefreshCookie(CkSectionInfo &id)
+{
+  if (id.epoch == _ckSectionEpoch || id.home < 0) return true;
+  auto it = treeEntries.find(std::make_pair(id.home, id.name));
+  if (it == treeEntries.end()) return false;
+  id.get_pe() = CkMyPe();
+  id.get_val() = it->second;
+  id.epoch = _ckSectionEpoch;
+  return true;
 }
 
 template <typename F>
@@ -2081,10 +2184,16 @@ void CkSectionRescaleReset(int oldPes)
       pe = now >= 0 ? now : CmiRescaleNewNode(heirOf(pe));
     }
     _ckSectionEpoch++;
+    treeEntries.clear();
     forEachManager([](CkMulticastMgr *mgr) { mgr->rescaleReset(); });
   }
   // The PEs that joined, in the order in which PE 0 gives them their numbers of the run.
   for (int pe = CmiRescaleKeptNodes(); pe < CkNumPes(); pe++) sectionHomes.push_back(pe);
+}
+
+void CkSectionBuildTrees()
+{
+  forEachManager([](CkMulticastMgr *mgr) { mgr->buildTrees(); });
 }
 
 void CkPupSectionHomes(PUP::er &p)

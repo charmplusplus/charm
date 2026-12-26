@@ -39,8 +39,13 @@ public:
   int pe;
   /// Counter tracking the last reduction that has traversed this section (used by CkMulticast)
   int redNo;
-  /// _ckSectionEpoch when val was made: a tree entry of an older one is gone
+  /// _ckSectionEpoch when val was made: a tree entry of an older one is gone,
+  /// and CkMulticastMgr replaces it (doc/internals/section-trees.md, "Rescale")
   int epoch;
+  /// In a member's cookie: the section's name, which a rescale does not
+  /// change (pe and val of the section proxy's cookie); home is -1 if unset
+  int home = -1;
+  void *name = NULL;
 
   CkSectionInfo() : val(NULL), pe(-1), redNo(0), epoch(_ckSectionEpoch) { aid.setZero(); }
 
@@ -61,7 +66,8 @@ public:
   inline CkGroupID &get_aid() { return aid; }
   inline CkGroupID get_aid() const { return aid; }
 
-  /// Packed as bytes. A restart from disk empties the cookie (val, redNo).
+  /// Packed as bytes, after a replacement of an old val. A restart from disk
+  /// empties the cookie (val, redNo).
   void pup(PUP::er &p);
 };
 
