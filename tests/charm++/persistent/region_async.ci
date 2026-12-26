@@ -53,5 +53,7 @@ mainmodule region_async {
     entry O();
     entry void takeTarget(CkTarget t, CkArrayID d);
     entry void gotLate();
+    entry void gotGone();
+    entry void getGone(CkArrayID d);
   };
 };

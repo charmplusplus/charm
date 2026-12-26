@@ -169,6 +169,7 @@ struct CkMsgGet {
   size_t bytes;
   CkCounterImpl* local;          // .local's counter, or null
   CkCallback done;               // .done's callback
+  CkTargetKey key;               // the target's entry (CkPersistentArrayGone)
 };
 
 // The owner's record of a target it made.

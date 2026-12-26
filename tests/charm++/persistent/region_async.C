@@ -65,6 +65,15 @@
  * once CkArrayGoneHere); Main destroys O's array right after the get. The
  * reply reaches PE 1 after its origin was deleted and is dropped (msgDropped
  * 1, no reply received, the get's .done never runs).
+ * -destroy-get (PEs 0 and 1 in one process): Tally's branch keeps PE 0 busy
+ * (D[0] is neither deleted nor answering, so O[0] hears nothing of its
+ * region's destroy) while O[0] on PE 1 gets through the target and destroys
+ * D's whole array: the destruction on PE 1 finds the get not completed, its
+ * region not destroyed, and aborts there ("whose array was destroyed before
+ * the get completed").
+ * -gone-get: as -destroy-get, but O[0] destroys D's array first and gets once
+ * the destruction has run on PE 1: the get aborts there ("whose array is
+ * destroyed where the get is issued").
  * -reinsert: as -delete, but Tally's branch deletes D[0] and inserts a new
  * D[0] on PE 0 (a region and a counter of its own, no target) before O[0]
  * puts, then O[0] puts K times through the old target: each put reaches the
@@ -86,7 +95,8 @@
 /*readonly*/ int every;
 /*readonly*/ int lbAsync;
 /*readonly*/ int prio;
-/*readonly*/ int delKind;  // -delete 0, -delete-get 1, -reinsert 2, -delete-origin-get 3
+/*readonly*/ int delKind;  // -delete 0, -delete-get 1, -reinsert 2, -delete-origin-get 3, -destroy-get 4,
+                          // -gone-get 5
 
 static const int W = 64;  // ints per piece
 static const int K = 8;   // -delete: puts into the deleted owner
@@ -144,6 +154,8 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[a], "-delete-get")) deleteMode = true, delKind = 1;
       else if (!strcmp(m->argv[a], "-delete-origin-get")) deleteMode = true, delKind = 3;
       else if (!strcmp(m->argv[a], "-reinsert")) deleteMode = true, delKind = 2;
+      else if (!strcmp(m->argv[a], "-destroy-get")) deleteMode = true, delKind = 4;
+      else if (!strcmp(m->argv[a], "-gone-get")) deleteMode = true, delKind = 5;
       else if (m->argv[a][0] != '+') CkAbort("region_async: unknown argument %s\n", m->argv[a]);
     }
     delete m;
@@ -255,12 +267,13 @@ class Tally : public CBase_Tally {
   // -reinsert, on PE 0: D[0] deleted and a new D[0] inserted here
   void reinsert(CkArrayID d, CkArrayID o);
   // -delete-origin-get, on D[0]'s PE: busy from before O[0]'s get until O's
-  // array is gone on PE 1, so the get is answered after that
+  // array is gone on PE 1, so the get is answered after that (-destroy-get,
+  // -gone-get: until D's array is gone on PE 1)
   void spinGet() {
     ownerHeld.store(1, std::memory_order_release);
     const double t0 = CkWallTimer();
     while (originGone.load(std::memory_order_acquire) == 0)
-      if (CkWallTimer() - t0 > 30.0) CkAbort("region_async: FAIL: -delete-origin-get: O's array not gone in 30 s\n");
+      if (CkWallTimer() - t0 > 30.0) CkAbort("region_async: FAIL: PE %d was not released in 30 s\n", CkMyPe());
   }
   // -delete-origin-get, on PE 1
   void watchGone(CkArrayID o) {
@@ -480,6 +493,18 @@ class O : public CBase_O {
   O() {}
   O(CkMigrateMessage*) {}
   void gotLate() { CkAbort("region_async: FAIL: -delete-origin-get: the get completed at a deleted origin\n"); }
+  void gotGone() { CkAbort("region_async: FAIL: the get through a target of a destroyed array completed\n"); }
+  // -gone-get: once D's array is destroyed on this PE (-destroy-get: once it
+  // is, PE 0 may go on: the run has not aborted)
+  void getGone(CkArrayID d) {
+    if (!CkArrayGoneHere(d)) {
+      thisProxy[thisIndex].getGone(d);
+      return;
+    }
+    if (delKind == 5)
+      CkGet(got, sizeof(got), t, CkPutOpts().done(CkCallback(CkIndex_O::gotGone(), thisProxy[thisIndex])));
+    originGone.store(1, std::memory_order_release);
+  }
   // Waits until PE 0 spins (Tally::spin), or, for -reinsert, until the new
   // D[0] is made (Tally::reinsert), then puts (-delete-get: gets).
   void takeTarget(CkTarget target, CkArrayID d) {
@@ -490,6 +515,16 @@ class O : public CBase_O {
       }
       CkGet(got, sizeof(got), t, CkPutOpts().done(CkCallback(CkIndex_O::gotLate(), thisProxy[thisIndex])));
       mainProxy.destroyOrigins(thisProxy.ckGetArrayID());
+      return;
+    }
+    if (delKind == 4 || delKind == 5) {  // D's array destroyed with a get not completed, or before a get
+      tally[0].spinGet();
+      while (ownerHeld.load(std::memory_order_acquire) == 0) {
+      }
+      if (delKind == 4)
+        CkGet(got, sizeof(got), t, CkPutOpts().done(CkCallback(CkIndex_O::gotGone(), thisProxy[thisIndex])));
+      CProxy_CkArray(d).ckDestroy();
+      thisProxy[thisIndex].getGone(d);
       return;
     }
     if (delKind == 2) tally[0].reinsert(d, thisProxy.ckGetArrayID());

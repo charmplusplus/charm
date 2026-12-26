@@ -654,16 +654,19 @@ void dataLate(const CkPersistentObj* po, const DataHdr* h, const char* what, uin
           describe(h->origin, o, sizeof(o)), what, id, describe(po->self, b, sizeof(b)));
 }
 
-// A get that reaches an owner element deleted after the get was issued (at
-// the element's home, or an earlier owner at its index): its reply cannot
-// come, and the origin's destination would stay unwritten (M93, Q207).
-[[noreturn]] void getToDeleted(const DataHdr* h) {
+// A get whose owner element was deleted, or whose array was destroyed,
+// before the get was answered: its reply may never come, and the origin's
+// destination would stay unwritten (M93, Q207).
+[[noreturn]] void getUnanswered(const CkObjId& origin, const char* how) {
   char b[96];
-  CkAbort("CkGet: by %s, through a target of an array element deleted before the get reached it "
-          "(+region_messages) [combo M93]: the get cannot be answered. Delete an owner only after the destroy "
-          "callbacks of its regions, which wait for the gets issued before the destroy\n",
-          describe(h->origin, b, sizeof(b)));
+  CkAbort("CkGet: by %s, through a target of an array element %s (+region_messages) [combo M93]: the get may "
+          "never be answered. Delete an owner, or destroy its array, only after the destroy callbacks of its "
+          "regions, which wait for the gets issued before the destroy\n",
+          describe(origin, b, sizeof(b)), how);
 }
+
+// At the element's home, or an earlier owner at its index.
+[[noreturn]] void getToDeleted(const DataHdr* h) { getUnanswered(h->origin, "deleted before the get reached it"); }
 
 // At the owner: a put, signal or get. The region and the piece are found by
 // id, wherever the owner is now, and the bounds checked against the piece; a
@@ -2023,7 +2026,9 @@ struct CkTargetPath {
   static void getMsg(CkTargetCache* e, void* dst, size_t bytes, const CkTarget& t, size_t offset,
                      const CkPutOpts* opts) {
     msgStream(t, opts, "CkGet");
-    CkMsgGet g{dst, bytes, nullptr, CkCallback(CkCallback::ignore)};
+    // sendData would drop the request
+    if (arrayGoneHere(t.owner)) getUnanswered(e->obj->self, "whose array is destroyed where the get is issued");
+    CkMsgGet g{dst, bytes, nullptr, CkCallback(CkCallback::ignore), e->key};
     if (opts != nullptr) {
       if (opts->local_ != nullptr && hasAction(opts->done_)) CkAbort("CkGet: give .local or .done, not both\n");
       if (opts->local_ != nullptr) {
@@ -3837,6 +3842,14 @@ void CkPersistentArrayGone(CkArrayID aid) {
       }
     }
     if (erased) noteOriginArrayGone(po, mgr);
+    // M93: a get through a target of that array whose region's destroy has not
+    // reached the origin (an entry not ended) may be lost; one whose destroy
+    // did was waited for by that destroy, and its reply is on its way
+    for (const auto& kv : po->msgGets) {
+      auto e = po->used.find(kv.second.key);
+      if (e != po->used.end() && e->second.state != CkTargetCache::Destroyed && inArray(e->second.owner))
+        getUnanswered(po->self, "whose array was destroyed before the get completed");
+    }
     // Kale's decision Q67
     for (const CkObjId& w : po->countsWaiting)
       if (inArray(w)) {
