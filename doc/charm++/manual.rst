@@ -7979,7 +7979,9 @@ One of several bound arrays can be destroyed
 (``CProxy_CkArray(b.ckGetArrayID()).ckDestroy()``) while the others live
 on, whichever of them was created first. After destroying it, wait (for
 quiescence, for example) before migrating elements of the others: a
-migration that meets the destruction in flight is not supported yet.
+migration that meets the destruction in flight is not supported yet
+(`charmplusplus/charm#4661
+<https://github.com/charmplusplus/charm/issues/4661>`__).
 
 .. _dynamic_insertion:
 
