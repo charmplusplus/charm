@@ -62,7 +62,6 @@ void DiffusionLB::initState()
   statsReceived = 0;
   period = 0.0;
   sumHost = maxHost = sumDev = maxDev = 0.0;
-  rootSync = stepSync = 0;
   stepNo = 0;
   graphReports = 0;
   deviceDim = false;
@@ -107,12 +106,12 @@ void DiffusionLB::Strategy(const DistBaseLB::LDStats* const stats)
                 (int)p);
   }
   thisProxy[procRoot].ReceiveStats(CkMyPe(), stats->total_walltime,
-                                   LBManager::stepSyncBit() ? 1 : 0, stats->objData,
+                                   stats->objData,
                                    numProcs > 1 ? stats->commData : std::vector<LDCommData>());
 }
 
 // Root: the process's statistics, in PE order once every PE's are in.
-void DiffusionLB::ReceiveStats(int pe, double walltime, int syncBit,
+void DiffusionLB::ReceiveStats(int pe, double walltime,
                                std::vector<LDObjData> objsIn,
                                std::vector<LDCommData> comm)
 {
@@ -121,14 +120,12 @@ void DiffusionLB::ReceiveStats(int pe, double walltime, int syncBit,
     statsByRank.assign(procSize, std::vector<LDObjData>());
     commByRank.assign(procSize, std::vector<LDCommData>());
     period = 0.0;
-    rootSync = 0;
   }
   const int r = pe - procRoot;
   CkAssert(r >= 0 && r < procSize);
   statsByRank[r] = std::move(objsIn);
   commByRank[r] = std::move(comm);
   period = std::max(period, walltime);
-  rootSync |= syncBit;
   if (++statsReceived < procSize) return;
   statsReceived = 0;
 
@@ -217,7 +214,7 @@ void DiffusionLB::graphCandidates(int proc, std::vector<int> candProcs,
 }
 
 // PE 0, the top of the tree: which dimension the rounds diffuse, the same for
-// every process, the mean process load in it and the step's sync bit.
+// every process, and the mean process load in it.
 void DiffusionLB::stepVerdict()
 {
   if (dimCrit.gpus != numProcs || dimCrit.pes != CkNumPes())
@@ -238,17 +235,16 @@ void DiffusionLB::stepVerdict()
                "0 passes\n",
                step(), avg > 0.0 ? smax / avg : 0.0);
   }
-  applyStepVerdict(device ? 1 : 0, avg, rootSync, passes ? 1 : 0);
+  applyStepVerdict(device ? 1 : 0, avg, passes ? 1 : 0);
 }
 
 // Root: the step's verdict, passed on to this root's children in the tree.
-void DiffusionLB::applyStepVerdict(int device, double avg, int syncBit, int passes)
+void DiffusionLB::applyStepVerdict(int device, double avg, int passes)
 {
   for (int c = 2 * myProc + 1; c <= 2 * myProc + 2 && c < numProcs; c++)
-    thisProxy[rootOf(c)].stepDown(stepNo, device, avg, syncBit, passes);
+    thisProxy[rootOf(c)].stepDown(stepNo, device, avg, passes);
   deviceDim = (device != 0);
   globalAvg = avg;
-  stepSync = syncBit;
   runPasses = (passes != 0);
 }
 
@@ -1004,8 +1000,8 @@ void DiffusionLB::ReceivePlacements(int fromProc, std::vector<DiffusionPlacement
 }
 
 // Root: once its own placement is done and it has one placement for each of
-// its objects that left it, each PE of the process gets its moves, its
-// arrival count and the step's sync bit.
+// its objects that left it, each PE of the process gets its moves and its
+// arrival count.
 void DiffusionLB::maybeSendOrders()
 {
   if (!withinDone || placementsReceived < placementsExpected) return;
@@ -1020,7 +1016,7 @@ void DiffusionLB::maybeSendOrders()
              "within the process\n",
              step(), myProc, startLoad, crossOut, crossIn, withinMoves);
   for (int r = 0; r < procSize; r++)
-    thisProxy[procRoot + r].ReceiveOrders(ordersByRank[r], arrivalsByRank[r], stepSync);
+    thisProxy[procRoot + r].ReceiveOrders(ordersByRank[r], arrivalsByRank[r]);
   ordersByRank.clear();
   arrivalsByRank.clear();
   received.clear();
@@ -1028,12 +1024,9 @@ void DiffusionLB::maybeSendOrders()
 }
 
 // Every PE: its moves go through DistBaseLB, which ends the step on the move
-// ledger (+LBSyncResume, or a step whose sync bit some PE set) or on the
-// arrival count.
-void DiffusionLB::ReceiveOrders(std::vector<DiffusionPlacement> moves, int arrivalCount,
-                                int syncBit)
+// ledger (default) or on the arrival count (under +LBNoSyncResume).
+void DiffusionLB::ReceiveOrders(std::vector<DiffusionPlacement> moves, int arrivalCount)
 {
-  if (syncBit) lbmgr->setStepSyncResume();
   LBMigrateMsg* msg = new ((int)moves.size(), 0, 0, 0) LBMigrateMsg;
   msg->n_moves = (int)moves.size();
   for (size_t k = 0; k < moves.size(); k++)

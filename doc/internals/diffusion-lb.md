@@ -54,18 +54,17 @@ goes between neighbour roots, or from a root to the PEs of its process.
 
 1. **Statistics.** On every PE `DistBaseLB` calls `Strategy`. On PE 0 it
    aborts if any PE is marked unavailable (cell M88). Every PE sends its
-   object records, its communication records (with one process, none) and its
-   bit for resuming the step on every PE together (`LBManager::stepSyncBit`)
-   to its root (`ReceiveStats`). The root orders them by PE, ORs the bits,
+   object records and its communication records (with one process, none)
+   to its root (`ReceiveStats`). The root orders them by PE,
    counts the bytes its objects sent to each process (`countCommToProcs`) and
    resets its state for the step.
 2. **Load dimension and graph** (`runStep`, SDAG). Each root adds its
-   process's host and device totals, its PE count and its bit to those of
+   process's host and device totals and its PE count to those of
    its children in the tree into an `LBCriticality` (one device per
-   process; sums and maxima, the bits ORed) and sends them to its parent
+   process; sums and maxima) and sends them to its parent
    (`stepUp`), with the largest process host total and device total. PE 0
    chooses the dimension with `lbResolveDeviceDim` and sends the dimension,
-   the mean process load in it, the bit, the largest process load and
+   the mean process load in it, the largest process load and
    whether any pass runs down the tree (`stepDown`): none when that load is
    within the floor (`diffusionPassesNeeded`, the test a process applies in
    a round before it sends), and then each root goes to step 5. The step's own counter, `stepNo`, is the reference
@@ -126,11 +125,11 @@ plan of the objects that migrates nothing (under "Passes" below).
    received one placement for each of its objects that left it. Each PE of
    the process gets one `ReceiveOrders` message: the moves of its objects,
    decided by its own root or, for an object that leaves, by the process that
-   holds it at the end; the
-   number of objects that arrive on it; and the step's bit, which it sets
-   (`setStepSyncResume`) before it passes the moves to
+   holds it at the end, and the
+   number of objects that arrive on it, which it passes to
    `DistBaseLB::ProcessMigrationDecision`. That ends the step on the move
-   ledger (`+LBSyncResume`, `+LBAsync`, or the bit) or on the arrival count.
+   ledger (default, and under `+LBAsync`) or on the arrival count (under
+   `+LBNoSyncResume`).
    A move whose object is gone before it is made is counted at its
    destination through `MissMigrate` (sent by `ProcessMigrationDecision`), and
    one whose object goes after it was ordered through `BaseLB::MoveDropped`.
@@ -605,8 +604,8 @@ must see process 0 planned at 7 element loads without its flow, and weights
 migrations in step 0, 7 without it) and process 0 must list its neighbours'
 planned loads in its own order; in the six-process run with
 `+LBDiffusionNumNbors 4`, process 1's selection at step 0 (4 objects out, 3
-kept by the check), chains that start with DiffusionLB (with
-`+LBSyncResume`, and with `+LBLoop` back to it), manual load balancing with
+kept by the check), chains that start with DiffusionLB (under the default move ledger, with
+`+LBNoSyncResume`, and with `+LBLoop` back to it), manual load balancing with
 `CkStartLB` on every PE (`-manual 2`), and the refusal of an unavailable PE.
 The rows that quote one-pass results run with `+LBDiffusionPasses 1`. For the
 passes: the verdict on fixed sequences (`-passcheck 1`, in the one-process
@@ -630,9 +629,8 @@ of passes; the valley rows, which stop at the target after pass 1;
 processes even against each other, which run no pass; the refusal of
 `+LBDiffusionPasses 0`; and on every step lbsweep checks that no element
 migrated twice. The other rows run at the default of 4 passes.
-`tests/charm++/load_balancing/async_arrival` runs DiffusionLB under
-`+LBSyncResume`, `+LBAsync`, asynchronous arrivals, elements destroyed or
+`tests/charm++/load_balancing/async_arrival` runs DiffusionLB under the default,
+`+LBNoSyncResume`, `+LBAsync`, asynchronous arrivals, elements destroyed or
 moved elsewhere with a move still to be made, and `+MetaLB`.
 `tests/charm++/persistent` (`region_migrate owner_sync -anylb`) moves owners
-of regions with outside origins without `+LBSyncResume`, which needs the sync
-bit.
+of regions with outside origins under the default synchronized resume.

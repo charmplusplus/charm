@@ -6,6 +6,30 @@ What's new after Charm++ 9.0 (unreleased)
 
 Changes on the 'recharm' branch for the release after 9.0.
 
+- Incompatible: every load-balancing step resumes all PEs together, in
+  every mode (AtSync, CkStartLB, +LBPeriod) and with every balancer,
+  including TreeLB steps that balance within a subtree (#4609). Through
+  9.0 each PE resumed once its own incoming migrations had landed,
+  unless +LBSyncResume was given. A program in which one element
+  starts the next step after its ResumeFromSync, or that has migratable
+  elements that do not use AtSync, no longer sees an element in the
+  middle of a move. The cost, per balancing step: one global reduction
+  and broadcast; every PE waits for the slowest PE's migrations;
+  DistributedLB and DiffusionLB have each moved element acknowledged to
+  its source (the move ledger); and TreeLB's subtree steps synchronize
+  globally. A move the step counts must now be able to leave without any
+  ResumeFromSync running: an element that calls ReadyMigrate(false)
+  after its AtSync returns, and opens the window again only from a
+  ResumeFromSync, keeps the step from finishing. +LBSyncResume is
+  accepted and does nothing. +LBNoSyncResume gives per-PE resume back.
+  It is unsupported for programs with a single AtSync trigger or with
+  migratable elements that do not use AtSync: the program must be
+  correct when elements on one PE run after ResumeFromSync while
+  elements on other PEs are still stopped or in transit. It aborts if
+  combined with +LBAsync, CkLBSetAsync(true), or persistent regions and
+  counters, and on a restart from a checkpoint taken in asynchronous
+  mode.
+
 - DiffusionLB moves an object to a neighbouring process only if the
   move lowers the larger of the two processes' loads, as the rounds of
   diffusion plan them: the neighbour's load with the object must stay
@@ -195,7 +219,16 @@ Since beta1:
   hang, and +LBDebug named the balancer "Unknown" (fixes #4565).
   An element with usesAutoMeasure = false is timed like
   any other; balancers no longer count its time twice, as PE background
-  and as its set load (#4563).
+  and as its set load (#4563). With PEs that resume each on their own
+  (no +LBSyncResume), an element handed a step back on one PE, then
+  moved to a PE still in that step (a balancer's move held past
+  ResumeFromSync by ReadyMigrate(false), TCharm's async_migrate, or
+  migrateMe), that joined the next step there before that PE's resume,
+  was resumed by that resume too and ran one iteration ahead; it is now
+  resumed once, at the end of the step it joined. An element inserted
+  from another element's ResumeFromSync on the same PE no longer
+  receives a ResumeFromSync before its first AtSync (#4652; test:
+  load_balancing/resume_once).
 
 - Fixed, checkpoint: PEs that write later keep the directory name
   (#4324); a disk checkpoint waits for a zero-copy migration's gets
@@ -212,7 +245,19 @@ Since beta1:
   CkArrayOptions (#4454); the broadcast epoch after 2^31 broadcasts
   (#4322). HilbertArrayMap when the PEs of a host are not numbered
   consecutively (#4531). Crashes after one of two bound arrays, or all
-  its elements by a broadcast of ckDestroy, was destroyed (#4460).
+  its elements by a broadcast of ckDestroy, was destroyed (#4460). A
+  nodegroup section multicast to two or more nodes sends each node its
+  own copy of the message; every node after the first was sent the same,
+  already consumed message, which crashed or delivered it corrupted or
+  twice. Quiescence detection now fires after an immediate group or
+  nodegroup section multicast (an [immediate] entry sent through a
+  section proxy, or CkDynSendGroupMulti with CKDYN_SEND_IMMEDIATE); the
+  multicast counted no messages created, so it never fired.
+
+- Fixed, sections: a member may again contribute to a CkMulticast
+  section reduction with a copy of the section proxy's cookie, as in 8.x;
+  9.0.0-beta2 refused it (#4522). Every member then sends to the home PE,
+  which prints a warning once per section (#3351).
 
 - Fixed: a synchronous ckNew of a chare array (and CkDynCreateArray)
   called off PE 0 now aborts with a message naming the remedy. In a
@@ -226,6 +271,16 @@ Since beta1:
   nocopypost entry (#4471); a nocopydevice send to an element with no
   known location (#4309); pup_buffer with an empty buffer, and a
   duplicate device ack (#4540).
+
+- Fixed, regions: after the origins' array was destroyed and the owner
+  migrated at a load-balancing step, destroying a counter before its
+  region read freed memory and aborted; a region is now paired with its
+  counters again at the owner's arrival. A destroy from the owner's
+  unpacking pup aborts with the rule's message (Q36). After such a
+  migration, a counter destroyed while one of its regions stays live
+  now completes only once that region is destroyed, as for an owner
+  that never migrated; a load-balancing step reached meanwhile aborts
+  with "a destroy is in progress" (#4648).
 
 - Fixed, GPU: CkChannel staged puts no longer register device memory
   when the reader uses IPC (#4369, #4373); the channel watchdog prints
@@ -261,6 +316,14 @@ Since beta1:
   measured loads were short and Ccd timers fired early; its values were
   also rounded to 238 ns. CmiInitTime still returns the system clock's
   time at startup (reconverse #434).
+
+- Fixed, network: with LCI over libfabric's efa provider, a Direct API
+  put of 64 bytes or less (CmiIssueRput, and a persistent channel's put)
+  could be read at the destination before its data arrived, because the
+  acknowledgement sent from its local completion overtook the write.
+  Every plain put now completes only after delivery; the same gap on
+  cxi (Slingshot) is closed too. Such small puts' acknowledgements now
+  wait about one network round trip (reconverse #438).
 
 - Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
   MPI interop TCP rendezvous port race (#4371); CkIO reads above offset
