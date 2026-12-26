@@ -432,11 +432,6 @@ void CkPersistentInit(char** argv);
 // the arrays whose element of rec did not join the step with a blocking
 // AtSync, when that is why atSync is false.
 void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* absent = nullptr, int nAbsent = 0);
-// The balancer orders rec's element to migrate (CkLocRec::recvMigrate, before
-// any deferral): records, for each of its records, whether the element had
-// joined the step, which CkPersistentBeforeMigrate reads at the departure
-// (cell M122).
-void CkPersistentMoveOrdered(CkLocRec* rec);
 // Whether this PE has an owner whose targets other objects hold: its balancer
 // then resumes the step on every PE together (LBManager::stepSyncBit).
 bool CkPersistentStepNeedsSync();

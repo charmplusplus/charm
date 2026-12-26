@@ -899,6 +899,9 @@ public:
   /// every element of rec joined with a blocking AtSync (ckpersistent.C);
   /// absent gets the arrays whose element did not.
   bool migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& absent);
+  /// The balancer orders rec's move (CkLocRec::recvMigrate): records in each
+  /// element of rec whether it had joined the step (CkMigratable::lbOrderJoined).
+  void noteLBOrder(CkLocRec* rec);
 
   /// Ask the home of idx for its location by index, whether or not this PE already
   /// holds an id for it. The home buffers the request until the element exists, so

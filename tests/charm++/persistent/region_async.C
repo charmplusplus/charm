@@ -103,7 +103,11 @@
  * buffered past the step's resume; at ResumeFromSync each reopens it and an
  * ordered move leaves. Each joined the step when its move was ordered, so
  * M122 must not refuse it (cell M24 under +region_messages): the moves are
- * counted, and at least one is required.
+ * counted, at least one is required, and at least one owner must have been
+ * packed outside a step (packsAsync). With -late each element makes its
+ * device region, its first record, only in ResumeFromSync, after the order:
+ * it is still the element that joined (the join is recorded on the element,
+ * not on its records).
  *
  * -gate <kind> (mock device operations; 2 PEs): one check each, mostly of a
  * hold, with the test gate (CkPersistentGateCopiesForTest) holding one kind
@@ -173,6 +177,7 @@
 /*readonly*/ int gateKind;  // -gate: GateOwner .. GateDelete; else -1
 /*readonly*/ CProxy_X xProxy;
 /*readonly*/ CProxy_Y yProxy;
+/*readonly*/ int heldLate;  // -async-held -late: each Y makes its region after the order
 static const int kHeld = 4;  // -async-held: elements
 enum { GateOwner, GateOrigin, GateGet, GateDelete, GateOwnerGet, GateOriginDone, GateStreamOrder, GateOriginGone,
        kGateKinds };
@@ -255,6 +260,7 @@ class Main : public CBase_Main {
     delKind = 0;
     device = 0;
     gateKind = -1;
+    heldLate = 0;
     for (int a = 1; a < m->argc; a++) {
       if (!strcmp(m->argv[a], "-n") && a + 1 < m->argc) nElems = atoi(m->argv[++a]);
       else if (!strcmp(m->argv[a], "-r") && a + 1 < m->argc) nRounds = atoi(m->argv[++a]);
@@ -270,6 +276,7 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[a], "-gone-get")) deleteMode = true, delKind = 5;
       else if (!strcmp(m->argv[a], "-device")) device = 1;
       else if (!strcmp(m->argv[a], "-async-held")) asyncHeld = true;
+      else if (!strcmp(m->argv[a], "-late")) heldLate = 1;
       else if ((!strcmp(m->argv[a], "-gate") && a + 1 < m->argc) || !strncmp(m->argv[a], "-gate=", 6)) {
         const char* kind = m->argv[a][5] == '=' ? m->argv[a] + 6 : m->argv[++a];  // -gate k, or -gate=k
         for (int k = 0; k < kGateKinds; k++)
@@ -394,10 +401,10 @@ class Main : public CBase_Main {
     if (moved && pe == 0) CkAbort("region_async: FAIL: -async-held: a move to PE 0, where it was\n");
     heldMoved += moved;
     if (++heldIn < kHeld) return;
-    CkPrintf("region_async: -async-held: %d of %d elements moved after the step's resume\n", heldMoved, kHeld);
+    CkPrintf("region_async: -async-held%s: %d of %d elements moved after the step's resume\n",
+             heldLate ? " -late" : "", heldMoved, kHeld);
     if (heldMoved == 0) CkAbort("region_async: FAIL: -async-held: the balancer ordered no move\n");
-    CkPrintf("region_async: PASS\n");
-    CkExit();
+    tally.gateReport();  // gateCounted: the moves left outside a step
   }
   // -gate: the mode's events (owner, get: the check and the arrival; origin:
   // also the source's completion), then quiescence and the counts
@@ -409,6 +416,14 @@ class Main : public CBase_Main {
   void gateQuiet() { tally.gateReport(); }
   void gateCounted(CkReductionMsg* msg) {
     const uint64_t* v = (const uint64_t*)msg->getData();
+    if (asyncHeld) {  // the moves were packed outside a step (packsAsync), after the step's resume
+      CkPrintf("region_async: -async-held: %llu owners packed outside a step\n", (unsigned long long)v[kPacks]);
+      if (v[kPacks] == 0) CkAbort("region_async: FAIL: -async-held: no owner was packed outside a step\n");
+      delete msg;
+      CkPrintf("region_async: PASS\n");
+      CkExit();
+      return;
+    }
     CkPrintf("region_async: -gate %s: copies %llu, held %llu; holds: transfers %llu, gets %llu; to a destroying "
              "counter %llu\n",
              kGates[gateKind], (unsigned long long)v[kCopies], (unsigned long long)v[kParked],
@@ -828,7 +843,7 @@ class Y : public CBase_Y {
   Y() {
     usesAtSync = true;
     usesAutoMeasure = false;
-    reg = CkRegion::alloc(W * sizeof(int), CkMem::Device, 0);
+    if (!heldLate) reg = CkRegion::alloc(W * sizeof(int), CkMem::Device, 0);
   }
   Y(CkMigrateMessage*) {}
   void pup(PUP::er& p) {
@@ -844,6 +859,9 @@ class Y : public CBase_Y {
     ReadyMigrate(false);
   }
   void ResumeFromSync() override {
+    // -late: its first region, so its first record, after the balancer's
+    // order and before its buffered move leaves; it had joined at the order
+    if (heldLate && !reg.valid()) reg = CkRegion::alloc(W * sizeof(int), CkMem::Device, 0);
     const int to = getCkLocRec()->lbOrderedTo;
     if (to >= 0 && to != CkMyPe()) {
       moving = true;

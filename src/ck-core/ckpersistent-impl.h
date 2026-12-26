@@ -272,12 +272,6 @@ struct CkPersistentObj {
   // the destruction of the element's array aborts while one is in flight
   // (CkPersistentElementDeleted), the program's .local or .done not yet fired
   int originCopies = 0;
-  // the balancer's last order to migrate the element (CkPersistentMoveOrdered),
-  // for M122: whether it had joined the step (-1: no order recorded), and
-  // whether its window was closed (ReadyMigrate(false)), so that the move
-  // departs at its own safe point
-  int8_t orderJoined = -1;
-  bool orderAtSafePoint = false;
 };
 
 // For tests (tests/charm++/persistent), which check that the case under test

@@ -3253,7 +3253,7 @@ void CkLocRec::recvMigrate(int toPe)
   lbOrderedTo = toPe;
   lbOrderedAsync = asyncMigrate;
   lbOrderedBy = lbmgr->currentLB();
-  if (persistent != nullptr) CkPersistentMoveOrdered(this);  // whether it joined (M122)
+  myLocMgr->noteLBOrder(this);  // whether each element had joined (M122)
   // The one point every move a balancer orders passes through, before any
   // deferral (the readyMigrate buffer, the +LBAsync post, migration
   // holds). If a step is recording its moves, enter this one in its ledger and
@@ -5105,6 +5105,21 @@ static void ckNotePackSource(void* ctx, const void* src, size_t bytes, void* str
 // regions, counters or attachments of the persistent family. absent: the
 // arrays whose element of rec did not join the step with a blocking AtSync,
 // when that is why the migration is refused.
+void CkLocMgr::noteLBOrder(CkLocRec* rec)
+{
+#if CMK_LBDB_ON
+  for (auto itr = managers.begin(); itr != managers.end(); ++itr)
+  {
+    CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
+    if (el == nullptr) continue;
+    el->lbOrderJoined = el->AtSyncStepInFlight();
+    el->lbOrderAtSafePoint = !rec->isReadyMigrate();
+  }
+#else
+  (void)rec;
+#endif
+}
+
 bool CkLocMgr::migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& absent)
 {
 #if CMK_LBDB_ON

@@ -400,6 +400,9 @@ ifeq ($(GPU_BUILD),)
 	$(call expect_abort,region_bound,bound_owner_absent_device,$(UNJOINED_DEVICE_MSG),$(STEP) $(MSGOPT))
 	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_absent_device $(STEP) $(MSGOPT) )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -async-held +balancer GreedyCentralLB +region_messages )
+ifneq ($(MULTI_PROCS),)
+	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -async-held -late +balancer GreedyCentralLB +region_messages )
+endif
 	$(call expect_abort,region_errors,msg_device_src,$(MSG_DEVICE_PTR_MSG),$(MSGOPT))
 	$(call expect_abort,region_errors,msg_device_dst,$(MSG_DEVICE_PTR_MSG),$(MSGOPT))
 endif

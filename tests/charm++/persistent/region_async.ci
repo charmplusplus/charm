@@ -70,6 +70,7 @@ mainmodule region_async {
     entry void leave();
   };
   readonly CProxy_Y yProxy;
+  readonly int heldLate;
 
   // -gate: X[0] owns a device region whose origin is X[1].
   array [1D] X {

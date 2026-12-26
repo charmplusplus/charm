@@ -1737,21 +1737,27 @@ copy's completion.
   or `AtSync(0)`; M40's step, with or without `+LBAsync`) cannot follow that
   rule, and its migration aborts when it owns a device region
   (`refuseUnjoinedDevice` in `CkPersistentBeforeMigrate`, cell M122, Kale's
-  decision Q224). Whether it joined is recorded when the balancer orders
-  the move (`CkPersistentMoveOrdered`, from `CkLocRec::recvMigrate`, the one
-  point every ordered move passes before any deferral; `orderJoined` per
-  record, so per element of a bound set) and read at the departure, since a
-  move held past the step's resume (an `AtSync(0)` joiner with its window
-  closed) no longer sees the element in the step. A move the element takes
-  at its own safe point (its window closed with `ReadyMigrate(false)` when
-  the order came, `orderAtSafePoint`) is refused too, for now: Kale's
-  question Q228; accepting it is the constant `kSafePointCountsAsJoined`.
+  decision Q224). Whether it joined is recorded on each element of the
+  location record when the balancer orders the move
+  (`CkMigratable::lbOrderJoined`, set by `CkLocMgr::noteLBOrder` from
+  `CkLocRec::recvMigrate`, the one point every ordered move passes before
+  any deferral; whatever persistent records the element has then, since
+  its first region may come after the order) and read at the departure
+  (`unjoinedDeviceMove`), since a move held past the step's resume (by the
+  element's closed window, or by a migration hold) no longer sees the
+  element in the step. A move the element takes at its own safe point (its
+  window closed with `ReadyMigrate(false)` when the order came,
+  `lbOrderAtSafePoint`) is refused too, for now: Kale's question Q228;
+  accepting it is the constant `kSafePointCountsAsJoined`, and would also
+  need the bit recorded where a move is parked later (`takeDeferredMove`,
+  `resumeDeferredMigration`).
   Tests: `region_bound bound_owner_absent_device`, with and without
   `+LBAsync` (aborts), `bound_absent_device` (its bound partner did not
   join: passes), and `region_async -async-held` (`AtSync(0)` joiners under
-  GreedyCentralLB whose moves leave after the resume: pass; on the earlier
-  code, which read the element's step flag at the departure, M122 refused
-  them).
+  GreedyCentralLB whose moves leave after the resume, packed outside a
+  step: pass; on the earlier code, which read the element's step flag at
+  the departure, M122 refused them; `-late`, whose elements make their
+  device regions only after the order, failed on a record made then).
 - **An origin's array destroyed early** (M123, rule-checked): a put's copy
   of its source and a reply's copy into the destination are the origin's
   (`originCopies`, counted apart from the owner's copies, which a deleted
