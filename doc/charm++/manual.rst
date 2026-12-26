@@ -1547,7 +1547,11 @@ is made with ``CkReductionTarget``, the generated wrapper deletes the
 ``CkReductionMsg`` after the method returns, so the method must not
 delete it; a plain entry method taking a ``CkReductionMsg*`` (callback
 made with ``CkIndex_SomeClass::reductionTargetMethod(NULL)``) owns its
-message and is responsible for deleting it.
+message and is responsible for deleting it. So does the code that waits
+for a ``[reductiontarget]`` method taking a ``CkReductionMsg*``: the body
+of a ``when`` in SDAG code (Section :numref:`sec:sdag`), or the coroutine
+that waits for an ``inbox`` entry (Section :numref:`sec:ckcoro`), deletes
+the message.
 
 The reduction set order is undefined. You should add a source field to
 the contributed elements if you need to know which array element gave a
@@ -1845,6 +1849,9 @@ made up of the statement or block following it. The variables declared
 as arguments to the entry method triggering the when are available in
 the scope of the body, including inside any ``when`` nested in it: the
 generated code keeps them with the element, and they migrate with it.
+An array parameter points into the message that brought it, which may be
+the result of a reduction. That message is freed when the body of the
+``when`` ends, so data needed later must be copied.
 All other state that lives across a ``when`` is a member of the chare,
 pupped as usual; a local variable of a surrounding C++ method does not
 exist inside SDAG code. By using the sequenced execution of SDAG code and
@@ -3397,9 +3404,7 @@ Listed below are the distributed load balancers:
 
   DiffusionLB does not check device memory when it chooses the objects
   that move (planned for a later release), so for now it is meant for
-  CPU runs or runs with one GPU per process. It is not for runs that
-  restart from a checkpoint: the first step after ``+restart`` can hang
-  (issue #4565, which DistributedLB shares).
+  CPU runs or runs with one GPU per process.
 
   Each process has neighbours, chosen once, at the first step, from the
   bytes its objects sent: the candidates of a process are the up to
@@ -5505,6 +5510,11 @@ nokeep
    detect. An example can be found in
    ``examples/charm++/histogram_group``.
 
+   An entry method that takes a message and that a ``when`` in SDAG code
+   waits for cannot be ``nokeep``, and charmxi rejects the combination:
+   the message stays buffered until the ``when`` runs, and the ``when``
+   body owns it and deletes it.
+
 inbox
    entry methods of a chare of any kind deliver to the chare's coroutine
    state (section :numref:`sec:ckcoro`): their bodies are generated. They
@@ -5630,7 +5640,8 @@ python
 reductiontarget
    entry methods can be used as the target of reductions while taking
    arguments of the same type specified in the contribute call rather
-   than a message of type CkReductionMsg. See
+   than a message of type CkReductionMsg. They cannot take nocopy,
+   nocopypost or nocopydevice parameters. See
    section :numref:`reductions` for more information.
 
 aggregate
@@ -6902,7 +6913,7 @@ Supported:
 - disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
 - destroying the whole array with waiting or unstarted posts and matches: dropped quietly (``whole_array``).
 - bound arrays: the hold is on the shared location record; destroying one bound array leaves none there
-  (``whole_array``); migrating the surviving array afterwards crashes (charm#4460), outside the post API.
+  (``whole_array``), and the surviving array can migrate afterwards.
 
 Supported with a rule:
 
@@ -7964,6 +7975,12 @@ usesAtSync flag set to true, then it will migrate along with any
 elements it is bound to when they migrate. In this case, such an array
 element does not need to call *AtSync()* itself.
 
+One of several bound arrays can be destroyed
+(``CProxy_CkArray(b.ckGetArrayID()).ckDestroy()``) while the others live
+on, whichever of them was created first. After destroying it, wait (for
+quiescence, for example) before migrating elements of the others: a
+migration that meets the destruction in flight is not supported yet.
+
 .. _dynamic_insertion:
 
 Dynamic Insertion
@@ -8172,11 +8189,11 @@ A simple example of demand creation ``tests/charm++/demand_creation``.
 Asynchronous Array Creation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Normally, CProxy_Array::ckNew call must always be made from PE 0.
-However, asynchronous array creation can be used to lift this
-restriction and let the array creation be made from any PE. To do this,
-CkCallback must be given as an argument for ckNew to provide the created
-chare array’s CkArrayID to the callback function.
+The synchronous form of CProxy_Array::ckNew, which returns the new
+array's id, must be called on PE 0; called on any other PE it aborts.
+The asynchronous form works from any PE: give ckNew a CkCallback as an
+argument, and the created chare array's CkArrayID is delivered to the
+callback.
 
 .. code-block:: c++
 
@@ -12458,21 +12475,25 @@ network prints a notice saying why.
   An origin's device source (a get's device destination) is registered once
   per allocation and the registration is kept: ``+region_device_reg_cache N``
   sets how many a process keeps (default 1024).
-- **Registration.** In a run of several processes, the NIC must be able to
-  register device memory (GPUDirect RDMA: the peermem kernel module, or
-  DMA-BUF). Where it cannot, the network layer aborts when the region is
-  created, or, for an origin's device source or a get's device destination,
-  when the transfer is issued; the transfer is not staged. Run with
-  ``+lci_no_put_signal`` (device transfers to other processes that do not
-  go through an IPC mapping are then staged through host memory, and host
-  puts to other processes travel as messages) or with ``+nordma`` (which
-  also turns off one-sided gets). ``+lci_no_put_signal`` covers the
-  region's transfers and the contents of ``CkRegion::alloc`` regions; an
-  owner whose ``pup`` carries device memory with ``pup_buffer_device``
-  needs ``+nordma`` to migrate between processes on such a network, since
-  that data travels as a zero-copy buffer, which is registered. A fallback
-  that stages such transfers instead of aborting is planned
-  (reconverse#395).
+- **Registration.** In a run of several processes, the NIC registers
+  device memory where it can (GPUDirect RDMA: the peermem kernel module, or
+  DMA-BUF). Where it refuses, the transfers are staged through host memory
+  instead: a region refused when it is created is reached by every other
+  process through staging, and an origin's device source or a get's device
+  destination refused at a transfer stages that transfer and later ones
+  from or into its allocation. Each case prints one notice per process
+  (every refusal under ``+region_verbose``). Zero-copy buffers have no such
+  path: an owner whose ``pup`` carries device memory with
+  ``pup_buffer_device`` migrates between processes as a zero-copy buffer,
+  and a refused registration aborts with a message that names ``+nordma``
+  (``[combo P52]``), which carries zero-copy transfers in messages.
+  ``+lci_no_put_signal`` stages every device transfer to another process
+  that does not go through an IPC mapping from the start, so that nothing
+  registers device memory for regions. One failed registration can make
+  later ones fail: on InfiniBand, LCI stops using DMA-BUF in a process after
+  its first DMA-BUF registration that fails, so on a node without the
+  peermem module every later device registration of that process is
+  refused.
 - Separately, device memory whose allocation the device operations cannot
   identify (its base or its id) aborts the transfer, after a notice that
   says why.
@@ -13339,6 +13360,11 @@ specified path. Example usage:
 
 -  ``+stdout out/%d/log%d`` will write to *out/0/log0, out/1/log1,
    out/2/log2,* :math:`\cdots`.
+
+Every process of a partition appends to that partition's file, and
+standard error is not redirected. Reconverse builds support ``+stdout``
+as well; there, a path with more than three format specifiers, or with
+one that does not take an integer, is rejected at startup.
 
 Inter-partition Communication
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -16666,6 +16692,13 @@ semantics for all tracemodes:
 -  ``+traceoff``: trace generation is turned off when the application is
    started. The user is expected to insert code to turn tracing on at
    some point in the run.
+
+-  ``+gputrace``: also record the kernels that run on the GPUs, and how
+   long finished GPU work waits for its callback (CUDA builds). See the
+   Projections manual, "GPU Kernels".
+
+-  ``+gputracelimit N``: the number of kernels a process keeps for
+   ``+gputrace`` (default 4000000).
 
 -  ``+traceWarn``: By default, warning messages from the framework are
    not displayed. This option enables warning messages to be printed to

@@ -315,6 +315,7 @@ class Entry : public Member {
 
   int isMemCritical(void);
   int isReductionTarget(void);
+  bool closureOwnsRednMsg(void);
   int isInbox(void);
   int isCoroutine(void);
   void genCoroCode(CoroGen& g);

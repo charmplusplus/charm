@@ -58,6 +58,21 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS) $(call run, ./ckpt_restart +p4 +restart log -expect-check ref.chk )
 	$(RUN_PROCS) $(call run, ./ckpt_restart +p6 +restart log -expect-check ref.chk )
 	-rm -rf log
+	# Two DistBaseLB balancers: checkpoint in 1 process on 2 PEs, restart in 2
+	# processes on 6, whose PEs 2 to 5 have no AtSync element (Ring) at first;
+	# they hold some of the UbElem inserted after the restart. A restart starts
+	# the +balancer list again at its first entry, so step 1 is DistributedLB's;
+	# it hands over to the restored DiffusionLB (seqno 1), whose Strategy runs
+	# steps 2 and 3.
+	TESTRUN_PROCS=1 $(call run, $(CKPT) +p2 +balancer DistributedLB +balancer DiffusionLB -expect-check ref.chk )
+	-sync
+	$(RUN_PROCS) $(call run, ./ckpt_restart +p6 +restart log +LBDebug 1 -expect-check ref.chk ) > distlb-restart.out 2>&1; \
+	rc=$$?; cat distlb-restart.out; if [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	grep "\[DistributedLB\] Load balancing step 1 starting" distlb-restart.out > /dev/null && \
+	grep "\[DiffusionLB\] Load balancing step 2 starting" distlb-restart.out > /dev/null && \
+	grep "DiffusionLB> step 3 finished" distlb-restart.out > /dev/null || \
+	  { echo "ckpt_restart: the restart did not run DistributedLB's step 1 and DiffusionLB's steps 2 and 3"; exit 1; }
+	-rm -rf log distlb-restart.out
 endif
 	# The same process count, with GreedyLB: restart on the same and on fewer PEs.
 	$(call run, $(CKPT) +p4 +balancer GreedyLB +LBDebug 1 -expect-check ref.chk )
@@ -194,5 +209,5 @@ smptest:
 
 clean:
 	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton charmrun ref.chk \
-	  abort-plain-main.out abort-singleton.out
+	  abort-plain-main.out abort-singleton.out distlb-restart.out
 	rm -rf log/ plain_main.log singleton.log

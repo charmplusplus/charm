@@ -49,6 +49,9 @@ endif
 
 CHARM_DIR ?= ../../../..
 CHARMC = $(CHARM_DIR)/bin/charmc $(OPTS)
+# Every run goes through testrun, so that TESTRUN_PROCS and TESTRUN_LAUNCHER
+# (a site run inside a batch allocation) take effect.
+run = $(CHARM_DIR)/bin/testrun $(PRETESTOPTS) $(1) $(TESTOPTS)
 CHARM_INC = -I$(CHARM_DIR)/include
 
 HAPI_FLAGS = -O2 -g -c -std=c++14
@@ -73,23 +76,24 @@ $(TARGET)CUDA.o: $(TARGET).cu
 clean:
 	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out
 
-# Two PEs in one process: the same-process (MEMCPY) path only. The IPC and
-# RDMA paths need more than one process and more than one physical node
-# respectively, which a bare `make test` cannot arrange -- see README.txt.
+# A bare `make test` runs two PEs in one process: the same-process (MEMCPY)
+# path only. TESTRUN_PROCS=2 runs two processes (the IPC path on one node, the
+# RDMA path with TESTRUN_LAUNCHER placing them on two nodes) -- see README.txt.
+# The -m line stays in one process: it needs two PEs in a process.
 # $(1): the posted bytes (the source is 1024 doubles, 8192 bytes)
 LENGTH_MSG = Zero-copy device post: the post entry method changed the length parameter of RingGroup::recvSized, operation 0: posted $(1) bytes, sent 8192; set only the pointer; a device post cannot post a larger buffer
 
 # $(1): a -p mode that must exit nonzero and print $(2)
 define expect_abort
-	@./$(TARGET) +pe 2 -p $(1) > abort-$(1).out 2>&1; rc=$$?; \
+	@$(call run, ./$(TARGET) +p2 -p $(1) ) > abort-$(1).out 2>&1; rc=$$?; \
 	if [ $$rc -eq 0 ]; then cat abort-$(1).out; echo "d2dtest -p $(1): expected a nonzero exit"; exit 1; \
 	elif ! grep "$(2)" abort-$(1).out > /dev/null; then cat abort-$(1).out; echo "d2dtest -p $(1): abort message missing"; exit 1; \
 	else echo "d2dtest -p $(1) passed (exit $$rc)"; fi
 endef
 
 test: all
-	./$(TARGET) +pe 2
-	./$(TARGET) +pe 2 -p equal
-	./$(TARGET) +pe 2 -m +balancer RotateLB
+	$(call run, ./$(TARGET) +p2 )
+	$(call run, ./$(TARGET) +p2 -p equal )
+	TESTRUN_PROCS=1 $(call run, ./$(TARGET) +p2 -m +balancer RotateLB )
 	$(call expect_abort,larger,$(call LENGTH_MSG,8704))
 	$(call expect_abort,smaller,$(call LENGTH_MSG,8184))

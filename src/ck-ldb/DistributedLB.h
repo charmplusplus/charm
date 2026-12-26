@@ -30,6 +30,7 @@ class DistributedLB : public CBase_DistributedLB {
 public:
   DistributedLB(const CkLBOptions &);
   DistributedLB(CkMigrateMessage *m);
+  void pup(PUP::er &p);
   static void initnodeFn(void);
 
   void GossipLoadInfo(int, int, int[], double[]);
@@ -85,7 +86,7 @@ private:
 
   const DistBaseLB::LDStats* my_stats;
 
-  void InitLB(const CkLBOptions &);
+  void InitLB();
   void SendLoadInfo();
   void LoadBalance();
   void MapObjsToPe(minHeap *objs, std::vector<int> &obj_no, std::vector<int> &obj_pe_no);

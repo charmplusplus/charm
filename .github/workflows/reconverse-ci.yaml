@@ -90,6 +90,8 @@ env:
   # no-broadcast-in-flight promise (#4072).
   # reduction_migrate_ahead: migrants that already contributed to later
   # reductions on their old PE (#4145).
+  # bound_destroy: one of two bound arrays destroyed, the other used and
+  # migrated afterwards (#4460).
   # reduction_empty_kid: a PE left with no element and the contributions its
   # migrated elements left behind must stay on its parent's inactive list.
   # reduction_while_inserting: migrations before doneInserting arrives, or an
@@ -152,6 +154,7 @@ env:
     tests/charm++/cxx_standard
     tests/charm++/ckdyn
     tests/charm++/anytime_migration
+    tests/charm++/sdag
     tests/charm++/amr_1d_simple
     tests/charm++/dynamic_insertion
     tests/charm++/dynamic_insertion_deletion
@@ -180,6 +183,7 @@ env:
     tests/charm++/bcast_copies
     tests/charm++/reduction_migrate_ahead
     tests/charm++/reduction_empty_kid
+    tests/charm++/bound_destroy
     tests/charm++/reduction_while_inserting
     tests/charm++/immigrate_before_array
     tests/charm++/bcast_epoch_wrap
@@ -222,6 +226,7 @@ env:
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority
     tests/util/rangeheap
+    tests/util/gpu_rows
     tests/charm++/persistent
     tests/charm++/array_destroy_qd
     tests/charm++/expedited_self
@@ -297,6 +302,7 @@ jobs:
       shared: ${{ steps.plan.outputs.shared }}
       stress: ${{ steps.plan.outputs.stress }}
       examples: ${{ steps.plan.outputs.examples }}
+      miniapps: ${{ steps.plan.outputs.miniapps }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -328,6 +334,10 @@ jobs:
       DIRS: ${{ needs.plan.outputs.dirs_x86 }}
       CI_JOB: reconverse-linux-x86_64
       TEST_TIER: ${{ needs.plan.outputs.tier }}
+      # Miniapps the miniapps steps leave out until their defects are fixed:
+      # amr: its +pe 1 run hits the 120 s watchdog, see issue #4621
+      # fft-trans: segfaults in _processHandler at +pe 4, see issue #4620
+      MINIAPPS_EXCLUDED: amr fft-trans
     # ubuntu-24.04 (GCC 13), not ubuntu-latest. Since ubuntu-latest became
     # ubuntu-26.04 (GCC 15.2) on 2026-11-17, tests/charm++/ckcoro with
     # +ck_fakemigrate in 2 processes aborts with a double free when the
@@ -342,8 +352,9 @@ jobs:
         with:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
+      # libfftw3-dev: the fft-trans miniapp, once it is no longer excluded.
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libfftw3-dev
       - name: build
         id: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
@@ -365,6 +376,51 @@ jobs:
       - name: examples/charm++ (single process)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.examples != 'false' }}
         run: TESTRUN_VA_RANDOMIZATION=1 timeout 1800 make -C examples/charm++ test
+      # The Charm++ miniapps (the miniapps/ submodule), built in the build
+      # directory's mirror of miniapps/charm++ and tested in one process. Each
+      # application's directory is made on its own: the top-level miniapps
+      # Makefiles pass OPTS='' down, which drops barnes' -DSTATISTICS, and
+      # barnes' result check reads the statistics that flag prints. barnes needs
+      # the structures headers of ChaNGa's utility repository; without them it
+      # prints "skipped" and succeeds, so that output fails the step here.
+      # charmlu and randomAccess print "skipped" by design, and charmlu is not
+      # built (its build needs cblas.h). MINIAPPS_EXCLUDED (job env) lists the
+      # miniapps left out for known defects.
+      - name: build miniapps
+        id: miniapps-build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.miniapps != 'false' }}
+        run: |
+          git init -q "$RUNNER_TEMP/utility"
+          git -C "$RUNNER_TEMP/utility" fetch -q --depth 1 https://github.com/N-BodyShop/utility.git a97fe5d2e32bab23de89069fa66830ef799eb5e8
+          git -C "$RUNNER_TEMP/utility" checkout -q FETCH_HEAD
+          echo "STRUCTURES_PATH=$RUNNER_TEMP/utility/structures" >> "$GITHUB_ENV"
+          failed=
+          for d in reconverse-linux-x86_64/miniapps/charm++/*/; do
+            case "$d" in */charmlu/) continue ;; esac
+            case " $MINIAPPS_EXCLUDED " in *" $(basename "$d") "*) echo "$d: excluded"; continue ;; esac
+            echo "::group::build $d"
+            make -C "$d" -j4 all STRUCTURES_PATH="$RUNNER_TEMP/utility/structures" 2>&1 | tee "$RUNNER_TEMP/build.log"
+            st=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            if [ "$st" -ne 0 ]; then failed="$failed $d"; fi
+            if grep -q "barnes: skipped" "$RUNNER_TEMP/build.log"; then failed="$failed $d(skipped)"; fi
+          done
+          if [ -n "$failed" ]; then echo "miniapps that failed to build:$failed"; exit 1; fi
+      - name: miniapps (single process)
+        if: ${{ !cancelled() && steps.miniapps-build.outcome == 'success' }}
+        timeout-minutes: 40
+        run: |
+          failed=
+          for d in reconverse-linux-x86_64/miniapps/charm++/*/; do
+            case " $MINIAPPS_EXCLUDED " in *" $(basename "$d") "*) echo "$d: excluded"; continue ;; esac
+            echo "::group::test $d"
+            TESTRUN_VA_RANDOMIZATION=1 timeout 900 make -C "$d" test STRUCTURES_PATH="$STRUCTURES_PATH" 2>&1 | tee "$RUNNER_TEMP/test.log"
+            st=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            if [ "$st" -ne 0 ]; then echo "FAILED: $d (exit $st)"; failed="$failed $d"; fi
+            if grep -q "barnes: skipped" "$RUNNER_TEMP/test.log"; then failed="$failed $d(skipped)"; fi
+          done
+          if [ -n "$failed" ]; then echo "miniapps that failed:$failed"; exit 1; fi
       - name: keep the results
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
