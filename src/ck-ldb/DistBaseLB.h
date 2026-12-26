@@ -46,6 +46,7 @@ public:
     bool move;
 
     std::vector<LDObjData> objData;
+    LBUserDataBuffer userData;  // the records objData point into
     std::vector<LDCommData> commData;
 
     inline void clearBgLoad() {

@@ -200,7 +200,6 @@ option(REPLAY              "Enable record/replay" OFF)
 option(CCS                 "Enable CCS" OFF)
 option(CONTROLPOINT        "Enable control point" OFF)
 option(PERSISTENT          "Enable Persistent Communication API" OFF)
-option(LBUSERDATA          "Enable LB user data" OFF)
 option(LOCKLESS_QUEUE      "Enable lockless queue for PE local and node queue" OFF)
 option(NUMA                "Support memory affinity with NUMA" OFF)
 set(LBTIME_TYPE "double" CACHE STRING "Load balancing timer type")
@@ -268,16 +267,9 @@ string(TOLOWER "${TARGET}" target_lower)
 
 if(${target_lower} STREQUAL "changa")
   set(TARGET "LIBS")
-  set(LBUSERDATA 1)
   set(BUILD_CHANGA 1)
 else()
   set(BUILD_CHANGA 0)
-endif()
-
-# The GPU-aware load balancers store each object's device allocation size in LB
-# user data (registered by CentralLB::initLB), so GPU builds imply LBUSERDATA.
-if(BUILD_CUDA OR BUILD_HIP)
-  set(LBUSERDATA 1)
 endif()
 
 if(${TARGET} STREQUAL "everylb")
@@ -403,7 +395,9 @@ endif()
 set(CMK_REFNUM_TYPE ${REFNUM_TYPE})
 set(CMK_LBTIME_TYPE ${LBTIME_TYPE})
 
-set(CMK_LB_USER_DATA ${LBUSERDATA})
+# LB user data is always compiled; CMK_LB_USER_DATA stays defined, as 1, for
+# programs that test it (ChaNGa requires it).
+set(CMK_LB_USER_DATA 1)
 
 set(CMK_RANDOMIZED_MSGQ ${RANDOMIZED_MSGQ})
 set(CMK_SMP_TRACE_COMMTHREAD ${TRACING_COMMTHREAD})
@@ -1215,7 +1209,7 @@ if(CRAYPE)   # conv-mach-craype has only a .sh file
     set(opts_enabled "${opts_enabled}CRAYPE ")
 endif()
 # Options that need no .h/.sh additions
-foreach(opt TRACING TRACING_COMMTHREAD ERROR_CHECKING LBUSERDATA QLOGIC
+foreach(opt TRACING TRACING_COMMTHREAD ERROR_CHECKING QLOGIC
   BUILD_SHARED TASK_QUEUE DRONE_MODE LOCKLESS_QUEUE CHARMDEBUG CCS CONTROLPOINT
   AMPI_ERROR_CHECKING AMPI_MPICH_TESTS NUMA RANDOMIZED_MSGQ REPLAY STATS ZLIB
   SHRINKEXPAND)

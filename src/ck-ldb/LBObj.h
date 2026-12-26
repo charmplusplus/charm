@@ -43,7 +43,10 @@ public:
 #endif
   }
 
-  ~LBObj() { };
+  ~LBObj() { delete[] data.userData; }
+  // It owns its user data record.
+  LBObj(const LBObj&) = delete;
+  LBObj& operator=(const LBObj&) = delete;
 
   void Clear(void);
 
@@ -63,6 +66,8 @@ public:
   // EstObjGPULoad), which the round therefore does not see; cleared when the
   // window opens again.
   bool declaredWhileJoined = false;
+  // Bytes of the user data record data.userData points to.
+  int userRecordSize = 0;
   // When this object's measurement window last opened, or -1 while it is
   // closed. Its open time accumulates into bankedWindow.
   double windowOpenedAt = -1.0;
@@ -220,9 +225,20 @@ public:
 #endif
   }
   inline void *getLocalUserData() { return  localUserData; }
-#if CMK_LB_USER_DATA
-  inline void *getDBUserData(int idx) { return  data.getUserData(idx); }
-#endif
+  inline void *getDBUserData(int idx) { ensureUserRecord(); return data.getUserData(idx); }
+  // Sizes the user data record to the PE's layout, zero-filled; called by
+  // the program's writes (getObjUserData), so only objects written to have
+  // one.
+  inline void ensureUserRecord() {
+    const int size = CkpvAccess(lbobjdatalayout).size();
+    if (size == userRecordSize) return;
+    char* rec = size > 0 ? new char[size]() : nullptr;
+    if (data.userData != nullptr && rec != nullptr)
+      memcpy(rec, data.userData, userRecordSize < size ? userRecordSize : size);
+    delete[] data.userData;
+    data.userData = rec;
+    userRecordSize = size;
+  }
 private:
 
   void *localUserData;               // local user data, not in database

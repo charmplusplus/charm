@@ -196,6 +196,7 @@ env:
     tests/charm++/load_balancing/async_arrival
     tests/charm++/load_balancing/ckpt_async
     tests/charm++/load_balancing/model_load
+    tests/charm++/load_balancing/lb_userdata_test
     tests/charm++/xarray_section_reduction
     tests/charm++/jacobi3d-coro
     tests/charm++/ckcoro
@@ -498,8 +499,9 @@ jobs:
 
   # The syncft (in-memory checkpoint) build option: checkpoint, rollback and
   # the migration, insertion and deletion refusals, for Charm++ and AMPI, in
-  # one and two processes, and lbsweep's load balancers, whose statistics
-  # go to the deciding PE without the counts reduction under syncft. A job
+  # one and two processes, and lbsweep's load balancers and lb_userdata_test's
+  # LB user data records, whose statistics go to the deciding PE without the
+  # counts reduction under syncft (CentralLB::buildStats). A job
   # of its own because the option changes code every program runs (see
   # doc/internals/memckpt.md). tests/campi/jacobi3d
   # restarts from a disk checkpoint onto more PEs, which under syncft goes
@@ -537,6 +539,10 @@ jobs:
         run: timeout 900 make -C tests/charm++/load_balancing/lbsweep test
       - name: lbsweep (2 processes, lcrun)
         run: TESTRUN_PROCS=2 timeout 900 make -C tests/charm++/load_balancing/lbsweep test
+      - name: lb_userdata_test (single process)
+        run: timeout 900 make -C tests/charm++/load_balancing/lb_userdata_test test
+      - name: lb_userdata_test (2 processes, lcrun)
+        run: TESTRUN_PROCS=2 timeout 900 make -C tests/charm++/load_balancing/lb_userdata_test test
 
   # The shrinkexpand build option (no-restart rescale, reconverse's
   # RECONVERSE_SHRINK_EXPAND): the same lists as the other platforms in both

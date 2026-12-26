@@ -21,7 +21,11 @@ using json = nlohmann::json;
 // 4 adds, on a GPU build, the device memory and IPC slot budget the memory
 //   contract reads to ProcStats, and a flag after the version number that
 //   says whether the dump was written by a GPU build.
-#define LB_FORMAT_VERSION 4
+// 5 writes the objects' LB user data records once, after the objects: the
+//   record size and the offsets of the position and SFC key slots, then the
+//   records (none when the size is 0). Before, a build that compiled user
+//   data wrote each object's record inline.
+#define LB_FORMAT_VERSION 5
 
 #define LB_MANAGER_VERSION 1
 
@@ -581,7 +585,12 @@ class LBManager : public CBase_LBManager
 
   int GetObjDataSz(void) { return lbdb_obj->GetObjDataSz(); }
   int GetCommDataSz(void) { return lbdb_obj->GetCommDataSz(); }
-  void GetObjData(LDObjData* data) { lbdb_obj->GetObjData(data); }
+  // With records, each object's user data record is copied into it and the
+  // slot hooks run; without, the copies have no records.
+  void GetObjData(LDObjData* data, LBUserDataBuffer* records = nullptr)
+  {
+    lbdb_obj->GetObjData(data, records);
+  }
   void GetCommData(LDCommData* data) { lbdb_obj->GetCommData(data); }
   void GetCommInfo(int& bytes, int& msgs, int& withinbytes, int& outsidebytes,
                    int& num_nghbors, int& hops, int& hopbytes)
@@ -674,12 +683,10 @@ class LBManager : public CBase_LBManager
     return size;
   }
 
-#if CMK_LB_USER_DATA
   inline void* GetDBObjUserData(LDObjHandle& h, int idx)
   {
     return lbdb_obj->LbObj(h)->getDBUserData(idx);
   }
-#endif
 
   void ResetAdaptive();
 
@@ -881,9 +888,17 @@ void LBChangePredictor(LBPredictorFunction* model);
 CMK_DEPRECATED_MSG("Use LBManager::SetLBPeriod instead of LBSetPeriod")
 void LBSetPeriod(double period);
 
-#if CMK_LB_USER_DATA
+// Claim size bytes in every object's LB user data record; returns their
+// offset. On every PE, in the same order, before the first load balancing
+// step.
 int LBRegisterObjUserData(int size);
-#endif
+// Claim the well-known position and SFC key slots (idempotent), likewise.
+// While a slot is claimed, CkMigratable::lbPosition or lbSfcKey is called at
+// each statistics collection.
+int LBRegisterObjPosition();
+int LBRegisterObjSfcKey();
+// The size of each object's record on this PE; 0 while nothing is claimed.
+int LBObjUserDataSize();
 
 CLINKAGE void LBTurnInstrumentOn();
 CLINKAGE void LBTurnInstrumentOff();

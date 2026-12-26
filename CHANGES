@@ -1,6 +1,49 @@
 This file describes the most significant changes. For more detail, use
 'git log' on a clone of the charm repository.
 ================================================================================
+What's new after Charm++ 9.0 (unreleased)
+================================================================================
+
+- LB user data is always compiled. The build option --enable-lbuserdata,
+  which compiled it before (the ChaNGa target and the CUDA and HIP builds
+  turned it on), is accepted and does nothing; CMK_LB_USER_DATA is
+  defined as 1. LBRegisterObjUserData, getObjUserData and
+  LDObjData::getUserData work in every build. An object's record now
+  lives outside LDObjData (which keeps an 8-byte pointer to it and stays
+  trivially copyable); a balancer's statistics hold a copy of each
+  record, made when the statistics are read, and a statistics message
+  carries the records once. While nothing is claimed, nothing is stored
+  or sent per object. Records must be claimed on every PE in the same
+  order before the first load balancing step, in both constructors of a
+  balancer (a restart uses the migration constructor) or in an initproc:
+  a later claim, or a statistics message whose records differ from the
+  receiving PE's, aborts. LBObjUserDataSize gives the record size.
+  Manual: "Object User Data".
+
+- Positions and keys for load balancing, claimed on demand: a balancer
+  that reads them, the program, or +LBDump and +LBSim claim the position
+  slot (3 floats) with LBRegisterObjPosition and the SFC key slot (64
+  bits) with LBRegisterObjSfcKey. While a slot is claimed, an array
+  element gives its value for the step by overriding
+  CkMigratable::lbPosition or lbSfcKey, called once per element at each
+  step with predictLBLoad, or writes it into its record at the slot's
+  offset. Balancers read them with LDObjData::getPosition and getSfcKey.
+  Storing floats loses nothing a 21-bit-per-axis key resolves while
+  coordinates are within the objects' extent of the origin. Manual:
+  "Giving Balancers a Position or a Key"; internals in
+  doc/internals/lb-measurement.md; test:
+  tests/charm++/load_balancing/lb_userdata_test, now run by CI.
+
+- Incompatible: the load-balancing dump (+LBDump) is format 5, with the
+  user data records once after the objects. Dumps of formats 1 to 4 are
+  still read, without records. Formats 3 and 4 with records inline,
+  written by a build with user data, are not: a GPU build's format 4
+  dump is refused with a message (read it with a GPU build before format
+  5), and a dump from the ChaNGa target is misread (read it with lbsim or
+  a build before format 5). A GPU build refuses +LBVersion 3 or 4 with
+  +LBDump at startup.
+
+================================================================================
 What's new in Charm++ 9.0.0-beta2
 ================================================================================
 

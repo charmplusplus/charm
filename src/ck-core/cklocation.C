@@ -2008,10 +2008,12 @@ void CkMigratable::UserSetLBLoad()
 }
 
 double CkMigratable::predictLBLoad(double measuredLoad) { return measuredLoad; }
+bool CkMigratable::lbPosition(float pos[3]) { return false; }
+bool CkMigratable::lbSfcKey(uint64_t& key) { return false; }
 
 #if CMK_LBDB_ON  // For load balancing:
 // user can call this helper function to set obj load (for model-based lb)
-// An element with usesAutoMeasure false keeps the load it sets; lbStepLoad
+// An element with usesAutoMeasure false keeps the load it sets; lbStepObj
 // puts it into the PE's statistics.
 void CkMigratable::setObjTime(double cputime)
 {
@@ -2024,7 +2026,6 @@ double CkMigratable::getObjTime() { return usesAutoMeasure ? myRec->getObjTime()
 void CkMigratable::setObjGPUTime(double gputime) { myRec->setObjGPUTime(gputime); }
 double CkMigratable::getObjGPUTime() { return myRec->getObjGPUTime(); }
 
-#  if CMK_LB_USER_DATA
 /**
  * Use this method to set user specified data to the lbdatabase.
  *
@@ -2042,7 +2043,6 @@ double CkMigratable::getObjGPUTime() { return myRec->getObjGPUTime(); }
  * For a complete example look at tests/charm++/load_balancing/lb_userdata_test/
  */
 void* CkMigratable::getObjUserData(int idx) { return myRec->getObjUserData(idx); }
-#  endif
 
 void CkMigratable::clearMetaLBData()
 {
@@ -2635,9 +2635,7 @@ double CkMigratable::getObjTime() { return 0.0; }
 void CkMigratable::setObjGPUTime(double gputime) {}
 double CkMigratable::getObjGPUTime() { return 0.0; }
 
-#  if CMK_LB_USER_DATA
 void* CkMigratable::getObjUserData(int idx) { return NULL; }
-#  endif
 #endif
 
 // With or without load balancing: the listener Chare::CkAddThreadListeners adds
@@ -3129,9 +3127,7 @@ double CkLocRec::getObjGPUTime()
   return 0.0;
 #endif
 }
-#  if CMK_LB_USER_DATA
 void* CkLocRec::getObjUserData(int idx) { return lbmgr->GetDBObjUserData(ldHandle, idx); }
-#  endif
 #endif
 
 // Attempt to destroy this record. If the location manager is done with the
@@ -5500,20 +5496,33 @@ void CkLocMgr::lbCheckWaitRelease(CkLocRec* rec)
   callMethod(rec, &CkMigratable::lbCheckWaitRelease);
 }
 
+namespace {
+// What lbStepObj works on: the running load, and the entry it fills.
+struct LBStepObj
+{
+  double load;
+  LDObjData* stats;
+};
+}  // namespace
+
 // Each element of the location in turn, in the managers' order (unspecified).
-double CkLocMgr::staticStepLoad(void* rec, double measured)
+void CkLocMgr::staticStepObj(void* rec, LDObjData& d)
 {
   CkLocRec* r = (CkLocRec*)rec;
-  r->getLocMgr()->callMethod(r, &CkMigratable::lbStepLoad, &measured);
-  return measured;
+  LBStepObj s{d.wallTime, &d};
+  r->getLocMgr()->callMethod(r, &CkMigratable::lbStepObj, &s);
+  d.wallTime = s.load;
 }
 
 // A model-loaded element's load is the value it set, used once: a step at
 // which it set none reads 0, as an element that is not measured did before.
-// Then the element's own figure for the step.
-void CkMigratable::lbStepLoad(void* data)
+// Then the element's own figure for the step. With a record, the claimed
+// slots: a hook that returns false leaves the slot as copied from the
+// object's record, and with bound arrays the last that returns true wins.
+void CkMigratable::lbStepObj(void* data)
 {
-  double& load = *(double*)data;
+  LBStepObj& s = *(LBStepObj*)data;
+  double& load = s.load;
   if (!usesAutoMeasure)
   {
     load = modelLoad;
@@ -5524,6 +5533,19 @@ void CkMigratable::lbStepLoad(void* data)
     CkAbort("predictLBLoad of element %s returned %g: a load is a time in seconds, 0 or more "
             "[combo M74]",
             idx2str(thisIndexMax), load);
+  if (s.stats->userData == nullptr) return;
+  const LBUserDataLayout& layout = CkpvAccess(lbobjdatalayout);
+  float pos[3];
+  if (layout.position() >= 0 && lbPosition(pos))
+  {
+    if (!std::isfinite(pos[0]) || !std::isfinite(pos[1]) || !std::isfinite(pos[2]))
+      CkAbort("lbPosition of element %s gave (%g, %g, %g): a position has 3 finite coordinates "
+              "[combo M102]",
+              idx2str(thisIndexMax), pos[0], pos[1], pos[2]);
+    s.stats->setPosition(pos);
+  }
+  uint64_t key;
+  if (layout.sfcKey() >= 0 && lbSfcKey(key)) s.stats->setSfcKey(key);
 }
 #endif
 
@@ -6195,7 +6217,7 @@ void CkLocMgr::initLB(CkGroupID lbmgrID_, CkGroupID metalbID_)
       (LDMetaLBResumeWaitingCharesFn)CkLocRec::staticMetaLBResumeWaitingChares;
   myCallbacks.metaLBCallLBOnChares =
       (LDMetaLBCallLBOnCharesFn)CkLocRec::staticMetaLBCallLBOnChares;
-  myCallbacks.stepLoad = CkLocMgr::staticStepLoad;
+  myCallbacks.stepObj = CkLocMgr::staticStepObj;
   myLBHandle = lbmgr->RegisterOM(myId, this, myCallbacks);
 
   // Tell the lbdb that I'm registering objects
