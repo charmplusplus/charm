@@ -1463,8 +1463,8 @@ priority an unpacked target carries.
 be the one the target names (incarnation); one of a newer element at the
 index drops the message. The region and piece are found by id and the bounds
 checked against the piece, then the bytes are copied to `r->base`, the
-region's current address. A counted put or a signal calls
-`CmiCounterContribute(c->conv, 1)`, whose completing contribution queues the
+region's current address; `ownerApply` then balances the message, and a
+counted put or a signal calls `CmiCounterContribute(c->conv, 1)`, whose completing contribution queues the
 fire message (the action never runs inside the handler); a get replies with
 the piece's bytes in a Converse message to the PE that issued it
 (`replyPe`), where `dataHandler` finds the origin's record by its

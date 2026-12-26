@@ -655,10 +655,27 @@ void dataLate(const CkPersistentObj* po, const DataHdr* h, const char* what, uin
 // At the element's home.
 [[noreturn]] void getToDeleted(const DataHdr* h) { getUnanswered(h->origin, "deleted before the get reached it"); }
 
+// At the owner, once a put's bytes are in the region or a get's reply is
+// sent: a counted put or a signal contributes to the counter c
+// (CmiCounterContribute, whose round fires from the scheduler), and the
+// message is counted in its origin's balance.
+void ownerApply(CkPersistentObj* po, CkCounterImpl* c, const DataHdr& h) {
+  pe().counts.msgApplied++;
+  if (h.op != OpGet) {
+    if (c != nullptr && c->convDestroying) {
+      pe().counts.msgToDestroying++;
+    } else if (c != nullptr) {
+      c->stagedHere++;
+      CmiCounterContribute(c->conv, 1);
+    }
+  }
+  stagedBalance(po, CkOriginRec{h.origin, h.regionId, h.piece, h.counterId}, 1);
+  if (po->stepHeld) recheckStepHold(po);
+}
+
 // At the owner: a put, signal or get. The region and the piece are found by
-// id, wherever the owner is now, and the bounds checked against the piece; a
-// counted put or a signal contributes to the counter (CmiCounterContribute,
-// whose round fires from the scheduler).
+// id, wherever the owner is now, and the bounds checked against the piece;
+// then the bytes are copied (ownerApply).
 void handleOwnerData(CkPersistentObj* po, const DataHdr* h) {
   char b[96];
   if (po == nullptr || po->self.inc != h->ownerInc) {  // an earlier owner at this index, deleted
@@ -699,22 +716,14 @@ void handleOwnerData(CkPersistentObj* po, const DataHdr* h) {
       CkAbort("ckpersistent: a message of %" PRIu64 " bytes at offset %" PRIu64 " past its piece of %zu bytes, of %s\n",
               h->bytes, h->offset, len, describe(po->self, b, sizeof(b)));
   }
-  pe().counts.msgApplied++;
   if (h->op == OpGet) {
     DataHdr a = *h;
     a.op = OpGetReply;
     sendDataConverse(h->replyPe, a, (const char*)r->base + off + h->offset, h->bytes);
-  } else {
-    if (h->op == OpPut && h->bytes > 0) memcpy((char*)r->base + off + h->offset, h + 1, h->bytes);
-    if (c != nullptr && c->convDestroying) {
-      pe().counts.msgToDestroying++;
-    } else if (c != nullptr) {
-      c->stagedHere++;
-      CmiCounterContribute(c->conv, 1);
-    }
+  } else if (h->op == OpPut && h->bytes > 0) {
+    memcpy((char*)r->base + off + h->offset, h + 1, h->bytes);
   }
-  stagedBalance(po, CkOriginRec{h->origin, h->regionId, h->piece, h->counterId}, 1);
-  if (po->stepHeld) recheckStepHold(po);
+  ownerApply(po, c, *h);
 }
 
 // Converse handler: a get's reply, on the PE that issued the get.
