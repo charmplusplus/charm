@@ -20,6 +20,10 @@
 //              not cause
 //   -frag      modes 0 and 1: contribute in fragments of one int (fragSize);
 //              the home PE must abort
+//   -skip P    the elements start in blocks on the PEs other than P, so PE P
+//              has no member of either section (with -migrate only in the
+//              first round; P 0 is the sections' home PE) and the other PEs
+//              hold uneven counts
 //
 // Section s (0 or 1) has the elements i with i % 3 == s. Each contribution
 // is {1, s + 1, g, g * g}, g counting the member's contributions from 1, so
@@ -35,10 +39,22 @@ int mode;
 int burst;
 bool mcastEvery;
 bool frag;
+int skipPe;
 
 struct WorkMsg : public CkMcastBaseMsg, public CMessage_WorkMsg {};
 
 static const int N = 16, STRIDE = 3;
+
+// -skip: element i goes to block i * (PEs - 1) / N of the PEs other than skipPe
+class SkipMap : public CkArrayMap {
+public:
+  SkipMap() {}
+  SkipMap(CkMigrateMessage *m) : CkArrayMap(m) {}
+  int procNum(int, const CkArrayIndex &idx) override {
+    int k = idx.data()[0] * (CkNumPes() - 1) / N;
+    return k < skipPe ? k : k + 1;
+  }
+};
 
 class Main : public CBase_Main {
   CProxy_Elem arr;
@@ -53,6 +69,7 @@ public:
     burst = 1;
     mcastEvery = false;
     frag = false;
+    skipPe = -1;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-mode") && i + 1 < m->argc) mode = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-rounds") && i + 1 < m->argc) rounds = atoi(m->argv[++i]);
@@ -61,12 +78,17 @@ public:
       else if (!strcmp(m->argv[i], "-late")) late = true;
       else if (!strcmp(m->argv[i], "-mcastevery")) mcastEvery = true;
       else if (!strcmp(m->argv[i], "-frag")) frag = true;
+      else if (!strcmp(m->argv[i], "-skip") && i + 1 < m->argc) skipPe = atoi(m->argv[++i]);
       else CkAbort("section_proxycookie: unknown argument %s", m->argv[i]);
     }
     if (mcastEvery && mode != 1) CkAbort("section_proxycookie: -mcastevery needs -mode 1");
+    if (skipPe >= CkNumPes() || (skipPe >= 0 && CkNumPes() < 2))
+      CkAbort("section_proxycookie: -skip needs a PE number, and 2 PEs or more");
     delete m;
     mainProxy = thisProxy;
-    arr = CProxy_Elem::ckNew(N);
+    CkArrayOptions opts(N);
+    if (skipPe >= 0) opts.setMap(CProxy_SkipMap::ckNew());
+    arr = CProxy_Elem::ckNew(opts);
     for (int s = 0; s < 2; s++) {
       std::vector<CkArrayIndex1D> idx;
       for (int i = s; i < N; i += STRIDE) idx.push_back(CkArrayIndex1D(i));
@@ -74,10 +96,12 @@ public:
       sec[s] = CProxySection_Elem::ckNew(arr.ckGetArrayID(), idx.data(), nMembers[s]);
       seen[s].assign(rounds * burst + 1, false);
     }
+    char empty[32] = "";
+    if (skipPe >= 0) snprintf(empty, sizeof(empty), ", PE %d empty", skipPe);
     CkPrintf("section_proxycookie: mode %d, sections of %d and %d of %d elements, %d PEs, "
-             "%d rounds of %d%s%s%s\n", mode, nMembers[0], nMembers[1], N, CkNumPes(), rounds,
+             "%d rounds of %d%s%s%s%s\n", mode, nMembers[0], nMembers[1], N, CkNumPes(), rounds,
              burst, migrate ? ", migrating" : "", mcastEvery ? ", multicast every round" : "",
-             frag ? ", in fragments" : "");
+             frag ? ", in fragments" : "", empty);
     if (mode == 0) arr.take(sec[0], sec[1]);
     else multicast();
   }
@@ -149,7 +173,9 @@ class Elem : public CBase_Elem {
     }
   }
 public:
-  Elem() : sec(thisIndex % STRIDE < 2 ? thisIndex % STRIDE : -1) {}
+  Elem() : sec(thisIndex % STRIDE < 2 ? thisIndex % STRIDE : -1) {
+    if (CkMyPe() == skipPe) CkAbort("element %d created on PE %d (-skip)", thisIndex, CkMyPe());
+  }
   Elem(CkMigrateMessage *m) : CBase_Elem(m) {}
   void pup(PUP::er &p) { p | cookie; p | sec; p | g; p | rounds; p | mcasts; }
   void prime(WorkMsg *m) {

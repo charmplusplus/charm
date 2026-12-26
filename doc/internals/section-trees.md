@@ -94,8 +94,9 @@ contributions made with it, so a copy is in step with the root only if it
 was used for every reduction of the section; a copy that is behind, such as
 one taken after reductions have completed, aborts in `recvRedMsg`. After a
 restart from disk a copy is empty, like every cookie, and the member takes a
-new one from the delegated-again proxy. The first such contribution to reach
-a record prints a warning, once per section (`mCastRoot::warned`).
+new one from the delegated-again proxy (`section_restart -copy`). The first
+such contribution to reach a record prints a warning, once per section
+(`mCastRoot::warned`).
 
 Each member stores its own copy (for example a member variable assigned
 from `proxy.ckGetSectionInfo()` once), taken before the section's first
@@ -131,11 +132,14 @@ of the member count, and the reduction stalls (#4670).
 Test: `tests/charm++/section_proxycookie`, two sections whose members
 contribute with copies of the proxy cookie, with no multicast, after one, or
 after one before every round, several reductions in a row, while the members
-migrate; it checks every result, that the warning is printed once per
-section, that no multicast after a copy reduction goes without the tree
-(`SimpleSend`; `rebuilt` 0 above), and that a late copy and a contribution
-in fragments abort. `tests/charm++/xarray_section_reduction -proxycookie`
-checks the abort for a cross-array section.
+migrate, and with one PE that starts with no element (`-skip`, the home PE or
+another), in 1, 2 and 3 processes; it checks every result, that the warning
+is printed once per section, that no multicast after a copy reduction goes
+without the tree (`SimpleSend`; `rebuilt` 0 above), and that a late copy and
+a contribution in fragments abort.
+`tests/charm++/xarray_section_reduction -proxycookie` checks the abort for a
+cross-array section. The cell ids are P63-P68 in
+[feature-combinations.md](feature-combinations.md).
 
 ### Order of what a PE forwards
 

@@ -1593,17 +1593,18 @@ void CkMulticastMgr::recvRedMsg(CkReductionMsg *msg)
         if (rec->xred != NULL)
             CkAbort("CkMulticastMgr contribute: copies of a cross-array or multi-group section "
                     "proxy's cookie are not supported, because ckGetSectionInfo() names only "
-                    "the first sub-section; members of such sections take their cookie with "
-                    "CkGetSectionInfo from a section multicast");
+                    "the first sub-section [combo P66]; members of such sections take their "
+                    "cookie with CkGetSectionInfo from a section multicast");
         if (msg->nFrags > 1)
             CkAbort("CkMulticastMgr contribute: a section contribution split into fragments "
-                    "(fragSize) cannot use a copy of the section proxy's cookie; use "
-                    "CkGetSectionInfo in an entry method that receives a section multicast, "
-                    "or contribute without fragSize");
+                    "(fragSize) cannot use a copy of the section proxy's cookie [combo P65]; "
+                    "use CkGetSectionInfo in an entry method that receives a section "
+                    "multicast, or contribute without fragSize");
         if (msg->redNo < entry->red.redNo)
             CkAbort("CkMulticastMgr contribute: a copy of the section proxy's cookie counts %d "
-                    "reductions, but the section has completed %d; a member takes the copy "
-                    "before the section's first reduction", msg->redNo, entry->red.redNo);
+                    "reductions, but the section has completed %d [combo P64]; a member takes "
+                    "the copy before the section's first reduction", msg->redNo,
+                    entry->red.redNo);
         if (!rec->warned) {
             rec->warned = true;
             CkPrintf("CkMulticast: section of %d members of %s %d (home PE %d) gets "

@@ -14,7 +14,7 @@ xarray_section_reduction: xarray_section_reduction.C xarray_section_reduction.de
 # process (an abort in one process of an lcrun job may leave the other
 # running), in the plain make test pass only. XARRAY: members contribute with
 # a copy of a cross-array section proxy's cookie.
-XARRAY = copies of a cross-array or multi-group section proxy's cookie are not supported
+XARRAY = copies of a cross-array or multi-group section proxy's cookie are not supported, because ckGetSectionInfo() names only the first sub-section [combo P66]
 define expect_abort
 	@TESTRUN_PROCS=1 $(call run, ./xarray_section_reduction $(1) ) > xarray_section_reduction.out 2>&1; rc=$$?; \
 	if [ $$rc -eq 0 ]; then cat xarray_section_reduction.out; echo "xarray_section_reduction $(1): expected a nonzero exit"; exit 1; \

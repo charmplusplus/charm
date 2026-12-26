@@ -4,6 +4,7 @@ mainmodule section_proxycookie {
   readonly int burst;
   readonly bool mcastEvery;
   readonly bool frag;
+  readonly int skipPe;
 
   message WorkMsg;
 
@@ -12,6 +13,10 @@ mainmodule section_proxycookie {
     entry void primed();
     entry void moved();
     entry void result(CkReductionMsg *m);
+  };
+
+  group SkipMap : CkArrayMap {
+    entry SkipMap();
   };
 
   array [1D] Elem {
