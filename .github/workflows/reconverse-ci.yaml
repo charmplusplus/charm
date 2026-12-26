@@ -140,6 +140,11 @@ env:
   # keep broadcasts while elements migrate; CI builds check that a
   # [threaded, nokeep] thread's release of its reference is not taken for the
   # entry freeing its message.
+  # load_balancing/resume_once: an element is resumed once per step it joins
+  # when it joins the next step on a PE still in a step that already resumed
+  # it elsewhere (also as that PE's only AtSync element, and with AtSync(0)),
+  # under CentralLB, DistBaseLB and TreeLB, and when another element inserts it
+  # during a resume.
   # readonly_zc: readonlies of at least 1 MiB are broadcast at startup by gets
   # down the node spanning tree; every byte checked on every PE, small ones
   # still in the message; 2 and 6 processes cross the network.
@@ -196,6 +201,7 @@ env:
     tests/charm++/load_balancing/async_arrival
     tests/charm++/load_balancing/ckpt_async
     tests/charm++/load_balancing/model_load
+    tests/charm++/load_balancing/resume_once
     tests/charm++/xarray_section_reduction
     tests/charm++/jacobi3d-coro
     tests/charm++/ckcoro
