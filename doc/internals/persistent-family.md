@@ -1693,8 +1693,12 @@ copy's completion.
   copy), as a direct device put starts after it. At that completion the
   message is made from the buffer or the source and sent, and the source
   completes (`putSourceDone`: `.local`, whose `localIssued` was counted at
-  the call, or `.done`). A 0-byte put is sent at once, as reconverse's
-  0-byte device put does not wait for its stream either.
+  the call, or `.done`). A 0-byte put without a stream is sent at once; with
+  one it waits for it as any other (`streamGiven`), as reconverse's own
+  0-byte device puts do except on its network path. The batch's completion
+  is recorded at the PE's next scheduler pass, so the wait also covers work
+  queued on the stream after the `CkPut` until then (the manual says to give
+  the puts a stream of their own).
 - **At the owner** (`ownerCopy`, from `handleOwnerData` after its checks). A
   put's bytes are copied from the message into a pinned buffer and then into
   the region on `runtimeStream` of the region's device; a get's are copied
@@ -1709,8 +1713,8 @@ copy's completion.
   waits for, also when the owner was deleted (`stagedDone` stops waiting
   for messages then, not for copies): test `region_async -gate delete`.
 - **Get, at the origin** (`getMsg`). The request waits for the get's stream
-  as a put does, then goes (`CkCopyGetWait`); the get is in `msgGets` from
-  the call. A reply into device memory (`dstDev`, from `pointerDevice(dst)`
+  as a put does (for 0 bytes only when a stream is given), then goes
+  (`CkCopyGetWait`); the get is in `msgGets` from the call. A reply into device memory (`dstDev`, from `pointerDevice(dst)`
   at the call) is copied into a pinned buffer and then into `dst` on
   `runtimeStream` of dst's device (`getDstCopy`); the get completes
   (`getComplete`) at that copy's completion, and its Gets hold lasts until

@@ -2171,6 +2171,7 @@ struct CkTargetPath {
     }
     return p;
   }
+  static bool streamGiven(const CkPutOpts* opts) { return opts != nullptr && opts->stream_ != nullptr; }
   // A message-mode transfer through a host region with a stream is refused
   // (P35's message).
   static void msgStream(const CkTarget& t, const CkPutOpts* opts, const char* call) {
@@ -2231,7 +2232,8 @@ struct CkTargetPath {
     }
     if (local != nullptr) local->localIssued++;  // as a direct put's: its destroy counts the completion
     const DataHdr h = stagedHdr(e, t, OpPut, offset, bytes);
-    if (t.conv.memKind == CMI_MEM_DEVICE && bytes > 0) return putStaged(e, t, h, src, opts, local);
+    if (t.conv.memKind == CMI_MEM_DEVICE && (bytes > 0 || streamGiven(opts)))
+      return putStaged(e, t, h, src, opts, local);
     sendStaged(t.owner, newDataMsg(h, src, bytes, "CkPut", prioOf(t)));
     putSourceDone(local, opts != nullptr ? &opts->done_ : nullptr);
   }
@@ -2255,7 +2257,7 @@ struct CkTargetPath {
     if (opts != nullptr) m->done = opts->done_;
     void* stream = opts != nullptr ? opts->stream_ : nullptr;
     e->obj->msgCopies++;
-    if (ops->pointerDevice(src) >= 0) {
+    if (h.bytes > 0 && ops->pointerDevice(src) >= 0) {
       m->bounce = CmiDeviceStagingAcquire(h.bytes);
       issueCopy(m, m->bounce, src, h.bytes, stream);
     } else {  // host (or managed) memory, read once the stream's work is done
@@ -2291,8 +2293,8 @@ struct CkTargetPath {
     DataHdr h = stagedHdr(e, t, OpGet, offset, bytes);
     h.token = po->nextGet++;
     h.replyPe = CkMyPe();
-    const bool device = t.conv.memKind == CMI_MEM_DEVICE && bytes > 0;
-    if (device) {
+    const bool device = t.conv.memKind == CMI_MEM_DEVICE && (bytes > 0 || streamGiven(opts));
+    if (device && bytes > 0) {
       const int dev = needDeviceOps("CkGet", "a device region")->pointerDevice(dst);
       g.dstDev = dev >= 0 ? dev : -1;  // host or managed memory: copied in with memcpy
     }
