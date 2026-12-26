@@ -183,8 +183,8 @@ class Main : public CBase_Main {
     if (scenario != kInsert && CkNumPes() < 2)
       CkAbort("resume_once: %s needs 2 or more PEs", names[scenario]);
     if (scenario != kInsert && _lb_args.syncResume())
-      CkAbort("resume_once: %s needs PEs that resume each on their own (no +LBSyncResume "
-              "or +LBAsync)",
+      CkAbort("resume_once: %s needs PEs that resume each on their own (+LBNoSyncResume, "
+              "without +LBSyncResume or +LBAsync)",
               names[scenario]);
     mainProxy = thisProxy;
     destPe = CkNumPes() - 1;
