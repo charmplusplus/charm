@@ -166,7 +166,7 @@ Since beta1:
   +LBTestPESpeed, TreeLB's GreedyRefine and Refine strategies
   (GreedyRefineLB, RefineLB) compare an object's load with PE loads in
   seconds; they compared the load scaled by the measured speed, so
-  GreedyRefine kept no object on its PE and Refine moved none.
+  GreedyRefine kept no object on its PE and Refine moved none (#4675).
   An element with usesAutoMeasure = false is timed like
   any other; balancers no longer count its time twice, as PE background
   and as its set load (#4563).
