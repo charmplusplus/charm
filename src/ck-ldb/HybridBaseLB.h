@@ -315,8 +315,10 @@ public:
   // place of BaseLB's MissMigrate to the destination.
   void MoveDropped(int toPe, int waitBarrier) override;
 
-  void ObjMigrated(LDObjData data, std::vector<LDCommData>&& cdata, int n, int level);
-  void ObjsMigrated(std::vector<LDObjData>&& data, int m, std::vector<LDCommData>&& cdata, int n, int level);
+  void ObjMigrated(LDObjData data, std::vector<char>&& record, std::vector<LDCommData>&& cdata,
+                   int n, int level);
+  void ObjsMigrated(std::vector<LDObjData>&& data, int m, std::vector<char>&& records,
+                    std::vector<LDCommData>&& cdata, int n, int level);
   void VectorDone(int atlevel);
   void MigrationDone(int balancing);  // Call when migration is complete
   void StatsDone(int level);  // Call when LDStats migration is complete

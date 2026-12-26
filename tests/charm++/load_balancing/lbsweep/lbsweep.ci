@@ -26,6 +26,11 @@ mainmodule lbsweep {
   readonly double noiseFrac;
   readonly int noiseGroup;
   readonly int triggerMode;
+  readonly int sfcKeyMode;
+  readonly int cellsX;
+  readonly int cellsY;
+  readonly int cellsZ;
+  readonly int printMap;
 
   initproc void lbsweepInitProc(void);
 
@@ -43,6 +48,13 @@ mainmodule lbsweep {
   // -trigger 1: the one AtSync client of the job; its AtSync starts each step.
   array [1D] Trigger {
     entry Trigger();
+    entry void go();
+  };
+
+  // -nokey 1: elements with a 4-D index, which gives SFCLB no place on the
+  // curve.
+  array [4D] Bare {
+    entry Bare();
     entry void go();
   };
 

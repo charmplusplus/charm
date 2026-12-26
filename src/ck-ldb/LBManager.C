@@ -436,6 +436,18 @@ void _loadbalancerInit()
               LBSimulation::simStepSize);
     LBSimulation::simStepSize = 1;
   }
+  // A dump carries the position and key slots, and a dump read claims them
+  // too, so that the offsets agree.
+  if (LBSimulation::dumpStep >= 0 || LBSimulation::doSimulation) {
+    LBRegisterObjPosition();
+    LBRegisterObjSfcKey();
+  }
+#if CMK_GPU
+  // A GPU format 3 or 4 dump is read as one with LB user data inline.
+  if (LBSimulation::dumpStep >= 0 && _lb_args.lbversion() < 5)
+    CkAbort("LB> +LBVersion %d with +LBDump: a GPU build writes dumps of format 5 only\n",
+            _lb_args.lbversion());
+#endif
 
   LBSimulation::simProcs = 0;
   CmiGetArgIntDesc(argv, "+LBSimProcs", &LBSimulation::simProcs,
@@ -1583,6 +1595,35 @@ void LBSetPeriod(double period)
 }
 
 int LBRegisterObjUserData(int size) { return CkpvAccess(lbobjdatalayout).claim(size); }
+int LBRegisterObjPosition() { return CkpvAccess(lbobjdatalayout).claimPosition(); }
+int LBRegisterObjSfcKey() { return CkpvAccess(lbobjdatalayout).claimSfcKey(); }
+int LBObjUserDataSize() { return CkpvAccess(lbobjdatalayout).size(); }
+
+int LBUserDataLayout::claim(int size)
+{
+  if (frozen)
+    CkAbort("LB user data claimed on PE %d after its first load statistics collection (or "
+            "statistics message): claim records and slots (LBRegisterObjUserData, "
+            "LBRegisterObjPosition, LBRegisterObjSfcKey) on every PE before the first load "
+            "balancing step [combo M107]\n",
+            CkMyPe());
+  int oldlen = length;
+  length += size;
+  return oldlen;
+}
+
+int LBUserDataLayout::claimPosition()
+{
+  if (positionOffset < 0) positionOffset = claim(sizeof(LBPositionSlot));
+  return positionOffset;
+}
+
+int LBUserDataLayout::claimSfcKey()
+{
+  if (sfcKeyOffset < 0) sfcKeyOffset = claim(sizeof(LBSfcKeySlot));
+  return sfcKeyOffset;
+}
+
 
 /* No-restart rescale requests (doc/internals/rescale.md, "The request and the
    load balancing step"). */

@@ -118,7 +118,9 @@
 // of its process instead, and with -skew k the first k elements dealt to the
 // second PE of each process go to its first PE: on a uniform profile with
 // -n 100 on 4 PEs, in one process or in two, the first PE of each process
-// holds 27 elements and the second 23, 8% above and below the mean.
+// holds 27 elements and the second 23, 8% above and below the mean. With
+// -map rr element i starts on PE i % P: each process holds every P-th
+// element, interleaved with the other processes' along a 1-D curve.
 //
 // With -blockweights w0/w1/... the elements are split into as many equal
 // blocks as weights, and every load of block b is multiplied by wb: with
@@ -147,6 +149,31 @@
 // held migratable load before step 1. The later steps are checked as -expect
 // says, as steps that balance the available PEs.
 //
+// -expect sfc checks what SFCLB promises (doc/internals/sfc-lb.md): max load
+// within tol x the larger of the lower bound above and the process-share
+// bound, (the process's share of the migratable load + its fixed load) / its
+// available PEs, over the processes (SFCLB does not compensate fixed load
+// between processes); the migratable elements of each PE, and of each
+// process, form one range of the curve (no other element's key lies strictly
+// between the smallest and the largest key of the range; elements of equal
+// keys may be split); and, when the loads do not change with the step
+// (-profile uniform, zero or tail) and neither does the availability vector,
+// a step after the first moves nothing. The keys are recomputed here with
+// SFCKey.h. An element's place is its index on a line, which SFCLB takes from
+// its array index. With -cells XxYxZ (which sets n to X*Y*Z) element
+// (i*Y + j)*Z + l gives cell (i, j, l) of an X x Y x Z box as its position
+// through lbPosition; the elements still exchange messages on the ring (or
+// the -grid torus). With -sfckey 1 each element gives its own key through
+// lbSfcKey instead, (n-1-i)/2, so that pairs of elements share a key; with
+// -sfckey 2 only the even elements do, and the odd ones fall back to their
+// array index, a position, which must abort the step.
+//
+// With -nokey 1 Main also creates two elements of a 4-D array, which give
+// SFCLB no place on the curve: the step must abort.
+//
+// With -printmap 1 every element prints "lbsweep map <step> <index> <PE
+// before> <PE after> <load>" after each step.
+//
 // With -trigger 1 the program starts each step as SpECTRE does: no element
 // calls AtSync (usesAtSync false); each sets its load itself (setObjTime in
 // UserSetLBLoad, which the runtime calls only for AtSync clients) and joins a
@@ -165,10 +192,10 @@
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
 //       [-availnone 0] [-evacuate only]
-//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
+//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread|rr]
 //       [-skew 0] [-blockweights 1/1] [-inprocess 0] [-ghosts 1|0|2] [-grid X] [-noise f]
 //       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-withincheck 1] [-trigger 1]
-//       +balancer GreedyLB
+//       [-cells XxYxZ] [-sfckey 1|2] [-nokey 1] [-printmap 1] +balancer GreedyLB
 #include "lbsweep.decl.h"
 
 #include "DiffusionGraph.h"
@@ -178,10 +205,16 @@
 #endif
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <functional>
+#include <limits>
+#include <map>
 #include <string>
 #include <vector>
+
+#include "SFCKey.h"
 
 /* readonly */ CProxy_Main mainProxy;
 /* readonly */ CProxy_Spinner spinner;
@@ -210,6 +243,11 @@
 /* readonly */ double noiseFrac;
 /* readonly */ int noiseGroup;
 /* readonly */ int triggerMode;
+/* readonly */ int sfcKeyMode;
+/* readonly */ int cellsX;
+/* readonly */ int cellsY;
+/* readonly */ int cellsZ;
+/* readonly */ int printMap;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
 // before the first AtSync, so the flag is read from argv here as well.
@@ -222,7 +260,8 @@ void lbsweepInitProc(void)
 
 static bool knownClass(const std::string& c)
 {
-  return c == "improve" || c == "rotate" || c == "dummy" || c == "random" || c == "distlb";
+  return c == "improve" || c == "rotate" || c == "dummy" || c == "random" || c == "distlb" ||
+         c == "sfc";
 }
 
 enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO, PROFILE_TAIL,
@@ -271,8 +310,34 @@ static double profileLoad(int i, int step)
 
 static bool isNonmig(int i) { return nonmigEvery > 0 && i % nonmigEvery == 0; }
 
+// The loads do not change with the step.
+static bool staticProfile()
+{
+  return profile == PROFILE_UNIFORM || profile == PROFILE_ZERO || profile == PROFILE_TAIL;
+}
+
+// -expect sfc: element i's position, its cell with -cells, else its index.
+static void elemPos(int i, double pos[3])
+{
+  if (cellsX > 0)
+  {
+    pos[0] = i / (cellsY * cellsZ);
+    pos[1] = (i / cellsZ) % cellsY;
+    pos[2] = i % cellsZ;
+  }
+  else
+  {
+    pos[0] = i;
+    pos[1] = pos[2] = 0.0;
+  }
+}
+
+// -sfckey 1: element i's own key, in reverse index order, two elements per key.
+static uint64_t elemAppKey(int i) { return (uint64_t)(numElems - 1 - i) / 2; }
+
 static int initialPe(int i)
 {
+  if (mapByProcess == 3) return i % CkNumPes();
   if (mapByProcess)
   {
     const int N = CkNumNodes();
@@ -481,13 +546,15 @@ static int diffusionWithinCheck()
 
 static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
 
-// Reduction layout: fixed slots, then three blocks of CkNumPes() doubles.
+// Reduction layout: fixed slots, three blocks of CkNumPes() doubles, then one
+// slot per element (its PE after the step, plus 1).
 enum { R_COUNT, R_INDEXSUM, R_BAD, R_MOVED, R_NONMIG_MOVED, R_ROTATE_BAD, R_STAYER_MOVED,
        R_AVAIL_BAD, R_CROSS_PROCESS, R_RUNTIME_RESUMED, R_FIXED };
 static int rBefore() { return R_FIXED; }
 static int rAfter() { return R_FIXED + CkNumPes(); }
 static int rNonmig() { return R_FIXED + 2 * CkNumPes(); }
-static int rSize() { return R_FIXED + 3 * CkNumPes(); }
+static int rPeOf() { return R_FIXED + 3 * CkNumPes(); }
+static int rSize() { return R_FIXED + 3 * CkNumPes() + numElems; }
 
 // -leave: PE leavePe is unavailable in step s.
 static bool leftAt(int s)
@@ -566,6 +633,23 @@ class Elem : public CBase_Elem
       setObjTime(l);
   }
 
+  // SFCLB's place on the curve: a position with -cells, a key of its own with
+  // -sfckey; otherwise SFCLB takes the array index.
+  bool lbPosition(float pos[3])
+  {
+    if (cellsX <= 0) return false;
+    double p[3];
+    elemPos(thisIndex, p);
+    for (int a = 0; a < 3; a++) pos[a] = (float)p[a];
+    return true;
+  }
+  bool lbSfcKey(uint64_t& key)
+  {
+    if (!sfcKeyMode || (sfcKeyMode == 2 && thisIndex % 2 == 1)) return false;
+    key = elemAppKey(thisIndex);
+    return true;
+  }
+
   void sendGhosts()
   {
     const int ref = step * numIters + iter;
@@ -631,6 +715,9 @@ class Elem : public CBase_Elem
     }
     v[rBefore() + prevPE] += load;
     v[rAfter() + pe] += load;
+    v[rPeOf() + thisIndex] = pe + 1;
+    if (printMap)
+      CkPrintf("lbsweep map %d %d %d %d %.17g\n", step, thisIndex, prevPE, pe, load);
     contribute(v, CkReduction::sum_double, CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
   }
 };
@@ -653,6 +740,17 @@ class Trigger : public CBase_Trigger
     if (CkMyPe() != 0) CkAbort("lbsweep: the trigger is on PE %d, not on PE 0\n", CkMyPe());
     mainProxy.lbDone();
   }
+};
+
+// -nokey 1: a 4-D index gives SFCLB no place on the curve; the elements join
+// every step.
+class Bare : public CBase_Bare
+{
+ public:
+  Bare() { usesAtSync = true; }
+  Bare(CkMigrateMessage* m) : CBase_Bare(m) {}
+  void go() { AtSync(); }
+  void ResumeFromSync() override { AtSync(); }
 };
 
 // -spin: busy-waits spinSec on this PE in a group entry method, which is
@@ -730,6 +828,7 @@ class Main : public CBase_Main
   CProxy_Starter starters;  // -manual 2
   CProxy_Trigger trigger;
   int triggerSteps = 0, triggerResumes = 0;  // -trigger
+  int noKey = 0;                             // -nokey
   std::vector<int> groupOf;  // -device: GPU group of each PE
   int numGroups = 0;
 
@@ -744,6 +843,76 @@ class Main : public CBase_Main
 
   // PE p is out of the balancer's reach in this step (-leave).
   bool gone(int p) const { return p == leavePe && leftAt(stepsDone); }
+
+  // -expect sfc: the migratable elements of each PE, and of each process, form
+  // one range of the curve. The keys are SFCLB's, recomputed.
+  void checkContiguous(const double* peOfElem)
+  {
+    std::vector<uint64_t> key(numElems, 0);
+    std::vector<int> pe(numElems);
+    for (int i = 0; i < numElems; i++) pe[i] = (int)lround(peOfElem[i]) - 1;
+    if (sfcKeyMode)
+    {
+      for (int i = 0; i < numElems; i++) key[i] = elemAppKey(i);
+    }
+    else
+    {
+      double lo[3], hi[3], p[3];
+      for (int a = 0; a < 3; a++)
+      {
+        lo[a] = std::numeric_limits<double>::infinity();
+        hi[a] = -std::numeric_limits<double>::infinity();
+      }
+      for (int i = 0; i < numElems; i++)
+        if (!isNonmig(i))
+        {
+          elemPos(i, p);
+          for (int a = 0; a < 3; a++)
+          {
+            lo[a] = std::min(lo[a], p[a]);
+            hi[a] = std::max(hi[a], p[a]);
+          }
+        }
+      const sfckey::Frame f(lo, hi);
+      for (int i = 0; i < numElems; i++)
+      {
+        elemPos(i, p);
+        key[i] = f.key(p);
+      }
+    }
+    for (int level = 0; level < 2; level++)
+    {
+      auto grp = [&](int i) { return level == 0 ? pe[i] : CkNodeOf(pe[i]); };
+      std::map<int, std::pair<uint64_t, uint64_t>> range;
+      for (int i = 0; i < numElems; i++)
+      {
+        if (isNonmig(i)) continue;
+        auto it = range.find(grp(i));
+        if (it == range.end())
+          range[grp(i)] = std::make_pair(key[i], key[i]);
+        else
+        {
+          it->second.first = std::min(it->second.first, key[i]);
+          it->second.second = std::max(it->second.second, key[i]);
+        }
+      }
+      for (int i = 0; i < numElems; i++)
+      {
+        if (isNonmig(i)) continue;
+        for (const auto& r : range)
+          if (r.first != grp(i) && key[i] > r.second.first && key[i] < r.second.second)
+          {
+            char msg[200];
+            snprintf(msg, sizeof(msg),
+                     "element %d (%s %d) lies inside the key range of %s %d: not contiguous", i,
+                     level == 0 ? "PE" : "process", grp(i), level == 0 ? "PE" : "process",
+                     r.first);
+            fail(msg);
+            return;
+          }
+      }
+    }
+  }
 
   // Lower bound over the available PEs of [lo, hi): average, largest movable
   // load, largest fixed load. An unavailable PE keeps its fixed load, so only
@@ -792,6 +961,9 @@ class Main : public CBase_Main
     noiseFrac = 0.0;
     noiseGroup = 0;
     triggerMode = 0;
+    sfcKeyMode = 0;
+    cellsX = cellsY = cellsZ = 0;
+    printMap = 0;
     int edges = 1;
     for (int a = 1; a < m->argc; a++)
     {
@@ -845,7 +1017,8 @@ class Main : public CBase_Main
       {
         if (!strcmp(val, "process")) mapByProcess = 1;
         else if (!strcmp(val, "spread")) mapByProcess = 2;
-        else if (strcmp(val, "packed")) CkAbort("lbsweep: -map takes packed, process or spread\n");
+        else if (!strcmp(val, "rr")) mapByProcess = 3;
+        else if (strcmp(val, "packed")) CkAbort("lbsweep: -map takes packed, process, spread or rr\n");
       }
       else if (!strcmp(o, "-grid")) gridX = atoi(val);
       else if (!strcmp(o, "-noise")) noiseFrac = atof(val);
@@ -855,6 +1028,15 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-graphcheck")) graphCheck = atoi(val);
       else if (!strcmp(o, "-withincheck")) withinCheck = atoi(val);
       else if (!strcmp(o, "-trigger")) triggerMode = atoi(val);
+      else if (!strcmp(o, "-sfckey")) sfcKeyMode = atoi(val);
+      else if (!strcmp(o, "-nokey")) noKey = atoi(val);
+      else if (!strcmp(o, "-printmap")) printMap = atoi(val);
+      else if (!strcmp(o, "-cells"))
+      {
+        if (sscanf(val, "%dx%dx%d", &cellsX, &cellsY, &cellsZ) != 3 || cellsX < 1 ||
+            cellsY < 1 || cellsZ < 1)
+          CkAbort("lbsweep: -cells takes XxYxZ\n");
+      }
       else if (!strcmp(o, "-evacuate"))
       {
         evacuate = val;
@@ -884,6 +1066,7 @@ class Main : public CBase_Main
     if (loadScaleExp != 0)
       for (const std::string& c : expects)
         if (c == "distlb") CkAbort("lbsweep: -expect distlb takes no -scale\n");
+    if (cellsX > 0) numElems = cellsX * cellsY * cellsZ;
     if (numElems < 1 || numSteps < 1 || numIters < 1 || localFreq < 1)
       CkAbort("lbsweep: bad -n/-steps/-iters/-localfreq\n");
     if (gridX != 0 && (gridX < 3 || numElems % gridX != 0 || numElems / gridX < 3))
@@ -950,6 +1133,14 @@ class Main : public CBase_Main
     opts.setMap(map);
     elems = CProxy_Elem::ckNew(opts);
     elems.run();
+    if (noKey)
+    {
+      CProxy_Bare bare = CProxy_Bare::ckNew();
+      bare(0, 0, 0, 0).insert(CkNumPes() - 1);
+      bare(1, 0, 0, 0).insert(CkNumPes() - 1);
+      bare.doneInserting();
+      bare.go();
+    }
   }
 
   // -device: the GPU of each PE, in PE order; PEs with the same key form a group.
@@ -1212,6 +1403,50 @@ class Main : public CBase_Main
       else if (expect == "dummy")
       {
         if (moved != 0) fail("elements moved under a balancer that must not move any");
+      }
+      else if (expect == "sfc")
+      {
+        // SFCLB gives every process the same migratable load per available PE
+        // and spreads a process's load over its available PEs with their fixed
+        // load: no PE of process q is below the level (its share + its fixed
+        // load) / its available PEs, which bounds the step from below too.
+        double fixedAll = 0, level = 0;
+        int availAll = 0;
+        for (int p = 0; p < P; p++)
+        {
+          fixedAll += fixed[p];
+          if (!gone(p)) availAll++;
+        }
+        const double mig = (total + (leavePe >= 0 && gone(leavePe) ? fixed[leavePe] : 0.0)) - fixedAll;
+        for (int q = 0; q < CkNumNodes(); q++)
+        {
+          double fq = 0;
+          int nq = 0;
+          for (int p = CkNodeFirst(q); p < CkNodeFirst(q) + CkNodeSize(q); p++)
+            if (!gone(p))
+            {
+              fq += fixed[p];
+              nq++;
+            }
+          if (nq > 0) level = std::max(level, (mig * nq / availAll + fq) / nq);
+        }
+        const double sfcLb = std::max(lb, level);
+        snprintf(msg, sizeof(msg), "step %d (sfc): process-share bound %.3f", stepsDone,
+                 sfcLb / avg);
+        CkPrintf("lbsweep: %s\n", msg);
+        if (maxA > tol * sfcLb * (1 + 1e-6))
+        {
+          snprintf(msg, sizeof(msg), "max/avg %.3f above %.3f x process-share bound %.3f",
+                   maxA / avg, tol, sfcLb / avg);
+          fail(msg);
+        }
+        checkContiguous(v + rPeOf());
+        if (stepsDone > 0 && staticProfile() && leftAt(stepsDone) == leftAt(stepsDone - 1) &&
+            moved != 0)
+        {
+          snprintf(msg, sizeof(msg), "%ld element(s) moved, with the loads unchanged", moved);
+          fail(msg);
+        }
       }
       else if (expect == "distlb")
       {

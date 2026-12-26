@@ -139,6 +139,8 @@ Flags of the form `--enable-<feature>`, `--with-<feature>` and others:
 * `--coverage` - Instrument for clang source-based coverage (see
   [coverage/README.md](coverage/README.md)).
 * `--disable-fortran` - Do not build the Fortran interfaces.
+* `--enable-lbuserdata` - Deprecated, does nothing: LB user data is
+  always compiled.
 * `--with-reconverse-dir=<path>`, `--without-reconverse-fetch-lci` -
   See "Getting the Latest Source" above.
 * `-j<N>` - Build in parallel with N jobs.

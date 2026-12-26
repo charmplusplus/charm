@@ -338,9 +338,11 @@ GPU always diffuses host time. Object loads come from
 
 ## What this version leaves out
 
-- Object positions (`setObjPosition`) and the centroid metric
-  (`+LBDiffusionCentroid`), with the interval rules for one-dimensional keys:
-  they need a position in `LDObjData`, its migration and a dump format change.
+- Object positions and the centroid metric (`+LBDiffusionCentroid`), with
+  the interval rules for one-dimensional keys. After 9.0 an object's record
+  can hold a position and a key, claimed on demand (`LBRegisterObjPosition`,
+  `CkMigratable::lbPosition`; [lb-measurement.md](lb-measurement.md)),
+  which this strategy does not claim or read yet.
 - GPU paths: device memory headroom in the rounds and the selection, several
   devices per process, device time as the measure inside a process.
 - The hand-off of a step to a scratch remap (`+LBDiffusionRemapAbove`), the

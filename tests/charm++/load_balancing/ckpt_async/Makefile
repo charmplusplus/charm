@@ -52,6 +52,14 @@ test: all
 	$(call run, $(RUN) A ckptF4 +p4 +balancer DiffusionLB )
 	-sync
 	$(call restart_by,+p4 +balancer DiffusionLB -move8 +restart ckptF4,DiffusionLB)
+	# SFCLB claims the position and key slots again at a restart (initState,
+	# from its pup): the restarted step must read every element's position
+	# (-pos) from its slot, not fall back to the array index.
+	$(call run, $(RUN) A ckptS4 +p4 +balancer SFCLB -pos )
+	-sync
+	$(call restart_by,+p4 +balancer SFCLB -pos -move8 +restart ckptS4,SFCLB)
+	grep "8 position(s), 0 array index(es)" restart-lb.out > /dev/null || \
+	{ echo "ckpt_async: the restarted SFCLB step did not read the positions"; exit 1; }
 	# Two +balancer entries. The first run's step at iteration 4 is
 	# DistributedLB's, which hands over to DiffusionLB. A restart starts the
 	# list again at its first entry (LBManager::pup does not save
@@ -63,7 +71,7 @@ test: all
 	$(call restart_by,+p4 +balancer DistributedLB +balancer DiffusionLB +restart ckptC4,DistributedLB)
 	-rm -rf $(DIST_CKPTS) restart-lb.out
 
-DIST_CKPTS = ckptD2 ckptD4 ckptF2 ckptF4 ckptC4
+DIST_CKPTS = ckptD2 ckptD4 ckptF2 ckptF4 ckptS4 ckptC4
 
 # A restart, $(1) its arguments, whose step 1 must be balancer $(2)'s: under
 # +LBDebug 1 PE 0 prints the balancer's name when the step starts and ends.

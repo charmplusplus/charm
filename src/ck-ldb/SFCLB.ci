@@ -1,0 +1,31 @@
+module SFCLB
+{
+  include "SFCLBTypes.h";
+  extern module DistBaseLB;
+  initnode void lbinit(void);
+
+  // Every message of a step carries the number of the step: a process can be
+  // one step ahead of another. The messages are expedited, so that an
+  // application that keeps the queues of its PEs full does not delay each hop
+  // of a step.
+  group[migratable] SFCLB : DistBaseLB
+  {
+    entry void SFCLB(const CkLBOptions&);
+
+    // Every PE to the root of its process: its migratable objects, its fixed
+    // load and its bit for resuming the step on every PE together.
+    entry[expedited] void ReceiveStats(int stp, int pe, int syncBit, double fixedLoad,
+                                       int fixedCount, std::vector<SfcObj> objs);
+    // The collectives of the roots, over a binary tree of the processes.
+    entry[expedited] void treeUp(int stp, int seq, int kind, std::vector<char> data);
+    entry[expedited] void treeDown(int stp, int seq, int kind, std::vector<char> data);
+    // Root to root: objects that change process, and where they go.
+    entry[expedited] void ReceiveTokens(int stp, int fromProc, std::vector<SfcToken> tokens);
+    entry[expedited] void ReceivePlacements(int stp, int fromProc, std::vector<SfcMove> moves);
+    // Root to each of its PEs: its moves, the number of objects that arrive on
+    // it, the sync bit and the availability vector of the step (empty: every
+    // PE available).
+    entry[expedited] void ReceiveOrders(std::vector<SfcMove> moves, int arrivals, int syncBit,
+                                        std::vector<char> avail);
+  };
+};

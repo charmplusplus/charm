@@ -18,7 +18,7 @@ Balancing Chare Arrays".
 |---|---|
 | `lbStepPending` | the element has joined a step that has not been handed back |
 | `waitParked` | the element is stopped in `AtSyncWait()` |
-| `lbWaitEpoch` | `LBManager::resumeEpoch()` when it joined |
+| `lbWaitEpoch` | the resume epoch it waits past: when it joined, the larger of `LBManager::resumeEpoch()` and its `lbResumedEpoch` |
 | `lbResumedEpoch` | `resumeEpoch()` when its last step ended here (`ResumeFromSyncHelper`, or on arrival in `lbCheckWaitRelease`), or -1; on MetaBalancer's wall-time path also when the element is created, and when it arrives from an epoch its new PE has finished (`metaLBJoinOnUnpack`) |
 | `lbMeasurementClosed` | its measurement window is closed (below) |
 | `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `lbStepBlockedWait` | GPU trigger state (below) |
@@ -62,8 +62,10 @@ clears `lbStepPending`; `AtSyncWait()` later finds the step over. It does
 nothing for an element whose `lbWaitEpoch` is not below the PE's
 `resumeEpoch()`: that element joined a later step, on a PE that had already
 resumed this one, and was then moved here (by a move the application made, or
-one an earlier step ordered that ran late); it waits for its own step's
-resume. Nor does it resume an element with neither flag set whose
+one an earlier step ordered that ran late); or this step was handed back to it
+on the PE it left, and it moved here and joined the next step before this
+PE's resume, so its `lbWaitEpoch` is at least its `lbResumedEpoch`. It waits
+for its own step's resume. Nor does it resume an element with neither flag set whose
 `lbResumedEpoch` is not below `resumeEpoch()`: that step was handed back to it
 already, on the PE it left (a TCharm thread's own move at `allow_migrate`,
 say), and it arrived while this PE was still in the step. On a GPU build it
@@ -339,8 +341,10 @@ reaches the other processes with the decisions.
   never writes PE 0's process's vector. Each PE calls it in `ReceiveMigration`,
   before it contributes to the reduction that starts the moves, so every PE
   holds the new vector before any PE resumes and sends the next step's
-  statistics. Only a CentralLB decision carries the vector: a TreeLB or
-  DistributedLB step under `+LBLoop` leaves `decided_avail` as it was.
+  statistics. A CentralLB decision carries the vector, and so does an SFCLB
+  step: every PE calls `setDecidedAvail` in `SFCLB::ReceiveOrders` with the
+  vector PE 0 read at the step. A TreeLB, DistributedLB or DiffusionLB step
+  under `+LBLoop` leaves `decided_avail` as it was.
 - The deciding PE (`cur_ld_balancer`) is derived from `decided_avail`:
   `+LBCentPE` while it is available, else the lowest available PE. No message
   carries it. `CentralLB::setDecidingPe` derives it in `ProcessAtSync` and
@@ -624,7 +628,11 @@ and sets `myStats.pe_speed` and `myStats.from_pe`. `DistributedLB::pup` sets
 the strategy's name and constants again (`InitLB`), and `DiffusionLB::pup` its
 name, the process layout and the counters (`initState`), along with the
 communication recording that a run of several processes needs. The neighbour
-graph is built again at the first step after the restart.
+graph is built again at the first step after the restart. `SFCLB::pup` calls
+its `initState`, which claims the position and key slots of the LB user data
+(a restart starts with no claims, and the unpack runs before the first
+statistics collection), and sets the name, the process layout and the
+counters ([sfc-lb.md](sfc-lb.md), Restart).
 
 The position in the `+balancer` list is not saved: `LBManager::pup` does not
 save `currentLBIndex`, and TreeLB's `current_strategy` is rebuilt at 0. A
@@ -667,7 +675,7 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`,
   `set_avail_vector`, `setDecidedAvail`.
 - src/ck-ldb/DistBaseLB.C: barrier hold, ledger use, `initLB` and `pup`
-  (restart); DistributedLB.C, DiffusionLB.C: their `pup`.
+  (restart); DistributedLB.C, DiffusionLB.C, SFCLB.C: their `pup`.
 - src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread, the
   availability vector's hand-off.
 - src/ck-ldb/MetaBalancer.{h,C,ci}: GPU sample stream and vote.

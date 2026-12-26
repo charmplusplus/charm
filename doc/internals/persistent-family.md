@@ -1099,6 +1099,11 @@ allowed; an owner that does not migrate at the step is not checked.
   PE 0 (`stepUp`), PE 0's OR back down to every root (`stepDown`) and to
   every PE with its moves (`ReceiveOrders`), which sets the step's bit before
   `ProcessMigrationDecision`.
+- `SFCLB`: the same path over its own tree of process roots: with its
+  statistics to its root (`ReceiveStats`), ORed in the first collective
+  (`kBox`) up to PE 0 and back down to every root, and to every PE with its
+  moves (`ReceiveOrders`), which sets the step's bit before
+  `ProcessMigrationDecision` ([sfc-lb.md](sfc-lb.md)).
 
 Two cases carry no bit, and an owner with outside origins still needs
 `+LBSyncResume` there; without it its migration aborts in step 1: a `TreeLB`

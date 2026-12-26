@@ -20,7 +20,9 @@
 # define __STDC_LIMIT_MACROS
 #endif
 #include <inttypes.h>
+#include <cstring>
 #include <list>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -177,48 +179,72 @@ struct LDObjHandle {
   }
 };
 
-/* defines user data layout  */
+// The LB user data record of each object on this PE: the sizes claimed with
+// LBRegisterObjUserData, in claim order, and the well-known slots, claimed
+// on demand (LBRegisterObjPosition, LBRegisterObjSfcKey). Every PE claims
+// the same, in the same order, before its first statistics collection or
+// the first statistics message it unpacks (freeze); a claim after that
+// aborts.
 class LBUserDataLayout {
 int length;
-int count;
+int positionOffset;  // of an LBPositionSlot, or -1
+int sfcKeyOffset;    // of an LBSfcKeySlot, or -1
+bool frozen;
 public:
-  LBUserDataLayout(): length(0), count(0) {}
-  int claim(int size) {
-    count++;
-    int oldlen = length;
-    length+=size;
-    return oldlen;
-  }
-  int size() { return length; }
+  LBUserDataLayout(): length(0), positionOffset(-1), sfcKeyOffset(-1), frozen(false) {}
+  int claim(int size);
+  int claimPosition();
+  int claimSfcKey();
+  void freeze() { frozen = true; }
+  int size() const { return length; }
+  int position() const { return positionOffset; }
+  int sfcKey() const { return sfcKeyOffset; }
+  bool hasSlots() const { return positionOffset >= 0 || sfcKeyOffset >= 0; }
 };
 
 CkpvExtern(LBUserDataLayout, lbobjdatalayout);
 
-class LBObjUserData {
-  std::vector<char> data;
-public:
-  LBObjUserData() {
-    data.resize(CkpvAccess(lbobjdatalayout).size());
-  }
-  LBObjUserData(const LBObjUserData &d) {
-    this->data = d.data;
-  }
-  LBObjUserData(LBObjUserData &&d) {
-    this->data = std::move(d.data);
-  }
-
-  ~LBObjUserData() { }
-  LBObjUserData &operator = (const LBObjUserData &d) {
-    this->data = d.data;
-    return *this;
-  }
-  LBObjUserData &operator = (LBObjUserData &&d) {
-    this->data = std::move(d.data);
-    return *this;
-  }
-  inline void pup(PUP::er &p);
-  void *getData(int idx) { return data.data()+idx; }
+// The well-known slots of a record; present is nonzero when the slot holds a
+// value. 16 bytes each, so a claim after them stays 8-byte aligned.
+struct LBPositionSlot {
+  float pos[3];
+  CmiUInt4 present;
 };
+struct LBSfcKeySlot {
+  uint64_t key;
+  CmiUInt4 present;
+  CmiUInt4 unused;
+};
+
+struct LDObjData;
+
+// The records of a container of LDObjData (a statistics message, a
+// strategy's statistics, a dump): one buffer of n records of recordSize()
+// bytes, in the order of the objects, which point into it.
+class LBUserDataBuffer {
+  int recSize = 0;
+  std::vector<char> bytes;
+public:
+  int recordSize() const { return recSize; }
+  void clear() { recSize = 0; bytes.clear(); }
+  // n zero-filled records of size bytes; returns the first (null for 0).
+  char* assign(size_t n, int size);
+  // Takes n records of this PE's size from bytes and points objs at them;
+  // aborts unless the size matches.
+  void adopt(std::vector<char>&& bytes, LDObjData* objs, size_t n);
+  // The record size and slot offsets once, then the n records in one block;
+  // on unpacking, checks the layout against this PE's (which it freezes),
+  // allocates and points objs here.
+  void pup(PUP::er& p, LDObjData* objs, size_t n);
+};
+
+// Moved, not copied, when a vector of them grows: the records' addresses stay.
+static_assert(std::is_nothrow_move_constructible<LBUserDataBuffer>::value,
+              "LBUserDataBuffer must move without copying its records");
+
+// The records objs[0..n) point to, in one block (empty while nothing is
+// claimed).
+std::vector<char> LBGatherUserData(const LDObjData* objs, size_t n);
 
 #if CMK_CUDA
 // Per-kernel record captured via CUPTI, used for SM-utilization-normalized
@@ -253,9 +279,6 @@ struct LDObjData {
 #endif
   bool migratable;
   bool asyncArrival;
-#if CMK_LB_USER_DATA
-  LBObjUserData   userData;
-#endif
   // An encoded approximation of the amount of data the object would pack;
   // call pup_decodeSize(pupSize) to get the actual approximate value
   CmiUInt2 pupSize;
@@ -266,15 +289,66 @@ struct LDObjData {
   // needs the real figure.
   size_t gpuPupSize;
 #endif
+  // The object's LB user data record. Only LBObj::data points into its
+  // LBObj (allocated when the program writes it); every other copy is null,
+  // or points into the LBUserDataBuffer of the container that holds it,
+  // filled by LBDatabase::GetObjData or unpacked with the container.
+  char* userData = nullptr;
   inline const LDOMHandle &omHandle() const { return handle.omhandle; }
   inline const LDOMid &omID() const { return handle.omhandle.id; }
   inline const CmiUInt8 &objID() const { return handle.id; }
   inline const CmiUInt8 &id() const { return handle.id; }
   inline void pup(PUP::er &p);
-#if CMK_LB_USER_DATA
-  void* getUserData(int idx)  { return userData.getData(idx); }
-#endif
+  void* getUserData(int idx)  { return userData ? userData + idx : nullptr; }
+
+  // The well-known slots, when claimed and set.
+  inline bool getPosition(float pos[3]) const;
+  inline bool getSfcKey(uint64_t& key) const;
+  bool hasPosition() const { float p[3]; return getPosition(p); }
+  bool hasSfcKey() const { uint64_t k; return getSfcKey(k); }
+  // Into the record; no-ops while the slot is not claimed.
+  inline void setPosition(const float pos[3]);
+  inline void setSfcKey(uint64_t key);
 };
+
+static_assert(std::is_trivially_copyable<LDObjData>::value,
+              "LDObjData is copied as bytes; its user data lives outside it");
+
+inline bool LDObjData::getPosition(float pos[3]) const {
+  const int off = CkpvAccess(lbobjdatalayout).position();
+  if (off < 0 || userData == nullptr) return false;
+  LBPositionSlot s;
+  memcpy(&s, userData + off, sizeof(s));
+  if (!s.present) return false;
+  pos[0] = s.pos[0];
+  pos[1] = s.pos[1];
+  pos[2] = s.pos[2];
+  return true;
+}
+
+inline bool LDObjData::getSfcKey(uint64_t& key) const {
+  const int off = CkpvAccess(lbobjdatalayout).sfcKey();
+  if (off < 0 || userData == nullptr) return false;
+  LBSfcKeySlot s;
+  memcpy(&s, userData + off, sizeof(s));
+  if (!s.present) return false;
+  key = s.key;
+  return true;
+}
+
+inline void LDObjData::setPosition(const float pos[3]) {
+  const int off = CkpvAccess(lbobjdatalayout).position();
+  if (off < 0 || userData == nullptr) return;
+  LBPositionSlot s = {{pos[0], pos[1], pos[2]}, 1};
+  memcpy(userData + off, &s, sizeof(s));
+}
+
+inline void LDObjData::setSfcKey(uint64_t key) {
+  const int off = CkpvAccess(lbobjdatalayout).sfcKey();
+  if (off < 0 || userData == nullptr) return;
+  LBSfcKeySlot s = {key, 1, 0};
+  memcpy(userData + off, &s, sizeof(s));
+}
 
 /* used by load balancer */
 struct LDObjStats {
@@ -370,7 +444,7 @@ typedef void (*LDStatsFn)(LDOMHandle h, int state);
 typedef void (*LDQueryEstLoadFn)(LDOMHandle h);
 typedef void (*LDMetaLBResumeWaitingCharesFn) (LDObjHandle handle, int lb_ideal_period);
 typedef void (*LDMetaLBCallLBOnCharesFn) (LDObjHandle handle);
-typedef double (*LDStepLoadFn) (void* objUserData, double measured);
+typedef void (*LDStepObjFn) (void* objUserData, LDObjData& stats);
 
 struct LDCallbacks {
   LDMigrateFn migrate;
@@ -378,10 +452,11 @@ struct LDCallbacks {
   LDQueryEstLoadFn queryEstLoad;
   LDMetaLBResumeWaitingCharesFn metaLBResumeWaitingChares;
   LDMetaLBCallLBOnCharesFn metaLBCallLBOnChares;
-  // The object's load in the PE's statistics, from its measured load (and
-  // its user data); LBDatabase::GetObjData calls it once per step. Null
-  // keeps the measured load.
-  LDStepLoadFn stepLoad = nullptr;
+  // The object's entry in the PE's statistics: replaces the measured load
+  // (stats.wallTime) and fills the claimed slots of its record when it has
+  // one (stats.userData). LBDatabase::GetObjData calls it once per step.
+  // Null keeps the measured load.
+  LDStepObjFn stepObj = nullptr;
 };
 
 /*
@@ -429,10 +504,8 @@ inline void LDObjHandle::pup(PUP::er &p) {
   p|handle;
 }
 
-inline void LBObjUserData::pup(PUP::er &p) {
-  p|data;
-}
-
+// The user data goes with the container (LBUserDataBuffer), once per
+// message or dump, never per object.
 inline void LDObjData::pup(PUP::er &p) {
   p|handle;
   p|wallTime;
@@ -448,15 +521,11 @@ inline void LDObjData::pup(PUP::er &p) {
 #endif
   p|migratable;
   if (_lb_version > -1) p|asyncArrival;
-#if CMK_LB_USER_DATA
-  if (_lb_version > 2) {
-    p|userData;
-  }
-#endif
   p|pupSize;
 #if CMK_GPU
   p|gpuPupSize;
 #endif
+  if (p.isUnpacking()) userData = nullptr;
 }
 
 inline bool LDCommDesc::operator==(const LDCommDesc &obj) const {
