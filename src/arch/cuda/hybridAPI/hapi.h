@@ -349,6 +349,10 @@ int hapiPointerDevice(const void* ptr);
 // roundrobin: the one PE per device of a process that creates the device's
 // +gpushm communication buffer and IPC handles. False under +gpumap none.
 bool hapiIsDeviceRep();
+// Under +gpushm, this PE's slice of its device's IPC event pool (its index
+// among its process's PEs on that device) and the number of slices the pool
+// holds; -1 and -1 without +gpushm.
+void hapiIpcEventSlice(int* slice, int* slices);
 // The n copies srcs[i] -> dsts[i] as one batched copy on stream, in stream
 // order. hapiErrorNotSupported for stream 0 (the runtime refuses the legacy
 // stream) and where the runtime has none (HIP, CUDA before 12.8); the caller

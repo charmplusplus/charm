@@ -1,5 +1,6 @@
 # tests/charm++/cuda/gpumapblock -- the PE-to-device mapping of +gpumap block
-# and roundrobin as the PEs see it (see gpumapblock.C).
+# and roundrobin as the PEs see it, and the +gpushm state it sets up (see
+# gpumapblock.C).
 #
 # CHARM_DIR defaults to ../../../.. , the Charm++ build root when this
 # directory is reached through the build tree; from the source tree spell it
@@ -36,17 +37,59 @@ $(TARGET).o: $(TARGET).C $(TARGET).decl.h $(TARGET).def.h
 clean:
 	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun test-*.out
 
-# Two processes of 4 PEs under block, then with +gpushm, then under
-# roundrobin; one process of 4 PEs under block. Each run checks the mapping
-# itself and prints a PASS line. On a host with 4 devices the two-process
-# block runs put each process on two devices of its own.
-RUN_PROCS = TESTRUN_PROCS=2
-test: all
-	$(RUN_PROCS) $(call run, ./$(TARGET) +p8 +gpumap block ) > test-block.out 2>&1; rc=$$?; cat test-block.out; test $$rc = 0
-	grep -q "gpumapblock PASS" test-block.out
-	$(RUN_PROCS) $(call run, ./$(TARGET) +p8 +gpumap block +gpushm -shm ) > test-block-shm.out 2>&1; rc=$$?; cat test-block-shm.out; test $$rc = 0
-	grep -q "gpumapblock PASS" test-block-shm.out
-	$(RUN_PROCS) $(call run, ./$(TARGET) +p8 +gpumap roundrobin -rr ) > test-rr.out 2>&1; rc=$$?; cat test-rr.out; test $$rc = 0
-	grep -q "gpumapblock PASS" test-rr.out
-	$(call run, ./$(TARGET) +p4 +gpumap block ) > test-1proc.out 2>&1; rc=$$?; cat test-1proc.out; test $$rc = 0
-	grep -q "gpumapblock PASS" test-1proc.out
+# One target per run; each run checks itself and prints a PASS line. make -k
+# test runs them all.
+#
+# GPUS is the number of devices each process sees on the host (default 4).
+# Each run passes -dpp with the devices per process that GPUS implies (GPUS
+# divided by the processes, at most the PEs per process, at least 1), so a run
+# whose processes saw fewer devices fails instead of testing a smaller shape.
+# GPUS= (empty) leaves the shape unchecked.
+GPUS ?= 4
+# -dpp with $(1) clamped to 1 .. $(2), computed by the shell
+dpp = $(if $(GPUS),-dpp $$(( ($(1)) < 1 ? 1 : (($(1)) > $(2) ? $(2) : ($(1))) )))
+RUN2 = TESTRUN_PROCS=2
+RUN1 = TESTRUN_PROCS=1
+PASS = grep -q "gpumapblock PASS"
+
+TESTS = test-block test-block-shm test-rr test-rr-shm test-block-shm-6 test-rr-shm-6 \
+        test-nopeer test-1proc test-1proc-shm
+test: all $(TESTS)
+.PHONY: test $(TESTS)
+
+# Two processes of 4 PEs. Without +gpushm each representative checks peer
+# access; with it, the slices, and IPC sends between every pair of PEs of the
+# two processes.
+test-block: all
+	$(RUN2) $(call run, ./$(TARGET) +p8 +gpumap block $(call dpp,$(GPUS)/2,4) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
+	$(PASS) $@.out
+test-block-shm: all
+	$(RUN2) $(call run, ./$(TARGET) +p8 +gpumap block +gpushm -shm $(call dpp,$(GPUS)/2,4) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
+	$(PASS) $@.out
+test-rr: all
+	$(RUN2) $(call run, ./$(TARGET) +p8 +gpumap roundrobin -rr $(call dpp,$(GPUS)/2,4) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
+	$(PASS) $@.out
+test-rr-shm: all
+	$(RUN2) $(call run, ./$(TARGET) +p8 +gpumap roundrobin +gpushm -rr -shm $(call dpp,$(GPUS)/2,4) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
+	$(PASS) $@.out
+
+# Two processes of 3 PEs: with two devices per process, runs of 2 and 1 PEs.
+test-block-shm-6: all
+	$(RUN2) $(call run, ./$(TARGET) +p6 +gpumap block +gpushm -shm $(call dpp,$(GPUS)/2,3) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
+	$(PASS) $@.out
+test-rr-shm-6: all
+	$(RUN2) $(call run, ./$(TARGET) +p6 +gpumap roundrobin +gpushm -rr -shm $(call dpp,$(GPUS)/2,3) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
+	$(PASS) $@.out
+
+# No peer access at startup: each of the representatives' enables must succeed.
+test-nopeer: all
+	$(RUN2) $(call run, ./$(TARGET) +p8 +gpumap block +gpunopeer -nopeer $(call dpp,$(GPUS)/2,4) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
+	$(PASS) $@.out
+
+# One process of 4 PEs, without and with +gpushm.
+test-1proc: all
+	$(RUN1) $(call run, ./$(TARGET) +p4 +gpumap block $(call dpp,$(GPUS),4) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
+	$(PASS) $@.out
+test-1proc-shm: all
+	$(RUN1) $(call run, ./$(TARGET) +p4 +gpumap block +gpushm -shm $(call dpp,$(GPUS),4) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
+	$(PASS) $@.out

@@ -215,13 +215,22 @@ Since beta1:
   many distinct devices (with 2 processes on a host with 4 GPUs, each
   drove one), and each device of a process has one representative PE
   (the first device had them all, so the others got no +gpushm
-  communication buffer); the +gpushm segment is named per job and step,
-  so jobs on one host no longer share it. Under +gpushm, a PE's IPC
-  event slots are its own slice of its device's pool when its process
-  drives two or more devices (they lay past the end of the pool), and
-  each device's representative enables peer access to the other devices
-  of its process, not to devices numbered by their local index (fixes
-  from Aditya Bhosale's branch rate-aware-gpu-lb).
+  communication buffer). Under +gpushm, a PE's IPC event slots are its
+  own slice of its device's pool when its process drives two or more
+  devices (they lay past the end of the pool); a receiver on another
+  device than its process's first PE completes its copy itself where
+  the IPC event cannot be recorded on its stream; and each device's
+  representative enables peer access to the other devices of its
+  process, not to devices numbered by their local index. The +gpushm
+  and CkChannel segments are named per launch (Slurm job and step,
+  PMIx namespace, lcrun directory), so jobs and launches on one host no
+  longer share them; a +gpushm process that cannot open its host's
+  segment, or finds another size, aborts with the name instead of
+  waiting for ever. +gpumap block and +gpushm abort when hosts run
+  different numbers of processes, which gave device numbers and
+  segment offsets past the end. The device, representative, slice,
+  receiver and peer fixes and the per-job segment name come from Aditya
+  Bhosale's branch rate-aware-gpu-lb.
 
 - Fixed, SDAG: a message buffered for a when keeps its three
   references when the element migrates. Before, the when body's delete

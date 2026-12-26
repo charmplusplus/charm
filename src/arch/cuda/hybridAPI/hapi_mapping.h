@@ -2,10 +2,10 @@
 #define HAPI_MAPPING_H
 
 // The PE-to-device rules of +gpumap block and +gpumap roundrobin, the PEs'
-// slices of a device's +gpushm IPC event pool, and the name of a host's
-// +gpushm shared-memory segment, as pure functions with no CUDA or Charm++
-// dependence. hapi_impl.cpp uses them; tests/util/gpumap
-// checks them on any host.
+// slices of a device's +gpushm IPC event pool, and the names of a host's
+// shared-memory segments (+gpushm, CkChannel), as pure functions with no CUDA
+// or Charm++ dependence. hapi_impl.cpp and ckdevicechannel.C use them;
+// tests/util/gpumap checks them on any host.
 //
 // Terms: `visible` is the number of devices a process sees on its host,
 // `procsPerHost` the number of processes on a host, `localRank` a process's
@@ -13,7 +13,6 @@
 // its process, and `devices` the devices a process drives (devicesPerProcess).
 
 #include <string>
-#include <vector>
 
 namespace hapi_map {
 
@@ -31,7 +30,9 @@ inline int devicesPerProcess(int visible, int procsPerHost, int pesPerProc) {
 // of local rank localRank. The visible devices are cut into procsPerHost equal
 // shares in process order, and a process drives the first `devices` devices of
 // its share, which starts at localRank * visible / procsPerHost. With fewer
-// devices than processes, consecutive processes share one device.
+// devices than processes, consecutive processes share one device. The index
+// is below `visible` when localRank < procsPerHost, that is, when every host
+// runs the same number of processes (hapiMapping refuses other jobs).
 inline int blockDevice(int localRank, int i, int visible, int procsPerHost) {
   return (int)((long long)localRank * visible / procsPerHost) + i;
 }
@@ -43,50 +44,31 @@ inline int blockDeviceId(int rank, int devices, int pesPerProc) {
   return (int)((long long)rank * devices / pesPerProc);
 }
 
-// +gpumap block: the first rank of device id's run.
-inline int blockFirstRank(int id, int devices, int pesPerProc) {
-  return (int)(((long long)id * pesPerProc + devices - 1) / devices);
-}
-
-// +gpumap block: whether the PE of rank `rank` represents its device in its
-// process, as the first PE of the device's run.
-inline bool blockIsRep(int rank, int devices, int pesPerProc) {
-  return rank == 0 ||
-         blockDeviceId(rank - 1, devices, pesPerProc) != blockDeviceId(rank, devices, pesPerProc);
-}
-
-// +gpumap block: the index of the PE of rank `rank` among its process's PEs
-// on its device, which selects its slice of the device's IPC event pool.
-inline int blockSlot(int rank, int devices, int pesPerProc) {
-  return rank - blockFirstRank(blockDeviceId(rank, devices, pesPerProc), devices, pesPerProc);
-}
-
 // +gpumap roundrobin: the host index of device i of the process of local rank
-// localRank; the device of the PE of rank `rank` (PE r on device r % devices);
-// and whether that PE represents its device (ranks 0 .. devices-1 do).
+// localRank, and the device of the PE of rank `rank` (PE r on device
+// r % devices).
 inline int roundRobinDevice(int localRank, int i, int devices, int visible) {
   return (devices * localRank + i) % visible;
 }
 inline int roundRobinDeviceId(int rank, int devices) { return rank % devices; }
-inline bool roundRobinIsRep(int rank, int devices) { return rank < devices; }
-// +gpumap roundrobin: the index of the PE of rank `rank` among its process's
-// PEs on its device (its IPC event slice).
-inline int roundRobinSlot(int rank, int devices) { return rank / devices; }
+
+// The index of the PE of rank `rank` among its process's PEs on its device,
+// deviceOf(r) giving the device of rank r (blockDeviceId or
+// roundRobinDeviceId). It selects the PE's slice of the device's IPC event
+// pool, and the PE of index 0 represents the device in its process.
+template <class DeviceOf>
+inline int indexOnDevice(int rank, DeviceOf deviceOf) {
+  const int mine = deviceOf(rank);
+  int index = 0;
+  for (int r = 0; r < rank; r++) index += (deviceOf(r) == mine);
+  return index;
+}
 
 // The most PEs of one process on one device, in both mappings: the runs of
 // PEs per device differ in length by at most one. A device's IPC event pool
 // holds this many slices.
 inline int maxPesPerDevice(int pesPerProc, int devices) {
   return (pesPerProc + devices - 1) / devices;
-}
-
-// The devices (host indices) a device representative enables peer access to:
-// the other devices its process drives (processDevices, host indices).
-inline std::vector<int> peerDevices(const std::vector<int>& processDevices, int myDevice) {
-  std::vector<int> peers;
-  for (int d : processDevices)
-    if (d != myDevice) peers.push_back(d);
-  return peers;
 }
 
 // An id for use in a segment name: characters other than letters, digits,
@@ -101,29 +83,35 @@ inline std::string shmNamePart(const std::string& id) {
   return out;
 }
 
-// The name of the +gpushm segment of host hostId (a file under /dev/shm). The
+// The part of a host segment's name that tells one launch from another. The
 // arguments are the values of the environment variables SLURM_JOB_ID,
 // SLURM_STEP_ID, PMIX_NAMESPACE and LCT_PMI_FILE_DIR (lcrun's rendezvous
-// directory), null or empty when unset. The name is "charm-hapi-host<hostId>",
-// then "-<Slurm job id>" when set, then "-<launch id>" for the first of these
-// that is set: the Slurm step id, the PMIx namespace, the last component of the
-// lcrun directory. With none set it is the host part alone.
-inline std::string shmSegmentName(int hostId, const char* slurmJobId, const char* slurmStepId,
-                                  const char* pmixNamespace, const char* lctPmiFileDir) {
+// directory), null or empty when unset: "-<id>" for each that is set, in that
+// order, the lcrun directory by its last component. Every process of one
+// launch on a host reads the same values, from the launcher or a common
+// parent.
+inline std::string shmLaunchSuffix(const char* slurmJobId, const char* slurmStepId,
+                                   const char* pmixNamespace, const char* lctPmiFileDir) {
   auto set = [](const char* s) { return s != nullptr && s[0] != '\0'; };
-  std::string name = "charm-hapi-host" + std::to_string(hostId);
-  if (set(slurmJobId)) name += "-" + shmNamePart(slurmJobId);
-  if (set(slurmStepId)) {
-    name += "-" + shmNamePart(slurmStepId);
-  } else if (set(pmixNamespace)) {
-    name += "-" + shmNamePart(pmixNamespace);
-  } else if (set(lctPmiFileDir)) {
+  std::string suffix;
+  if (set(slurmJobId)) suffix += "-" + shmNamePart(slurmJobId);
+  if (set(slurmStepId)) suffix += "-" + shmNamePart(slurmStepId);
+  if (set(pmixNamespace)) suffix += "-" + shmNamePart(pmixNamespace);
+  if (set(lctPmiFileDir)) {
     std::string dir(lctPmiFileDir);
     while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
     const size_t slash = dir.find_last_of('/');
-    name += "-" + shmNamePart(slash == std::string::npos ? dir : dir.substr(slash + 1));
+    suffix += "-" + shmNamePart(slash == std::string::npos ? dir : dir.substr(slash + 1));
   }
-  return name;
+  return suffix;
+}
+
+// The name of the +gpushm segment of host hostId (a file under /dev/shm):
+// "charm-hapi-host<hostId>" and the launch suffix.
+inline std::string shmSegmentName(int hostId, const char* slurmJobId, const char* slurmStepId,
+                                  const char* pmixNamespace, const char* lctPmiFileDir) {
+  return "charm-hapi-host" + std::to_string(hostId) +
+         shmLaunchSuffix(slurmJobId, slurmStepId, pmixNamespace, lctPmiFileDir);
 }
 
 }  // namespace hapi_map

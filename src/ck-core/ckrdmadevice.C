@@ -743,9 +743,15 @@ void CkRdmaDeviceIssueRgets(envelope *env, Chare *recvObj, int numops, void **ar
             dest.cnt, hapiMemcpyDeviceToDevice, postStructs[i].hapi_stream));
 
       // 3. Record the IPC event the sender polls to decide when the block in
-      //    its device comm buffer (and the event pair) can be released
-      hapiCheck(hapiEventRecord(device_info.dst_event_pool[source.event_idx],
-            postStructs[i].hapi_stream));
+      //    its device comm buffer (and the event pair) can be released. The
+      //    event belongs to the device this process's rank 0 opened it on;
+      //    where the record on this stream fails, finish the copy here
+      //    instead, and the sender's query of the event then reports complete.
+      if (hapiEventRecord(device_info.dst_event_pool[source.event_idx],
+            postStructs[i].hapi_stream) != hapiSuccess) {
+        (void)hapiGetLastError();
+        hapiCheck(hapiStreamSynchronize(postStructs[i].hapi_stream));
+      }
 #endif
 
       // 4. Tell the sender, through shared memory, that step 3 has been issued

@@ -10,6 +10,7 @@
 #include <atomic>
 #include <vector>
 #include <cstring>
+#include <cerrno>
 #include <dlfcn.h>
 #include <unistd.h>
 #include <sys/mman.h>
@@ -294,8 +295,6 @@ static void hapiIdleYield(void*) {
 }
 #endif // HAPI_CUDA_CALLBACK
 CpvDeclare(int, n_hapi_events);
-
-int firstRankForDevice = 0; // First rank for each device, used for mapping
 
 // Managing memory state in server
 int hapiAllocId = 0; // Global allocation ID for HAPI
@@ -1404,6 +1403,22 @@ static void hapiExitCsv() {
 #endif
 }
 
+// Aborts in a process whose rank among its host's processes reaches the job's
+// processes per host, CmiNumNodes() / CmiNumPhysicalNodes(): its block device
+// indices and its +gpushm segment slots would lie past the host's devices and
+// segment. That happens exactly when hosts run different numbers of processes.
+static void hapiRequireEvenHosts(const char* what) {
+  const int per_host = CmiNumNodes() / CmiNumPhysicalNodes();
+  if (CmiMyNodeRankLocal() < per_host) return;
+  const int host = CmiPhysicalNodeID(CmiMyPe());
+  int on_host = 0;
+  for (int n = 0; n < CmiNumNodes(); n++)
+    if (CmiPhysicalNodeID(CmiNodeFirst(n)) == host) on_host++;
+  CmiAbort("HAPI> %s: this host runs %d processes, but the job runs %d processes on %d hosts, "
+           "%d per host; run the same number of processes on every host (for example with "
+           "srun --ntasks-per-node)", what, on_host, CmiNumNodes(), CmiNumPhysicalNodes(), per_host);
+}
+
 // Set up PE to GPU mapping, invoked from all PEs
 // TODO: Support custom mappings
 static void hapiMapping(char** argv) {
@@ -1532,6 +1547,7 @@ static void hapiMapping(char** argv) {
 
     const int procs_per_host = CmiNumNodes() / CmiNumPhysicalNodes();
     const int pes_per_proc = CmiNodeSize(CmiMyNode());
+    if (map_type == Mapping::Block) hapiRequireEvenHosts("+gpumap block");
 
     // Devices per process: the visible devices divided among the processes of
     // the host, at most one per PE (a PE uses one device), at least one
@@ -1544,8 +1560,8 @@ static void hapiMapping(char** argv) {
           pes_per_proc, pes_per_proc);
     }
 
-    // Count number of PEs per device
-    csv_gpu_manager.pes_per_device = CmiNodeSize(CmiMyNode()) / device_count;
+    // The most PEs of this process on one device
+    csv_gpu_manager.pes_per_device = hapi_map::maxPesPerDevice(pes_per_proc, device_count);
 
     // Count number of devices on a physical node
     csv_gpu_manager.device_count_on_physical_node = visible_device_count;
@@ -1572,44 +1588,30 @@ static void hapiMapping(char** argv) {
   }
 
   if (CmiMyPe() == 0) {
-    CmiPrintf("HAPI> Config: %d device(s) per process, %d PE(s) per device, %d device(s) per host\n",
+    CmiPrintf("HAPI> Config: %d device(s) per process, at most %d PE(s) per device, %d device(s) per host\n",
         csv_gpu_manager.device_count, csv_gpu_manager.pes_per_device,
         csv_gpu_manager.device_count_on_physical_node);
   }
 
   CmiNodeBarrier();
 
-  // Perform mapping and set device representative PE: one per device of the
-  // process, its first PE
+  // This PE's device, its index among the process's PEs on that device (its
+  // IPC event slice), and whether it represents the device (index 0)
   int my_rank = CmiMyRank();
   int& cpv_my_device = CpvAccess(my_device);
   int& cpv_my_device_id = CpvAccess(my_device_id);
   bool& cpv_device_rep = CpvAccess(device_rep);
+  const int devices = csv_gpu_manager.device_count;
+  const int pes = CmiNodeSize(CmiMyNode());
+  const bool block = (map_type == Mapping::Block);
+  auto device_of = [devices, pes, block](int r) {
+    return block ? hapi_map::blockDeviceId(r, devices, pes) : hapi_map::roundRobinDeviceId(r, devices);
+  };
+  cpv_my_device_id = device_of(my_rank);
+  cpv_my_device = csv_gpu_manager.device_managers[cpv_my_device_id].global_index;
+  CpvAccess(ipc_event_slot) = hapi_map::indexOnDevice(my_rank, device_of);
+  cpv_device_rep = (CpvAccess(ipc_event_slot) == 0);
 
-  switch (map_type) {
-    case Mapping::Block:{
-      cpv_my_device_id   = hapi_map::blockDeviceId(my_rank, csv_gpu_manager.device_count,
-                                                   CmiNodeSize(CmiMyNode()));
-      cpv_my_device      = csv_gpu_manager.device_managers[cpv_my_device_id].global_index;
-      cpv_device_rep     = hapi_map::blockIsRep(my_rank, csv_gpu_manager.device_count,
-                                                CmiNodeSize(CmiMyNode()));
-      CpvAccess(ipc_event_slot) = hapi_map::blockSlot(my_rank, csv_gpu_manager.device_count,
-                                                      CmiNodeSize(CmiMyNode()));
-      firstRankForDevice = cpv_my_device;
-    }
-      break;
-    case Mapping::RoundRobin: {
-      cpv_my_device_id   = hapi_map::roundRobinDeviceId(my_rank, csv_gpu_manager.device_count);
-      cpv_my_device      = csv_gpu_manager.device_managers[cpv_my_device_id].global_index;
-      cpv_device_rep     = hapi_map::roundRobinIsRep(my_rank, csv_gpu_manager.device_count);
-      CpvAccess(ipc_event_slot) = hapi_map::roundRobinSlot(my_rank, csv_gpu_manager.device_count);
-      firstRankForDevice = cpv_my_device;
-    }
-      break;
-    default:  
-      CmiAbort("Unsupported mapping type!");
-  }
-  
   hapiCheck(hapiSetDevice(cpv_my_device));
 #if CMK_SMP
   CmiLock(csv_gpu_manager.device_mapping_lock);
@@ -1714,7 +1716,7 @@ static void hapiMapping(char** argv) {
       csv_gpu_manager.hapi_ipc_event_pool_size_pe = input_hapi_ipc_event_pool_size;
       // One slice per PE of the device with the most PEs of this process
       csv_gpu_manager.hapi_ipc_event_pool_size_total = input_hapi_ipc_event_pool_size *
-          hapi_map::maxPesPerDevice(CmiNodeSize(CmiMyNode()), csv_gpu_manager.device_count);
+          csv_gpu_manager.pes_per_device;
     }
 
     if (CmiMyPe() == 0) {
@@ -1740,14 +1742,12 @@ static void hapiMapping(char** argv) {
     // From this PE's device, current since hapiSetDevice above, to each other
     // device of this process
     if (cpv_device_rep) {
-      std::vector<int> process_devices;
-      for (const DeviceManager& dm : csv_gpu_manager.device_managers)
-        process_devices.push_back(dm.global_index);
-      for (int peer : hapi_map::peerDevices(process_devices, cpv_my_device)) {
+      for (const DeviceManager& dm : csv_gpu_manager.device_managers) {
+        if (dm.global_index == cpv_my_device) continue;
         int can_access_peer;
 
-        hapiCheck(hapiDeviceCanAccessPeer(&can_access_peer, cpv_my_device, peer));
-        if (can_access_peer && hapiDeviceEnablePeerAccess(peer, 0) != hapiSuccess) {
+        hapiCheck(hapiDeviceCanAccessPeer(&can_access_peer, cpv_my_device, dm.global_index));
+        if (can_access_peer && hapiDeviceEnablePeerAccess(dm.global_index, 0) != hapiSuccess) {
           (void)hapiGetLastError(); // runs without peer access; leaves no error pending
         }
       }
@@ -2236,6 +2236,8 @@ static void shmSetup() {
   csv_gpu_manager.shm_name = hapi_map::shmSegmentName(host_id, getenv("SLURM_JOB_ID"),
       getenv("SLURM_STEP_ID"), getenv("PMIX_NAMESPACE"), getenv("LCT_PMI_FILE_DIR"));
 
+  hapiRequireEvenHosts("+gpushm");
+
   // The processes on this host, in node order
   csv_gpu_manager.shm_host_nodes.clear();
   for (int n = 0; n < CmiNumNodes(); n++) {
@@ -2313,22 +2315,31 @@ static void shmCreate() {
 static void shmOpen() {
   GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
 
-  // Open the shared memory file
-  csv_gpu_manager.shm_file = shm_open(csv_gpu_manager.shm_name.c_str(),
-      O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
+  // The host's first process created the file at its final size before the
+  // barrier in shmInit, under the name every process of the job on this host
+  // computes; a missing file or another size means the processes disagree.
+  auto env = [](const char* v) { const char* s = getenv(v); return s ? s : "(unset)"; };
+  csv_gpu_manager.shm_file = shm_open(csv_gpu_manager.shm_name.c_str(), O_RDWR, 0);
   if (csv_gpu_manager.shm_file < 0) {
-    CmiError("Failure at shm_open");
-    shmAbort();
+    CmiAbort("HAPI> +gpushm: process %d cannot open the segment /dev/shm/%s that this host's "
+             "first process should have created (%s); the processes of this host computed "
+             "different names, from SLURM_JOB_ID=%s SLURM_STEP_ID=%s PMIX_NAMESPACE=%s "
+             "LCT_PMI_FILE_DIR=%s here", CmiMyNode(), csv_gpu_manager.shm_name.c_str(),
+             strerror(errno), env("SLURM_JOB_ID"), env("SLURM_STEP_ID"), env("PMIX_NAMESPACE"),
+             env("LCT_PMI_FILE_DIR"));
   }
 
-  // Busywait until file is properly sized
   struct stat shm_file_stat;
-  do {
-    if (fstat(csv_gpu_manager.shm_file, &shm_file_stat) != 0) {
-      CmiError("Failure at fstat");
-      shmAbort();
-    }
-  } while (shm_file_stat.st_size != csv_gpu_manager.shm_size);
+  if (fstat(csv_gpu_manager.shm_file, &shm_file_stat) != 0) {
+    CmiAbort("HAPI> +gpushm: fstat of /dev/shm/%s failed: %s", csv_gpu_manager.shm_name.c_str(),
+             strerror(errno));
+  }
+  if ((size_t)shm_file_stat.st_size != csv_gpu_manager.shm_size) {
+    CmiAbort("HAPI> +gpushm: the segment /dev/shm/%s has %lld bytes, and process %d expects %zu: "
+             "the processes of this host see different device counts or +gpuipceventpool values",
+             csv_gpu_manager.shm_name.c_str(), (long long)shm_file_stat.st_size, CmiMyNode(),
+             csv_gpu_manager.shm_size);
+  }
 }
 
 static void shmMap() {
@@ -3274,6 +3285,16 @@ uint64_t hapiMyDevice() {
 }
 
 bool hapiIsDeviceRep() { return CpvAccess(device_rep); }
+
+void hapiIpcEventSlice(int* slice, int* slices) {
+  const GPUManager& gm = CsvAccess(gpu_manager);
+  if (!gm.use_shm || gm.hapi_ipc_event_pool_size_pe <= 0) {
+    *slice = *slices = -1;
+    return;
+  }
+  *slice = hapiIpcEventSlot();
+  *slices = gm.hapi_ipc_event_pool_size_total / gm.hapi_ipc_event_pool_size_pe;
+}
 
 bool hapiAllocationBase(const void* ptr, uintptr_t* base) {
 #if CMK_HIP

@@ -1,5 +1,5 @@
 // Host-only test of the +gpumap block and roundrobin rules, the +gpushm IPC
-// event slices and the +gpushm segment name (hapi_mapping.h): no CUDA, no
+// event slices and the host segment names (hapi_mapping.h): no CUDA, no
 // Charm++, runs anywhere.
 //
 // Fixed cases first: the device each process drives for 4 devices and 2
@@ -9,9 +9,8 @@
 // the first device of a process every representative); round robin; the IPC
 // event slices of PEs and the slices a device's pool holds (the slice was the
 // PE's rank in its process, past the pool's end for PEs on a process's second
-// device); the devices a representative enables peer access to (local device
-// indices were used as device numbers); segment names with and without Slurm,
-// PMIx and lcrun ids. Then sweeps over host shapes that check the properties
+// device); segment names with and without Slurm, PMIx and lcrun ids, and two
+// launches in one Slurm step. Then sweeps over host shapes that check the properties
 // the runtime relies on: device indices in range, a process's devices
 // distinct, processes on distinct devices when there are at least as many
 // devices as processes, one representative per device of a process, and, in
@@ -48,6 +47,15 @@ static std::vector<int> blockDevices(int r, int visible, int procs, int pesPerPr
 
 static std::vector<int> v(std::initializer_list<int> l) { return std::vector<int>(l); }
 
+// The index on its device of the PE of rank r, as hapiMapping computes it; the
+// PE of index 0 represents its device.
+static int blockIndex(int r, int devices, int pes) {
+  return indexOnDevice(r, [devices, pes](int x) { return blockDeviceId(x, devices, pes); });
+}
+static int roundRobinIndex(int r, int devices) {
+  return indexOnDevice(r, [devices](int x) { return roundRobinDeviceId(x, devices); });
+}
+
 static void testDevicesPerProcess() {
   CHECK(devicesPerProcess(4, 2, 4) == 2);
   CHECK(devicesPerProcess(2, 4, 4) == 1);  // fewer devices than processes
@@ -82,7 +90,7 @@ static void pesOf(int pes, int devices, std::vector<int>& ids, std::vector<int>&
   reps.clear();
   for (int r = 0; r < pes; r++) {
     ids.push_back(blockDeviceId(r, devices, pes));
-    if (blockIsRep(r, devices, pes)) reps.push_back(r);
+    if (blockIndex(r, devices, pes) == 0) reps.push_back(r);
   }
 }
 
@@ -110,23 +118,26 @@ static void testRoundRobin() {
   CHECK(roundRobinDevice(1, 0, 2, 8) == 2 && roundRobinDevice(1, 1, 2, 8) == 3);
   for (int r = 0; r < 4; r++) {
     CHECK(roundRobinDeviceId(r, 2) == r % 2);
-    CHECK(roundRobinIsRep(r, 2) == (r < 2));
+    CHECK((roundRobinIndex(r, 2) == 0) == (r < 2));  // representatives
   }
 }
 
 static void testSlots() {
   std::vector<int> slots;
-  for (int r = 0; r < 4; r++) slots.push_back(blockSlot(r, 2, 4));
+  for (int r = 0; r < 4; r++) slots.push_back(blockIndex(r, 2, 4));
   CHECK(slots == v({0, 1, 0, 1}));
   slots.clear();
-  for (int r = 0; r < 6; r++) slots.push_back(blockSlot(r, 2, 6));
+  for (int r = 0; r < 6; r++) slots.push_back(blockIndex(r, 2, 6));
   CHECK(slots == v({0, 1, 2, 0, 1, 2}));
   slots.clear();
-  for (int r = 0; r < 3; r++) slots.push_back(blockSlot(r, 2, 3));
+  for (int r = 0; r < 3; r++) slots.push_back(blockIndex(r, 2, 3));
   CHECK(slots == v({0, 1, 0}));
   slots.clear();
-  for (int r = 0; r < 4; r++) slots.push_back(roundRobinSlot(r, 2));
+  for (int r = 0; r < 4; r++) slots.push_back(roundRobinIndex(r, 2));
   CHECK(slots == v({0, 0, 1, 1}));
+  slots.clear();
+  for (int r = 0; r < 6; r++) slots.push_back(roundRobinIndex(r, 4));
+  CHECK(slots == v({0, 0, 0, 0, 1, 1}));
   // the slices a device's pool holds: the most PEs of a process on a device
   CHECK(maxPesPerDevice(4, 2) == 2);
   CHECK(maxPesPerDevice(3, 2) == 2);
@@ -135,24 +146,15 @@ static void testSlots() {
   CHECK(maxPesPerDevice(4, 1) == 4);
 }
 
-static void testPeers() {
-  // 4 devices, 2 processes: process 1 drives 2 and 3
-  CHECK(peerDevices(v({2, 3}), 2) == v({3}));
-  CHECK(peerDevices(v({2, 3}), 3) == v({2}));
-  // 8 devices, 2 processes of 2 PEs: process 1 drives 4 and 5
-  CHECK(peerDevices(v({4, 5}), 5) == v({4}));
-  CHECK(peerDevices(v({0, 1, 2, 3}), 1) == v({0, 2, 3}));
-  CHECK(peerDevices(v({1}), 1).empty());
-}
-
 static void testSegmentNames() {
   CHECK(shmSegmentName(3, "123", "4", nullptr, nullptr) == "charm-hapi-host3-123-4");
   CHECK(shmSegmentName(3, "123", nullptr, nullptr, nullptr) == "charm-hapi-host3-123");
   CHECK(shmSegmentName(3, nullptr, nullptr, nullptr, nullptr) == "charm-hapi-host3");
   CHECK(shmSegmentName(3, "", "", "", "") == "charm-hapi-host3");
-  // The Slurm step id comes before the PMIx namespace and the lcrun directory
-  CHECK(shmSegmentName(1, "123", "4", "ns", "/tmp/d") == "charm-hapi-host1-123-4");
-  CHECK(shmSegmentName(1, "123", nullptr, "ns", "/tmp/d") == "charm-hapi-host1-123-ns");
+  // Every id that is set, in the order job, step, PMIx namespace, lcrun
+  CHECK(shmSegmentName(1, "123", "4", "ns", "/tmp/d") == "charm-hapi-host1-123-4-ns-d");
+  CHECK(shmSegmentName(1, "123", nullptr, "ns", "/tmp/d") == "charm-hapi-host1-123-ns-d");
+  CHECK(shmSegmentName(1, "123", "4", nullptr, "/tmp/d") == "charm-hapi-host1-123-4-d");
   // Without Slurm
   CHECK(shmSegmentName(0, nullptr, nullptr, "2769223681", nullptr) ==
         "charm-hapi-host0-2769223681");
@@ -170,6 +172,15 @@ static void testSegmentNames() {
         shmSegmentName(0, "124", "0", nullptr, nullptr));
   CHECK(shmSegmentName(0, nullptr, nullptr, "a", nullptr) !=
         shmSegmentName(0, nullptr, nullptr, "b", nullptr));
+  // Two launches (mpirun, lcrun) inside one Slurm job step get different names
+  CHECK(shmSegmentName(0, "123", "4", "nsA", nullptr) !=
+        shmSegmentName(0, "123", "4", "nsB", nullptr));
+  CHECK(shmSegmentName(0, "123", "4", nullptr, "/tmp/lct-pmi-file.a") !=
+        shmSegmentName(0, "123", "4", nullptr, "/tmp/lct-pmi-file.b"));
+  // The suffix alone, as the CkChannel segment uses it
+  CHECK(shmLaunchSuffix(nullptr, nullptr, nullptr, nullptr).empty());
+  CHECK(shmLaunchSuffix("9", nullptr, nullptr, "/tmp/lct-pmi-file.x") == "-9-lct-pmi-file.x");
+  CHECK("charm-chan-2" + shmLaunchSuffix("9", "0", nullptr, nullptr) == "charm-chan-2-9-0");
 }
 
 // Over host shapes: visible devices 1-16, processes per host 1-8, PEs per
@@ -220,7 +231,7 @@ static void sweepBlockReps() {
         if (id < 0 || id >= devices) { ok = false; continue; }
         if (r > 0 && id < blockDeviceId(r - 1, devices, pes)) ok = false;
         if (first[id] < 0) first[id] = r;
-        if (blockIsRep(r, devices, pes)) {
+        if (blockIndex(r, devices, pes) == 0) {
           repsOf[id]++;
           if (first[id] != r) ok = false;  // the representative is the device's first PE
         }
@@ -251,7 +262,7 @@ static void sweepSlots() {
         bool ok = true;
         for (int r = 0; r < pes; r++) {
           const int id = rr ? roundRobinDeviceId(r, devices) : blockDeviceId(r, devices, pes);
-          const int slot = rr ? roundRobinSlot(r, devices) : blockSlot(r, devices, pes);
+          const int slot = rr ? roundRobinIndex(r, devices) : blockIndex(r, devices, pes);
           if (slot < 0 || slot >= slices) ok = false;
           if (!used.insert(std::make_pair(id, slot)).second) ok = false;
         }
@@ -272,7 +283,6 @@ int main() {
   testBlockReps();
   testRoundRobin();
   testSlots();
-  testPeers();
   testSegmentNames();
   sweepBlockDevices();
   sweepBlockReps();
