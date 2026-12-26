@@ -178,13 +178,15 @@
 //               does not call migrateMe in that window): the runtime keeps its
 //               counts consistent there, and these lines check only that
 //               consistency (positions, hand-backs, every PE's resume).
-//               -lb_here +LBSyncResume: the other order. The step is resumed
+//               -lb_here (default synchronized resume): the step is resumed
 //               together, so no PE resumes it before the stays drop the moves:
 //               in lbStay PE 0 has resumed no step and no element has been
 //               handed back. PE 0's resume then hands the element back while
 //               the stay still waits for the hold raised again: lbRelease finds
 //               it handed back once with the stay pending, and the stay's
 //               resume (the drop hooks) runs after ResumeFromSync.
+//               -lb_here +LBNoSyncResume: the other order (PE 0 resumes before
+//               the stays drop the moves).
 //               -lb_buffered_here: a request to stay over a balancer's move left
 //               for the safe point (nextPe), with no hold. Every element starts
 //               on PE 0, sets its load, calls ReadyMigrate(false) and AtSync(0).
@@ -242,7 +244,7 @@
 //   request's PE (#4463); -buffered: it replaces a move left for the safe point; -here: a request to stay
 //   replaces a pending one, and the element stays; -lb_here, -lb_user_here: a request to stay replaces a
 //   balancer's move, or a request that replaced it: the move is dropped, the element is handed back once and every
-//   PE resumes the step (+LBSyncResume: also when the PE resumes after the drop); -lb_buffered_here: a request to
+//   PE resumes the step (default: PE resumes after the drop; +LBNoSyncResume: before); -lb_buffered_here: a request to
 //   stay cancels a balancer's move left for the safe point with no hold: the element stays, and the next step runs
 // From: PR #4467; issues #4304, #4382 (point-to-point case), #4398 (first follow-up); larger_*,
 //   smaller_*, -start inline: the one-transfer-path change (inline posts through postTransferOp)
@@ -905,8 +907,8 @@ public:
   }
 
   // stale_resume -lb_here, -lb_user_here: every move the balancer ordered waits
-  // for the hold, and PE 0, which expects no arrival, has resumed the step
-  // (+LBSyncResume: no PE has, as the step is resumed together)
+  // for the hold; under the default synchronized resume no PE has resumed the
+  // step yet (under +LBNoSyncResume PE 0, which expects no arrival, has resumed)
   void lbStay()
   {
     CkLocRec* rec = getCkLocRec();
@@ -936,8 +938,9 @@ public:
     rec->noteMigrationRelease();  // posts the stay's resume message
     if (staleLB == LB_HERE) rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);  // before it runs
   }
-  // -lb_here: the stay's resume message found the hold raised again. Under
-  // +LBSyncResume PE 0's resume came after the drop and handed the element back.
+  // -lb_here: the stay's resume message found the hold raised again. Under the
+  // default synchronized resume PE 0's resume came after the drop and handed
+  // the element back.
   void lbRelease()
   {
     if (!lbStayed || staleLB != LB_HERE) return;

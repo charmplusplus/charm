@@ -1,0 +1,48 @@
+mainmodule sync_resume_check {
+  readonly CProxy_Main mainProxy;
+  readonly int mode;
+  readonly int numSteps;
+  readonly int expectSync;
+  readonly int stall;
+
+  initproc void syncResumeCheckInitProc(void);
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry void lbDone();
+    entry [reductiontarget] void stepDone();
+    entry [reductiontarget] void readyForLB();
+    entry [reductiontarget] void toggled();
+    entry void quiet();
+    entry void allQuiet();
+    entry [reductiontarget] void reported(int k, int v[k]);
+    entry [reductiontarget] void counted(int k, int v[k]);
+    entry void stallSeen(bool pe1);
+  };
+
+  group PackedMap : CkArrayMap {
+    entry PackedMap();
+  };
+
+  array [1D] Work {
+    entry Work();
+    entry void doStep(int s);
+    entry void release();
+  };
+
+  array [1D] Helper {
+    entry Helper();
+    entry void setMig(bool mig);
+  };
+
+  array [1D] Trigger {
+    entry Trigger();
+    entry void go();
+  };
+
+  group Reporter {
+    entry Reporter();
+    entry void report();
+    entry void askStall();
+  };
+};

@@ -375,7 +375,7 @@ int LBDatabase::Migrate(LDObjHandle h, int dest)
     // planned from and this decision, and its slot is empty or now holds
     // another object. That is legal for a CentralLB, DistBaseLB or TreeLB
     // balancer, which tells the destination to stop expecting it (MissMigrate;
-    // a DistBaseLB one under +LBSyncResume instead never records the move in
+    // a DistBaseLB one under synchronized resume instead never records the move in
     // its ledger); HybridBaseLB stops with an error. See the manual's note on
     // deleting elements during a load balancing step.
     return 0;

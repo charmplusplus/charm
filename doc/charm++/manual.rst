@@ -3474,7 +3474,7 @@ Listed below are the distributed load balancers:
   ``set_avail_vector`` aborts the step. Under manual load balancing
   (``TurnManualLBOn``) every PE must call ``CkStartLB``, as for
   DistributedLB; a call on one PE starts the step on that PE only, and the
-  step does not finish. It works with ``+LBAsync``, ``+LBSyncResume`` and
+  step does not finish. It works with ``+LBAsync``, ``+LBNoSyncResume`` and
   ``+MetaLB``, and every process must have the same number of PEs, which
   reconverse requires. ``+LBDebug 1`` prints each step's load dimension and, for
   each process, the objects that left it, arrived and moved within it.
@@ -3763,13 +3763,33 @@ The detailed APIs of these two methods are described as follows:
    load balancer is triggered, it is triggered for all array elements,
    even those without ``usesAtSync`` set to true. If they are
    migratable, then they should have PUP routines suitable for anytime
-   migration. A program in which elements that do not call ``AtSync()``
-   are balanced through another element's ``AtSync()``, for example a
-   single trigger element called after quiescence, should run with
-   *+LBSyncResume*: without it, each processor resumes on its own, and
-   the trigger element can be resumed while other processors are
-   still moving elements, so the program continues before every
-   element has moved.) Once all local migrations (both in and out) are
+   migration.) After Charm++ 9.0, every load-balancing step resumes all
+   processors together by default, after migrations finish on every
+   processor, so patterns such as a single ``AtSync()`` trigger element
+   or un-pinned non-``AtSync()`` helper arrays work without an extra
+   flag. Through 9.0 each processor resumed on its own by default, and a
+   program in which elements that do not call ``AtSync()`` are balanced
+   through another element's ``AtSync()``, for example a single trigger
+   element called after quiescence, had to run with *+LBSyncResume*,
+   which is still accepted. Passing *+LBNoSyncResume*
+   restores per-PE resume, where each processor resumes as soon as its
+   own migrations finish. *+LBNoSyncResume* is unsupported for programs
+   with a single ``AtSync()`` trigger or with migratable elements that
+   do not use ``AtSync()``: the program must be correct when elements on
+   one PE run after ``ResumeFromSync()`` while elements on other PEs are
+   still stopped or in transit; in particular, it starts no new step
+   from a single trigger and has no migratable non-``AtSync()``
+   objects. Under the default, a move the step waits for must be able to
+   leave without any ``ResumeFromSync()`` running, because no processor
+   resumes before every such move has landed. For example, an element
+   must not call ``ReadyMigrate(false)`` after its ``AtSync()`` returns
+   and open the window again only from a ``ResumeFromSync()``; a
+   device-channel put waiting for credit from a receiver that releases
+   only in ``ResumeFromSync()`` is another case. Programs that need that
+   order use *+LBNoSyncResume*. A step held this way prints, after two
+   minutes (ten seconds with *+LBDebug*, or the seconds given with
+   *+LBStallReportDelay*), the elements on each processor whose ordered
+   moves have not left. Once migrations are
    completed, the load balancer calls the virtual function
    ``ResumeFromSync()`` on each of the local array elements
    participating in the AtSync barrier. This function is usually
@@ -3885,13 +3905,19 @@ The detailed APIs of these two methods are described as follows:
    names GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and
    RotateLB select strategies of TreeLB, not CentralLB balancers.
 
-   On a GPU build without *+LBSyncResume*, an element that joined with
-   ``waitForMigration`` and that the step orders to move stays stopped
-   while the move waits for the element's own device-channel work (a put
-   waiting for credit, for one): it is handed the step back where it
-   lands, not on the PE it leaves. So a receiver must not wait for a
-   message from such an element before calling ``release()`` on the
-   channel that element is putting into.
+   On a GPU build with synchronized resume (the default after 9.0), no PE resumes
+   the step until every migration on every PE has landed, so a receiver
+   stopped in ``AtSync()`` will not run ``ResumeFromSync()`` to call
+   ``release()`` while a sender's migration is held waiting for credit
+   from that receiver; drain or release puts waiting for credit before
+   ``AtSync()`` (or release without waiting for ``ResumeFromSync()``).
+   Under *+LBNoSyncResume*, an element that joined with
+   ``waitForMigration`` and that the step orders to move still stays
+   stopped while the move waits for the element's own device-channel
+   work (a put waiting for credit, for one): it is handed the step back
+   where it lands, not on the PE it leaves, so a receiver must not wait
+   for a message from such an element before calling ``release()`` on
+   the channel that element is putting into.
 
    A disk checkpoint (``CkStartCheckpoint``) started while a load
    balancing step is in flight on any PE -- possible under *+LBAsync*,
@@ -4218,30 +4244,49 @@ Below are the descriptions about the compiler and runtime options:
         ``+LBNoBackground``.
 
    -  | *+LBSyncResume*
-      | After load balancing step, normally a processor can resume
-        computation once all objects are received on that processor,
-        even when other processors are still working on migrations. If
-        this turns out to be a problem, that is when some processors
-        start working on computation while the other processors are
-        still busy migrating objects, then this option can be used to
-        force a global barrier on all processors to make sure that
-        processors can only resume computation after migrations are
-        completed on all processors. A step at which an owner of
-        regions or counters whose targets other objects hold may
-        migrate is resumed this way without the option (see "Regions,
-        Counters and Targets").
+      | Every load-balancing step performs a global reduction and
+        broadcast after migrations complete on every PE so that all PEs
+        resume computation together. Through Charm++ 9.0 this was off by
+        default, and a program with a single ``AtSync()`` trigger
+        element needed it; after 9.0 it is the default, and the option
+        is accepted and does nothing. Cannot be combined with
+        *+LBNoSyncResume*.
+
+   -  | *+LBNoSyncResume*
+      | Opt out of synchronized resume: each processor resumes
+        computation once its own incoming migrations finish, without a
+        global barrier across PEs (the default through Charm++ 9.0).
+        Unsupported for programs with a single ``AtSync()`` trigger or
+        with migratable elements that do not use ``AtSync()``: the
+        program must be correct when elements on one PE run after
+        ``ResumeFromSync()`` while elements on other PEs are still
+        stopped or in transit; in particular, it starts no new step from
+        a single trigger and has no migratable non-``AtSync()``
+        objects. Aborts if combined
+        with *+LBSyncResume*, *+LBAsync* / ``CkLBSetAsync(true)``, a
+        restart from a checkpoint taken in asynchronous mode, or
+        persistent regions and counters (``CkRegion``, ``CkCounter``).
 
    -  | *+LBAsync*
       | ``AtSyncStart()`` returns once the element has joined the step,
         and the element keeps running while the step proceeds;
         ``AtSyncWait()`` waits for the step's migrations on every PE
-        (see Section :numref:`lbarray`). Implies *+LBSyncResume* and
-        *+LBPeerDecision* (unless ``CHARM_LB_ASYNC_NO_PEER_DECISION=1``
-        is set in the environment). Under +LBSyncResume a distributed
-        balancer's step ends once every migration it ordered has been
-        acknowledged by the element's registration at its destination;
-        a move still outstanding after two minutes (ten seconds with
-        *+LBDebug*) is reported by name.
+        (see Section :numref:`lbarray`). Requires synchronized resume
+        (the default; aborts if combined with *+LBNoSyncResume*) and
+        implies *+LBPeerDecision* (unless
+        ``CHARM_LB_ASYNC_NO_PEER_DECISION=1`` is set in the
+        environment). Under synchronized resume a distributed balancer's
+        step ends once every migration it ordered has been acknowledged
+        by the element's registration at its destination; a move still
+        outstanding after two minutes (ten seconds with *+LBDebug*, or
+        *+LBStallReportDelay*) is reported by name.
+
+   -  | *+LBStallReportDelay* <seconds>
+      | How long a load balancing step may wait for its migrations
+        before each waiting processor prints a stall report: the
+        arrivals it waits for and the elements whose ordered moves have
+        not left. Default 120 seconds, 10 with *+LBDebug*. The report
+        only prints.
 
    -  | *+LBPeerDecision*
       | A centralized balancer sends each PE only the moves it is the
@@ -11435,7 +11480,7 @@ device has no room it is dropped and the chare stays where it is. The first
 drop on a PE prints a message; with *+LBDebug* each PE also prints, as it
 resumes a step, how many moves it dropped since its previous resume. Balancers
 built on ``CentralLB`` or ``DistBaseLB`` (``DistributedLB``, ``DiffusionLB``), with or without
-*+LBSyncResume*, carry on without the move; the others abort. Two nearly full devices that exchange chares can wait on each
+*+LBNoSyncResume*, carry on without the move; the others abort. Two nearly full devices that exchange chares can wait on each
 other, each one's memory held by payloads staged for the other: only the
 timeout ends that wait, and the run then aborts if the receive buffer still
 does not fit.
@@ -12208,18 +12253,12 @@ transfer, naming the origin and the owner.
 **An owner whose targets other objects hold.** Its regions and counters
 migrate with it; at the new PE the runtime system sends each origin object the
 new access (one message), and the load balancer counts the owner's arrival only
-once every origin object has acknowledged it (one message back). A step at
-which such an owner exists on any PE is resumed on every PE together, from one
-global reduction after every arrival has been counted, as ``+LBSyncResume``
-does for every step: every origin has the new access before any
-``ResumeFromSync``. The balancer learns this from the statistics it gathers
-(one bit per PE), with no flag; other steps resume as they otherwise would.
-The CentralLB balancers, TreeLB, DistributedLB and DiffusionLB gather it. Two
-kinds of step do not gather the bit, and there such an owner still needs
-``+LBSyncResume``; without it its migration aborts, saying to add the flag: a
-TreeLB step that balances only within subtrees (a tree level with
-``step_freq`` in ``+TreeLBFile``), and a balancer derived from HybridBaseLB. An
-origin that does not call ``AtSync`` (a group branch, a chare, or an element of
+once every origin object has acknowledged it (one message back). Because every
+load-balancing step resumes every PE together by default (including TreeLB
+subtree steps), every origin has the new access before any
+``ResumeFromSync``. Creating a ``CkRegion`` or ``CkCounter`` under
+``+LBNoSyncResume`` aborts, saying to drop the flag. An origin that does not
+call ``AtSync`` (a group branch, a chare, or an element of
 an array whose elements do not call it), and an element between its
 ``AtSyncStart(1)`` and ``AtSyncWait()``, keeps running between the owner's
 ``AtSync`` and ``ResumeFromSync``. It must not use the owner's targets until the
@@ -12245,13 +12284,7 @@ the answer are counted in it, and the owner's migration waits for them to
 land. An array element origin that calls ``AtSync`` uses no target until its
 ``ResumeFromSync`` and need not check.
 
-The balancer reads each PE's bit when it gathers that PE's statistics, after
-every element of the PE has called ``AtSync``. An owner therefore makes no new
-target for another object between its ``AtSync`` and its migration, neither in
-an entry method it runs meanwhile nor in ``ckAboutToMigrate``: at a step that
-is not resumed together its migration aborts, saying so. Make such a target
-before ``AtSync``, in ``ckJustMigrated`` or later, or run with
-``+LBSyncResume``. The owner's arrival waits for every origin
+The owner's arrival waits for every origin
 object's acknowledgement: a target made for an array element that is never
 inserted is never acknowledged, so the step never ends; the runtime system
 then prints a warning on the owner's new PE after 5 seconds, and every 10
@@ -12591,13 +12624,9 @@ target; a target, region or counter restored from a checkpoint; a migration of a
 element with live regions or counters, or with access through a target,
 outside a load-balancing step joined with a blocking ``AtSync`` (see
 Migration), or at such a step with a destroy in progress, or with a transfer
-or round begun in ``ckAboutToMigrate``, or, for an
-owner whose targets other objects hold, at a TreeLB step that balances only
-within subtrees or a HybridBaseLB step without ``+LBSyncResume``, or after it
-made a target for another object between its ``AtSync`` and the migration
-(also in ``ckAboutToMigrate``) at a step not resumed together, or with an
-element bound to it that did not join the step with a blocking ``AtSync()``; a
-destroy by an owner, or the deletion of the owner element alone, between its
+or round begun in ``ckAboutToMigrate``, or with an
+element bound to it that did not join the step with a blocking ``AtSync()``;
+creating a region or counter under ``+LBNoSyncResume``; a destroy by an owner, or the deletion of the owner element alone, between its
 arrival at a step and its ``ResumeFromSync``; an owner's
 migration whose regions or counters are not all pupped, or whose regions of
 user memory are not reopened in ``pup`` (or reopened twice).

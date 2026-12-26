@@ -24,8 +24,8 @@
  * iteration, recomputed from its index), and to every branch of the Tally
  * group, which checks the pass number, that the newest request was announced
  * on its PE (the CkRescaleOnRequest callback ran, with CkRescaleArmed() set),
- * and, with more than one PE, that its PE took part in every step that
- * carried a request (LBManager::syncResumeSteps()). At the end Main waits for
+ * and, with more than one PE, that its PE resumed every step together
+ * (LBManager::syncResumeSteps(); none counted under +LBNoSyncResume). At the end Main waits for
  * quiescence and checks that no request is announced on any PE. A request
  * that has had no final reply after 8 steps, or a step that has not resumed
  * after -watchdog seconds (default 120), aborts the run.
@@ -176,7 +176,7 @@ class Main : public CBase_Main {
   int requestsMade = 0, finals = 0, carried = 0, refusedFinals = 0, totalPostponements = 0;
   int supersededReplies = 0, refusedAtRequest = 0;
   int outstanding = 0, expectSuperseded = 0, expectRefusedSeq = 0;
-  int newestAnnounced = 0, syncSteps = 0;
+  int newestAnnounced = 0;
   int stepsSinceRequest = 0, stepsSinceFinal = 0;
   bool retried = false, lateArmed = false, firstOfRetry = false;
   int migrations = 0;
@@ -292,7 +292,6 @@ public:
     expectSuperseded = outstanding;
     outstanding = request();
     newestAnnounced = outstanding;
-    syncSteps++;  // the step carries the superseded request
     CkPrintf("lbrescale: request %d made during the step that carries request %d\n", outstanding,
              expectSuperseded);
   }
@@ -480,7 +479,6 @@ public:
                 outcomeName(r.outcome));
       supersededReplies++;
       totalPostponements += r.postponements;
-      syncSteps += r.postponements;
       expectSuperseded = 0;
       return;
     }
@@ -499,10 +497,6 @@ public:
       CkAbort("lbrescale: %d PEs after the reply, %d at the start\n", CkNumPes(), numPesAtStart);
     if (CkWallTimer() < t0) CkAbort("lbrescale: CkWallTimer() went back\n");
     totalPostponements += r.postponements;
-    // A refusal after the last postponement counts that step among them.
-    const bool refusedPostponed =
-        r.outcome == CK_RESCALE_REFUSED && strstr(r.text, "postponed at") != nullptr;
-    syncSteps += r.postponements + (r.step >= 0 && !refusedPostponed ? 1 : 0);
     finals++;
     outstanding = 0;
     stepsSinceFinal = 0;
@@ -537,7 +531,9 @@ public:
   void verifyAll() {
     waitingVerify = true;
     if (!finalVerify) cellProxy.verify(carried + programCarried, it - 1);
-    tallyProxy.verify(carried + programCarried, verifyArmed, newestAnnounced, CkNumPes() > 1 ? syncSteps : -1);
+    const int expectSync = _lb_args.syncResume() ? steps : 0;
+    tallyProxy.verify(carried + programCarried, verifyArmed, newestAnnounced,
+                      CkNumPes() > 1 ? expectSync : -1);
   }
 
   // n[0]: objects checked; n[1]: migrations of the Cells that do not use AtSync.
@@ -746,7 +742,7 @@ public:
     newestArrival = seq;
   }
 
-  // syncSteps: the steps that carried a request, or -1.
+  // syncSteps: expected steps resumed together, or -1.
   void verify(int pass, int armed, int announced, int syncSteps) {
     if (CmiRescalePass() != pass)
       CkAbort("Tally on PE %d: CmiRescalePass() is %d, expected %d\n", CkMyPe(),
@@ -762,8 +758,7 @@ public:
       CkAbort("Tally on PE %d: newest request arrived %d, expected %d\n", CkMyPe(),
               newestArrival, announced);
     if (syncSteps >= 0 && LBManager::Object()->syncResumeSteps() != syncSteps)
-      CkAbort("Tally on PE %d: %d steps resumed together, expected %d (the steps that "
-              "carried a request)\n",
+      CkAbort("Tally on PE %d: %d steps resumed together, expected %d\n",
               CkMyPe(), LBManager::Object()->syncResumeSteps(), syncSteps);
     int n[2] = {1, 0};
     contribute(sizeof(n), n, CkReduction::sum_int,

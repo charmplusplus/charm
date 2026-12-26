@@ -81,11 +81,11 @@ test: all
 	$(call run, ./zc_post_rules +p4 stale_resume -here )
 	$(call run, ./zc_post_rules +p4 stale_resume -lb_here $(STAY_LB) )
 	$(call run, ./zc_post_rules +p4 stale_resume -lb_user_here $(STAY_LB) )
-	$(call run, ./zc_post_rules +p4 stale_resume -lb_here $(STAY_LB) +LBSyncResume )
+	$(call run, ./zc_post_rules +p4 stale_resume -lb_here $(STAY_LB) +LBNoSyncResume )
 	$(call run, ./zc_post_rules +p4 stale_resume -lb_buffered_here $(STAY_LB) )
 	$(call run, ./zc_post_rules +p4 stale_resume -lb_here $(STAY_TREELB) )
 	$(call run, ./zc_post_rules +p4 stale_resume -lb_user_here $(STAY_TREELB) )
-	$(call run, ./zc_post_rules +p4 stale_resume -lb_here $(STAY_TREELB) +LBSyncResume )
+	$(call run, ./zc_post_rules +p4 stale_resume -lb_here $(STAY_TREELB) +LBNoSyncResume )
 	-rm -rf zc_post_rules.ckpt
 	$(call run, ./zc_post_rules +p2 ckpt )
 	-sync

@@ -2495,9 +2495,8 @@ void CkMigratable::AtSyncWait()
 // arrival (AtSync(0), AtSyncStart(0)), with or without +LBAsync, and under
 // +LBAsync nothing holds it for any arrival on a PE whose own share of the step
 // is done. Every PE resumes each step once, in every mode -- at a step resumed
-// together (+LBSyncResume, which +LBAsync forces, or a step that may migrate an
-// owner whose targets other objects hold) from one global reduction, otherwise
-// each PE when its share is done -- so LBManager::resumeEpoch() counts the same
+// together (the default, or a rescale step) from one global reduction, otherwise
+// (under +LBNoSyncResume) each PE when its share is done -- so LBManager::resumeEpoch() counts the same
 // steps on every PE, and comparing the destination's against the one the
 // element joined at settles it.
 void CkMigratable::lbCheckWaitRelease()
@@ -2846,11 +2845,22 @@ static void printHeldRecord(CkLocRec* rec, double waited)
       len += snprintf(kinds + len, sizeof(kinds) - len, " to entry %s", entries);
   }
   const bool post = rec->holdKinds & (unsigned char)CkMigrationHoldKind::PostTransfer;
+  bool chanSync = false;
+#if CMK_LBDB_ON
+  // A balancer's move under synchronized resume: no receiver runs ResumeFromSync
+  // before it lands.
+  chanSync = (rec->holdKinds & (unsigned char)CkMigrationHoldKind::DeviceChannel) &&
+             rec->lbOrderedTo >= 0 && _lb_args.syncResume();
+#endif
   CkPrintf("[%d] Warning: the migration of %s to PE %d has waited %.0f s for %d migration hold%s (%s); it "
-           "proceeds when they are released%s\n",
+           "proceeds when they are released%s%s\n",
            CkMyPe(), describeHeldRecord(rec, who, sizeof(who)), rec->pendingMigrateTo, waited,
            rec->migrationHolds, rec->migrationHolds == 1 ? "" : "s", kinds[0] ? kinds : "unknown",
-           post ? ". Pause zero-copy messages to an element before its AtSync() or migrateMe()" : "");
+           post ? ". Pause zero-copy messages to an element before its AtSync() or migrateMe()" : "",
+           chanSync ? ". No PE resumes this step until the move lands, so a receiver that releases "
+                      "the channel only in ResumeFromSync() never does; release before AtSync(), or "
+                      "run with +LBNoSyncResume"
+                    : "");
 }
 
 // The waits due a line: first after the warning's time, then every
@@ -2901,6 +2911,60 @@ static void holdWaitBegins(CkLocRec* rec)
 }
 
 static void holdWaitEnds(CkLocRec* rec) { CkpvAccess(_migrationHoldPe)->waiting.erase(rec); }
+
+#if CMK_LBDB_ON
+namespace {
+// Counts, and prints the first `lines` of, the records with a balancer-ordered
+// move that has not left (lbOrderedTo set).
+struct HeldMoveLister : public CkLocIterator
+{
+  int lines;
+  int count = 0;
+  int waited = 0;  // not joined with AtSync(0)
+  explicit HeldMoveLister(int l) : lines(l) {}
+  void addLocation(CkLocation& loc) override
+  {
+    CkLocRec* rec = loc.getLocalRecord();
+    if (rec == nullptr || rec->lbOrderedTo < 0) return;
+    if (!rec->lbOrderedAsync) waited++;
+    if (count++ >= lines) return;
+    char who[160];
+    const char* why;
+    if (!rec->isReadyMigrate())
+      why = "its migration window is closed; it leaves when the element calls ReadyMigrate(true)";
+    else if (rec->pendingMigrateTo != -1 || rec->resumePosted)
+      why = "it waits for its migration holds";
+    else if (rec->bufferedMoveTo() >= 0)
+      why = "its window was opened outside an entry method; it leaves after the element's next "
+            "entry method";
+    else
+      why = "its move is queued on this PE";
+    CkPrintf("[%d]   %s -> PE %d: %s%s\n", CkMyPe(), describeHeldRecord(rec, who, sizeof(who)),
+             rec->lbOrderedTo, why, rec->lbOrderedAsync ? " (joined with AtSync(0))" : "");
+  }
+};
+}  // namespace
+#endif
+
+int CkReportHeldLBMoves(int maxLines, int* waited)
+{
+#if CMK_LBDB_ON
+  HeldMoveLister lister(maxLines);
+  const int numGroups = CkpvAccess(_groupIDTable)->size();
+  for (int i = 0; i < numGroups; i++)
+  {
+    IrrGroup* obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();
+    if (obj && obj->isLocMgr()) ((CkLocMgr*)obj)->iterate(lister);
+  }
+  if (maxLines > 0 && lister.count > maxLines)
+    CkPrintf("[%d]   ... and %d more\n", CkMyPe(), lister.count - maxLines);
+  if (waited) *waited = lister.waited;
+  return lister.count;
+#else
+  if (waited) *waited = 0;
+  return 0;
+#endif
+}
 
 void CkLocRec::migrateMe(int toPe)  // Leaving this processor
 {

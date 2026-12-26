@@ -67,17 +67,17 @@
 //            move that is not made, and the element must still be handed the
 //            step back where it lands.
 // kill with split = 0 (wait = 1): for a balancer whose PEs resume each on
-//            their own (DistributedLB without +LBSyncResume), where a source
-//            hands the step back once its moves are issued, before they are
-//            made. The window is closed right after AtSync (which opens it at
-//            the join), so an ordered move stays buffered through the source's
-//            resume. In ResumeFromSync the first element on each PE with such
-//            a move destroys itself (kill > 0) without contributing to the
-//            step; the others reopen the window in the next entry method
-//            (reopen), where under kill < 0 the first one moves itself
-//            elsewhere instead, after being handed the step back on its
+//            their own (DistributedLB or DiffusionLB with +LBNoSyncResume),
+//            where a source hands the step back once its moves are issued,
+//            before they are made. The window is closed right after AtSync
+//            (which opens it at the join), so an ordered move stays buffered
+//            through the source's resume. In ResumeFromSync the first element
+//            on each PE with such a move destroys itself (kill > 0) without
+//            contributing to the step; the others reopen the window in the next
+//            entry method (reopen), where under kill < 0 the first one moves
+//            itself elsewhere instead, after being handed the step back on its
 //            source. Under a balancer that resumes only after every arrival
-//            (CentralLB, +LBSyncResume) this hangs.
+//            (CentralLB, or default synchronized resume) this hangs.
 //
 // split = 0: each step is AtSync(wait).
 // split = 1: each step is AtSyncStart(wait); the element keeps receiving
@@ -169,7 +169,7 @@ public:
     if (killStep && wait != 1) CkAbort("async_arrival: kill needs wait = 1");
     if (killStep && !split && _lb_args.syncResume())
       CkAbort("async_arrival: kill with split = 0 needs PEs that resume each on their own "
-              "(no +LBSyncResume or +LBAsync)");
+              "(pass +LBNoSyncResume, without +LBAsync)");
     if (killStep < 0 && CkNumPes() < 3) CkAbort("async_arrival: kill < 0 needs at least 3 PEs");
 
     mainProxy = thisProxy;
@@ -217,7 +217,9 @@ public:
     const bool balancer = LBManager::Object()->getNLoadBalancers() > 0 &&
                           !(_lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger());
     const bool olderWanted = balancer && _lb_args.metaLbOn() && wait != 1;
-    if (step >= num_steps && olderWanted && olderArrivals == 0 &&
+    // The extra steps only under +LBNoSyncResume: under synchronized resume
+    // such an arrival is rare.
+    if (step >= num_steps && olderWanted && olderArrivals == 0 && !_lb_args.syncResume() &&
         step < num_steps + OLDER_EXTRA_STEPS)
     {
       // The next PE with two or more elements after each balancing step.

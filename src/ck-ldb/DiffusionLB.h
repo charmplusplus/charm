@@ -33,9 +33,8 @@ public:
   DiffusionLB(CkMigrateMessage* m);
   void pup(PUP::er& p) override;
 
-  // Every PE: its statistics, to its process's root, with its bit for
-  // resuming the step on every PE together (LBManager::stepSyncBit).
-  void ReceiveStats(int pe, double walltime, int syncBit, std::vector<LDObjData> objs,
+  // Every PE: its statistics, to its process's root.
+  void ReceiveStats(int pe, double walltime, std::vector<LDObjData> objs,
                     std::vector<LDCommData> comm);
   // PE 0, first step: every root's neighbour candidates; then each root's
   // neighbours (diffusionBuildGraph).
@@ -44,9 +43,8 @@ public:
   // Roots: the across-process and within-process phases.
   void ReceiveTokens(int fromProc, std::vector<DiffusionToken> tokens);
   void ReceivePlacements(int fromProc, std::vector<DiffusionPlacement> placements);
-  // Every PE: its moves, the number of objects that arrive on it, and the
-  // step's sync bit.
-  void ReceiveOrders(std::vector<DiffusionPlacement> moves, int arrivals, int syncBit);
+  // Every PE: its moves and the number of objects that arrive on it.
+  void ReceiveOrders(std::vector<DiffusionPlacement> moves, int arrivals);
 
 protected:
   void Strategy(const DistBaseLB::LDStats* const stats) override;
@@ -68,11 +66,8 @@ private:
   std::vector<LDCommData> commData;  // the process's communication records
   std::vector<DiffusionObj> objs;    // per object, as the decisions read it
   double sumHost, maxHost, sumDev, maxDev;
-  // The totals of this root's subtree of processes for the step, and its sync
-  // bit: OR of the root's PEs and of its subtree.
+  // The totals of this root's subtree of processes for the step.
   LBCriticality dimCrit;
-  int rootSync;
-  int stepSync;  // the step's sync bit for every PE, from PE 0
   int stepNo;    // the steps this root has run, the step collective's reference
   std::vector<std::vector<std::pair<int, double>>> graphCand;  // PE 0, first step
   int graphReports;                                             // PE 0, first step
@@ -81,7 +76,7 @@ private:
     return (2 * myProc + 1 < numProcs ? 1 : 0) + (2 * myProc + 2 < numProcs ? 1 : 0);
   }
   void stepVerdict();
-  void applyStepVerdict(int device, double avg, int syncBit);
+  void applyStepVerdict(int device, double avg);
   void startRounds();
   bool deviceDim;
   double globalAvg;

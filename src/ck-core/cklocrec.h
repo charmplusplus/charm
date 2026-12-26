@@ -209,6 +209,7 @@ public:
   }
   void ReadyMigrate(bool ready) { readyMigrate = ready; } ///called from user
   bool isReadyMigrate()	{ return readyMigrate; }
+  int bufferedMoveTo() const { return nextPe; }  // a move left for the next safe point, or -1
   bool checkBufferedMigration();	// check and execute pending migration
   int   MigrateToPe();
 #else

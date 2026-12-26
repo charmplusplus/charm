@@ -28,6 +28,11 @@ mainmodule region_migrate {
     entry void flipReady();
     entry void flipStep(int s);
     entry [reductiontarget] void flipCounted(int together);
+    entry void lateReady();
+    entry [reductiontarget] void lateBased();
+    entry void lateConstructed();
+    entry void lateChecked(int fromPe, int pe);
+    entry void lateDestroyed();
   };
 
   group Drv {
@@ -39,6 +44,7 @@ mainmodule region_migrate {
     entry void statsReset();
     entry void statsSend();
     entry void gatherSync();
+    entry void lateBase();
   };
 
   array [1D] Mover {
@@ -92,6 +98,17 @@ mainmodule region_migrate {
     entry void take(CkTarget t);
     entry void go();
     entry void destroyed();
+  };
+
+  array [1D] Late {
+    entry Late();
+    entry void start();
+    entry void go();
+    entry void makeTarget();
+    entry void take(CkTarget t);
+    entry void putDone();
+    entry void action(CkDataMsg *m);
+    entry void teardown();
   };
 
   array [1D] Meo {

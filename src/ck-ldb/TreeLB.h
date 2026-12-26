@@ -24,9 +24,6 @@ class TreeLBMessage
 {
  public:
   uint8_t level;
-  // Stats: some PE below asked to resume the step on every PE together
-  // (LBManager::stepSyncBit); decisions: the step is resumed so.
-  uint8_t syncResume;
   // WARNING: don't add any virtual methods here
 };
 
@@ -162,6 +159,11 @@ class TreeLB : public CBase_TreeLB
   // since they are also used in non-AtSync mode
   virtual void InvokeLB();  // Start load balancing at this PE
   void Migrated(int waitBarrier = 1);
+  int outstandingArrivals() const override
+  {
+    if (!decision_received || numLevels == 0) return 0;
+    return expected_incoming[0] > load_received[0] ? expected_incoming[0] - load_received[0] : 0;
+  }
   void ProcessAtSync();  // Receive a message from AtSync to avoid making projections
                          // output look funny
                          // TODO: do we still need this?
@@ -173,7 +175,7 @@ class TreeLB : public CBase_TreeLB
 
   void recvLoadTokens(CkMessage* tokens);
 
-  void multicastIDM(const IDM& idm, int num_pes, int* _pes, bool syncResume);
+  void multicastIDM(const IDM& idm, int num_pes, int* _pes);
 
   // called by LBManager when an actual chare migrates into this PE, and by
   // BaseLB::MissMigrate for a move ordered to this PE that will not be made.
@@ -247,9 +249,6 @@ class TreeLB : public CBase_TreeLB
   std::vector<int> load_received;
   // std::vector<int> notify_after_transfer;
   std::vector<bool> awaitingLB;
-  // Per level: the OR of the syncResume bits of the stats deposited in the
-  // comm tree and at the level, and the bit of the step's decision there.
-  std::vector<uint8_t> commSync, levelSync, stepSync;
   // The level-0 decision of the current step has arrived, so expected_incoming[0]
   // is final and arrivals beyond it can be recognized.
   bool decision_received = false;
@@ -259,9 +258,8 @@ class TreeLB : public CBase_TreeLB
 
   int step_report_lb_times = -1;
   std::vector<double> lb_times;  // lb time of this PE for each step
-  // a barrier before/after lb helps to obtain consistent load balancing times between PEs
+  // a barrier before lb helps to obtain consistent load balancing times between PEs
   bool barrier_before_lb = false;
-  bool barrier_after_lb = false;
   json config;
 };
 
