@@ -1,0 +1,7 @@
+// error: is not a zero-copy buffer; use a plain parameter, and another entry method for zero-copy sends [combo P61]
+module xe_nocopy_reductiontarget {
+  array [1D] A {
+    entry A();
+    entry [reductiontarget] void f(nocopy int v[n], int n);
+  };
+};

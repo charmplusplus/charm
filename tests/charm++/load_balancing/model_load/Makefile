@@ -32,8 +32,9 @@ define aborts
 	rm -f abort.out
 endef
 
-# model_load.C describes the checks. All elements start on PE 0, so the other
-# PEs, and in a multi-process run the other processes, have none.
+# model_load.C describes the checks; none passes or fails on how long something
+# took. All elements start on PE 0, so the other PEs, and in a multi-process run
+# the other processes, have none.
 #  - ModelLoadProbeLB (-probe): the background excludes the time of elements
 #    whose load the program sets (-nu 4; -nu 0 is the control) and includes
 #    Main's spin; the balancer receives what predictLBLoad returns (-predict)
@@ -41,8 +42,8 @@ endef
 #  - The balancer paths: CentralLB (GreedyCentralLB, GreedyRefineCentralLB,
 #    +LBAsync, +MetaLB), TreeLB (GreedyLB) and DistBaseLB (DistributedLB).
 #    HybridBaseLB is not built as a balancer module, so it has no line. The
-#    GreedyCentralLB line without -predict is the control: by their measured
-#    loads element 0 shares its PE.
+#    GreedyCentralLB line with -flat is the control: when element 0's hook
+#    returns what the others' return, element 0 shares its PE.
 #  - -charge: a group entry method charges time to elements, which the
 #    measured load passed to the hook must include.
 #  - -send: hooks send under +LBCommOn while CentralLB builds its statistics.
@@ -54,7 +55,7 @@ test: model_load
 	$(call run, ./model_load -predict -nu 4 -steps 3 -probe +p4 +balancer ModelLoadProbeLB)
 	$(call run, ./model_load -predict -nu 4 -steps 3 -probe +p4 +LBAsync +balancer ModelLoadProbeLB)
 	$(call run, ./model_load -predict -expect alone +p4 +balancer GreedyCentralLB)
-	$(call run, ./model_load -expect shared +p4 +balancer GreedyCentralLB)
+	$(call run, ./model_load -flat -expect shared +p4 +balancer GreedyCentralLB)
 	$(call run, ./model_load -predict -nu 4 -expect alone +p4 +balancer GreedyRefineCentralLB)
 	$(call run, ./model_load -predict -expect alone -charge +p4 +balancer GreedyLB)
 	$(call run, ./model_load -predict -expect stay0 +p4 +balancer DistributedLB)

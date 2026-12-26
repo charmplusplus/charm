@@ -40,6 +40,7 @@ DIRS = \
   zerocopy \
   within_node_bcast \
   nodegroup_lookup \
+  nodegroup_section_multi \
   longIdle \
   periodic \
   bombard \

@@ -751,7 +751,12 @@ CK_REDUCTION_CLIENT_DEF(CProxy_ArrayBase, ckLocalBranch())
 
 static CkArrayID CkCreateArray(CkArrayMessage* m, int ctor, CkArrayOptions opts)
 {
-  CkAssert(CkMyPe() == 0);
+  // Collection numbers come from PE 0's counter, so check in every build.
+  if (CkMyPe() != 0)
+    CkAbort("A synchronous ckNew of a chare array (or CkDynCreateArray) runs on PE 0 only;"
+            " this one was called on PE %d. From another PE, use the ckNew form that takes a"
+            " CkCallback (the array id arrives in the callback), or ask PE 0 to create it.\n",
+            CkMyPe());
 
   CkGroupID locMgr = opts.getLocationManager();
   // The id layout is the location manager's: an array bound to another (bindTo)

@@ -975,7 +975,8 @@ pupped. A point-to-point send to such a branch is a binding error.
 
 .. _ckdyn-arrays:
 
-**Arrays.** ``CkDynCreateArray`` takes options:
+**Arrays.** ``CkDynCreateArray`` runs on PE 0 only and aborts on any other
+PE. It takes options:
 
 .. code-block:: c
 
@@ -2293,7 +2294,8 @@ See :ref:`ckdyn-objects`. Each takes ownership of the constructor message.
    Creates a nodegroup; returns its id.
 
 ``int CkDynCreateArray(int chare_idx, CkDynMsg *ctor, const CkDynArrayOpts *o)``
-   Creates an array, full or empty; returns its id.
+   Creates an array, full or empty; returns its id. Runs on PE 0 only, and
+   aborts on any other PE.
 
 ``void CkDynArrayInsert(int aid, int ndims, const int *index, int on_pe, CkDynMsg *ctor)``
    Inserts one element; ``ctor`` finished with the array class's

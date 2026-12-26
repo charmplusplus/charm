@@ -75,7 +75,7 @@ class sectionRedInfo {
     public:
         sectionRedInfo(): npProcessed(0),
                          storedCallback(NULL),
-                         storedClientParam(NULL),
+                         storedClient(NULL), storedClientParam(NULL),
                          redNo(0), mixed(0) {
             for (int8_t i=0; i<MAXFRAGS; i++)
                 lcount [i] = ccount [i] = gcount [i] = 0;
@@ -391,13 +391,14 @@ void _ckMulticastInit(void)
 
 
 mCastEntry::mCastEntry (mCastEntry *old): 
-  numChild(0), oldc(NULL), newc(NULL), received(0), injected(0), expected(-1), freeRequested(0),
+  numChild(0), localGrpElem(0), oldc(NULL), newc(NULL), received(0), injected(0), expected(-1), freeRequested(0),
   flag(COOKIE_NOTREADY), grpSec(old->isGrpSec())
 {
   aid = old->aid;
   parentGrp = old->parentGrp;
   allElem = old->allElem;
   allGrpElem = old->allGrpElem;
+  bfactor = old->bfactor;
   pe = old->pe;
   red.storedCallback = old->red.storedCallback;
   red.storedClient = old->red.storedClient;
