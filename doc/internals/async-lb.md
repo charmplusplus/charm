@@ -148,6 +148,15 @@ The framework is one step at a time: CentralLB and DistBaseLB both hold the
 AtSync barrier off (`RegisteringObjects`) from the start of a step until its
 clients are resumed, so an element still running cannot start the next step.
 
+Each array's location manager holds a registration from its creation until its
+array's `doneInserting()` reaches the PE, and from each fire of the PE's
+barrier until the PE's resume (its begin and end receivers). A location manager
+deleted while it holds one (its array destroyed on the PE before that
+`doneInserting()`, or during a step there) releases it in
+`LBDatabase::UnregisterOM`, which calls `turnOn` if it was the PE's last;
+otherwise the PE's barrier stays off and the PE fires no later step.
+load_balancing/array_destroy runs both cases.
+
 Under `+LBAsync`, `CkLocRec::recvMigrate` does not pack the element inline in
 the decision loop: it enters the move in the PE's table of posted moves
 (`lbPostedMoves`, by sequence number) and posts an `LBDeferredMoveMsg` carrying

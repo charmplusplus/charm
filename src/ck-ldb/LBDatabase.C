@@ -40,9 +40,15 @@ LDOMHandle LBDatabase::RegisterOM(LDOMid userID, void* userPtr, LDCallbacks cb) 
 }
 
 void LBDatabase::UnregisterOM(LDOMHandle omh) {
+  // An OM deleted while registering (its array destroyed before its
+  // doneInserting reached this PE, or during a step here before the PE's
+  // resume) releases its registration, or the barrier would stay off.
+  const bool registering = oms[omh.handle]->RegisteringObjs();
   delete oms[omh.handle];
   oms[omh.handle] = nullptr;
   omCount--;
+  if (registering && --omsRegistering == 0)
+    syncBarrier->turnOn();
 }
 
 void LBDatabase::RegisteringObjects(LDOMHandle omh) {

@@ -10,6 +10,7 @@ DIRS = \
   memcontract \
   model_load \
   resume_once \
+  array_destroy \
 
 TESTDIRS = $(DIRS)
 

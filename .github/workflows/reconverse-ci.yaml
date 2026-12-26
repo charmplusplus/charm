@@ -148,6 +148,8 @@ env:
   # it elsewhere (also as that PE's only AtSync element, and with AtSync(0)),
   # under CentralLB, DistBaseLB and TreeLB, and when another element inserts it
   # during a resume.
+  # load_balancing/array_destroy: a step starts and completes after an array
+  # was destroyed on a PE during a step there, or before its doneInserting().
   # readonly_zc: readonlies of at least 1 MiB are broadcast at startup by gets
   # down the node spanning tree; every byte checked on every PE, small ones
   # still in the message; 2 and 6 processes cross the network.
@@ -210,6 +212,7 @@ env:
     tests/charm++/load_balancing/ckpt_async
     tests/charm++/load_balancing/model_load
     tests/charm++/load_balancing/resume_once
+    tests/charm++/load_balancing/array_destroy
     tests/charm++/xarray_section_reduction
     tests/charm++/jacobi3d-coro
     tests/charm++/ckcoro
