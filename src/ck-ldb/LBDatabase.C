@@ -14,11 +14,13 @@ LBDatabase::LBDatabase() {
 
 void LBDatabase::CollectStatsOn(void){
   if (!StatsOn()) {
+#if CMK_LBDB_ON
     auto *activeRec = CkActiveLocRec();
     if (activeRec) {
       const LDObjHandle &runObj = activeRec->getLdHandle();
       LbObj(runObj)->StartTimer();
     }
+#endif
     TurnStatsOn();
   }
 }
