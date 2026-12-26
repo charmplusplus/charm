@@ -1989,8 +1989,13 @@ struct CkTargetPath {
   static void msgStream(const CkTarget& t, const CkPutOpts* opts, const char* call) {
     if (opts == nullptr || opts->stream_ == nullptr) return;
     char b[96];
-    CkAbort("%s: a stream with a host region of another process, or of an array element under +region_messages "
-            "(%s), cannot be carried [combo P35]; give no stream, or make the region device memory\n",
+    if (msgKind(t.owner.kind))
+      CkAbort("%s: a stream with a host region of an array element under +region_messages (%s) cannot be "
+              "carried [combo P35]; give no stream and a host source (a host destination for a get), or run "
+              "without +region_messages, or use a group or nodegroup owner\n",
+              call, describe(t.owner, b, sizeof(b)));
+    CkAbort("%s: a stream with a host region of another process (%s) cannot be carried [combo P35]; give no "
+            "stream, or make the region device memory\n",
             call, describe(t.owner, b, sizeof(b)));
   }
 #if CMK_ERROR_CHECKING
@@ -2004,7 +2009,7 @@ struct CkTargetPath {
     if (dev < 0) return;
     char b[96];
     CkAbort("%s: %s %p is memory of device %d; with a host region, device memory needs a stream, and under "
-            "+region_messages a target of an array element's host region carries none (a usage error): copy the "
+            "+region_messages a target of an array element's host region carries none [combo P35]: copy the "
             "data through host memory, or run without +region_messages (region of %s)\n",
             call, what, p, dev, describe(t.owner, b, sizeof(b)));
   }

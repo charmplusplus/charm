@@ -12571,7 +12571,9 @@ default stream. Sources and destinations may be device or host memory; device
 memory as the source of a put (or the destination of a get) needs a device
 region or a stream (error-checking builds abort otherwise). A stream with a
 host region of the owner's process copies on that stream; a stream with a
-host region of another process aborts, naming the owner.
+host region of another process aborts, naming the owner, as does one with an
+array element's host region under ``+region_messages`` ("Message Mode",
+Streams).
 
 - A device transfer completes, and its counter and ``.local`` are lowered,
   only once the work queued on ``s`` up to the end of the entry method that
@@ -12743,7 +12745,8 @@ after sending it, since the destroy's message can overtake it); deleting an
 array element that holds a target of a live region or counter (see When to
 call destroy); a device region, a stream, or a transfer into a device region
 in a build without CUDA or HIP; a stream with a host region of another
-process; a device transfer whose memory's allocation cannot be identified; the
+process (under ``+region_messages`` also of an array element: "Message
+Mode", Streams); a device transfer whose memory's allocation cannot be identified; the
 migration of an element that owns a device region to a PE whose process sees
 no device; ``r.target(origin)`` on a region not made with a
 callback; an action entry method with parameters; ``.local`` and ``.done``

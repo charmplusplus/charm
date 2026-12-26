@@ -173,7 +173,14 @@ LATE_TARGET_MSG = on its own \[combo P4\]: .*the element made a target for anoth
 SIZE_MSG = bytes do not fit in one message under +region_messages \[combo M121\]
 REINSERT_GET_MSG = deleted, and a new element made at its index, before the get reached it (+region_messages) \[combo M120\]
 GROUP_DIRECT_MSG = does not cover it: it holds attachments of direct targets
-MSG_DEVICE_PTR_MSG = with a host region, device memory needs a stream, and under +region_messages
+MSG_DEVICE_PTR_MSG = with a host region, device memory needs a stream, and under +region_messages .*\[combo P35\]
+# P35: a stream with a host region of another process; under +region_messages
+# (an array element's host region) its own remedies
+ifeq ($(MSGMODE),)
+STREAM_HOST_MSG = a stream with a host region of another process.*\[combo P35\]; give no stream
+else
+STREAM_HOST_MSG = a stream with a host region of an array element under +region_messages.*\[combo P35\]; give no stream and a host source
+endif
 NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
 NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 ORIGIN_MSG = a target can be used only by the origin object it was made for
@@ -618,7 +625,7 @@ else
 	@echo "region_errors device_no_device, device_inflight, device_noreg skipped under +region_messages: an array element's device region is refused at its creation (M94)"
 endif
 ifneq ($(MULTI_PROCS),)
-	$(call expect_abort2,region_errors,stream_host_remote,a stream with a host region of another process.*\[combo P35\]; give no stream)
+	$(call expect_abort2,region_errors,stream_host_remote,$(STREAM_HOST_MSG))
 ifeq ($(MSGMODE),)
 	$(call expect_abort2,region_errors,device_noreg,the device transfer cannot be carried \[combo P37\]; see the notice above)
 	@grep "cannot be registered with the network: the device operations. allocationId failed" abort-device_noreg.out > /dev/null || \

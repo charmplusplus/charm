@@ -880,7 +880,8 @@ public:
         if (!CkPersistentMessageMode()) CkAbort("region_errors: %s needs +region_messages\n", modeNames[mode]);
 #if !CMK_ERROR_CHECKING
         CkAbort("region_errors: %s skipped (no error checking): with a host region, device memory needs a stream, "
-                "and under +region_messages\n", modeNames[mode]);
+                "and under +region_messages a target of an array element's host region carries none [combo P35]\n",
+                modeNames[mode]);
 #endif
         void* d = CmiDeviceOpsMock()->allocDevice(B, 0);
         memset(d, 1, B);
