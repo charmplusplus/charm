@@ -303,7 +303,15 @@ endif
 #                             destroyed in either order, and a destroy after
 #                             an origin's report was lost, with messages in
 #                             flight; a counter destroyed after an origin's
-#                             unrequested report outlived its region
+#                             unrequested report outlived its region; with
+#                             two processes, an origin array destroyed with
+#                             its messages in flight while the owner migrates
+#   region_sdag priority, region_async -reinsert with +region_messages:
+#                             puts at their action's priority, a put to a
+#                             re-inserted owner; the refusals of M120 (a get
+#                             that cannot be answered) and M94 (a device
+#                             region of an array element), and its companion
+#                             (a group's device region is not refused)
 #   region_device -simple -live   a simple-form device region
 #                             (CkRegion(buf, bytes, CkMem::Device, dev, cb)),
 #                             puts with and without a stream, its owner
@@ -356,6 +364,19 @@ endif
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origins_gone_migrated -fifo +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count -fifo +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 late_report -fifo +region_messages )
+	$(call run, ./region_sdag +p4 priority $(MSGOPT) )
+	$(call run, ./region_async +p2 -reinsert +region_messages )
+	$(call expect_abort,region_async,-delete-get,deleted before the get reached it (+region_messages) \[combo M120\],+region_messages)
+	$(call expect_abort,region_async,-destroy-get,whose array was destroyed before the get completed (+region_messages) \[combo M120\],+region_messages)
+	$(call expect_abort,region_async,-reinsert-get,$(REINSERT_GET_MSG),+region_messages)
+	$(call expect_abort,region_async,-gone-get,whose array is destroyed where the get is issued (+region_messages) \[combo M120\],+region_messages)
+ifeq ($(GPU_BUILD),)
+	$(call expect_abort,region_errors,migrate_owner_device,$(DEVICE_MSG_MSG),$(MSGOPT))
+	$(call expect_abort,region_errors,migrate_origin_group_device,$(GROUP_DIRECT_MSG),$(MSGOPT))
+endif
+ifneq ($(MULTI_PROCS),)
+	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages )
+endif
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
 ifeq ($(MSGMODE),)
@@ -525,16 +546,10 @@ test-full: test-pr
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origins_gone_migrated +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 late_report +region_messages +randomized_msgq )
-	$(call run, ./region_async +p2 -reinsert +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -delete-origin-get +region_messages )
-	$(call expect_abort,region_async,-delete-get,deleted before the get reached it (+region_messages) \[combo M120\],+region_messages)
-	$(call expect_abort,region_async,-destroy-get,whose array was destroyed before the get completed (+region_messages) \[combo M120\],+region_messages)
 	$(call expect_abort,region_errors,msg_too_big,$(SIZE_MSG),+region_messages)
 	$(call expect_abort,region_errors,msg_too_big_get,$(SIZE_MSG),+region_messages)
-	$(call expect_abort,region_async,-reinsert-get,$(REINSERT_GET_MSG),+region_messages)
-	$(call expect_abort,region_async,-gone-get,whose array is destroyed where the get is issued (+region_messages) \[combo M120\],+region_messages)
 ifneq ($(MULTI_PROCS),)
-	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages )
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages +randomized_msgq )
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p6 detach_gone_migrated +region_messages )
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p6 detach_gone_migrated +region_messages +randomized_msgq )
@@ -561,8 +576,6 @@ endif
 	$(call expect_abort,region_errors,destroyed_use,is destroyed)
 ifeq ($(GPU_BUILD),)
 	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build \[combo P34\])
-	$(call expect_abort,region_errors,migrate_owner_device,$(DEVICE_MSG_MSG),$(MSGOPT))
-	$(call expect_abort,region_errors,migrate_origin_group_device,$(GROUP_DIRECT_MSG),$(MSGOPT))
 ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device.*\[combo P36\]: map and balance,$(STEP))
 	$(call expect_abort,region_errors,device_inflight,2 of its transfers are in flight when it is packed,$(STEP))
