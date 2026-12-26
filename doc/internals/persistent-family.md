@@ -1777,7 +1777,7 @@ copy's completion.
   source's copy), `delete` (the region's destroy waits for its copy, checked
   when the gate opens), `streamorder` (a put reads its source only after the
   work queued on its stream, also at an offset inside the piece, and a
-  0-byte put's `.done` follows its stream) and
+  0-byte put's `.local` and a 0-byte get's `.done` follow their stream) and
   `origin-gone` (M123's abort),
   `region_device` and `region_errors migrate_owner_device` under the option,
   and `cuda/persistent`'s `test-messages`, `test-2nodes-messages` and

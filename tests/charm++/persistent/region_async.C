@@ -144,8 +144,13 @@
  *           at an offset inside the piece, from host memory that a copy on
  *           the stream fills. The action checks each round (a put that read
  *           its source at the call would carry zeros). Round 3 puts 0 bytes
- *           with the stream after a copy on it that sets a mark: its .done
- *           must find the mark set
+ *           with the stream after a copy on it that sets a mark, while a get
+ *           on another stream keeps device work outstanding: its .local
+ *           counter must not have its contribution at the call, and must
+ *           find the mark set when it has. Round 4 gets 0 bytes with the
+ *           stream after a copy that sets a mark: its .done must find it set
+ *           (here no other device work is outstanding, so without the wait
+ *           the copy never runs: the check is of an absence)
  *   delete  X[1] puts; the owner's copy is held; X[0] is deleted; the gate
  *           opens once X[1] has answered the region's detach (and PE 0 has
  *           handled the reply), after checking that the region is not yet
@@ -214,7 +219,8 @@ void useMockDevice() {
 #if !CMK_GPU
   if (argGiven("-device") || argGiven("-gate") || argGiven("-async-held")) CkPersistentUseMockDeviceForTest();
   CkPersistentCopyParkedHookForTest = parkedHook;
-  if (argGiven("delete")) CkPersistentDetachReplyHookForTest = detachReplied;  // -gate delete, every process
+  if (argGiven("delete") || argGiven("-gate=delete"))
+    CkPersistentDetachReplyHookForTest = detachReplied;  // -gate delete, every process
 #endif
 }
 static int g(int i, int r, int k) { return i * 7919 + r * 104729 + k; }
@@ -1015,17 +1021,52 @@ class X : public CBase_X {
     CkPut(t, host + W / 2, half, CkPutOpts().stream(&strm).offset(half));
   }
   // -gate streamorder, round 3: 0 bytes with a stream, after a copy on it
-  // that sets mark: .done must follow the stream's work (C13)
+  // that sets mark, with .local of a counter with no action, whose value
+  // says when the source completed. A get through the target on another
+  // stream keeps device work outstanding on this PE, so the mock's queue is
+  // polled throughout: the check is of the order. A put that completes at
+  // the call (no wait for its stream, C13) lowers the counter before the
+  // copy has run.
   int mark = 0;
+  CkCounter zl;
+  int scratch[W];
   void zeroPut() {
     static const int one = 1;
+    static char other;  // another mock stream
+    CkGet(scratch, sizeof(scratch), t, CkPutOpts().stream(&other));
     mark = 0;
     CmiDeviceOpsMock()->copyAsync(&mark, &one, sizeof(mark), &strm);
-    CkPut(t, nullptr, 0, CkPutOpts().stream(&strm).done(cbOf(CkIndex_X::zeroDone())));
+    zl = CkCounter(1);
+    CkPut(t, nullptr, 0, CkPutOpts().stream(&strm).local(&zl));
+    if (zl.value() == 0)
+      CkAbort("region_async: FAIL: -gate streamorder: a 0-byte put completed at the call, before the work queued "
+              "on its stream\n");
+    thisProxy[thisIndex].zeroDone();
   }
-  void zeroDone() {
+  void zeroDone() {  // a message to itself until .local has come
+    if (zl.value() != 0) {
+      thisProxy[thisIndex].zeroDone();
+      return;
+    }
     if (mark != 1)
-      CkAbort("region_async: FAIL: -gate streamorder: a 0-byte put's .done ran before the work queued on its "
+      CkAbort("region_async: FAIL: -gate streamorder: a 0-byte put's .local came before the work queued on its "
+              "stream\n");
+    zeroGet();
+  }
+  // round 4: a 0-byte get with the stream, after a copy on it that sets
+  // mark2: its request, so .done, must follow the stream's work. No other
+  // device work is outstanding here, so without the wait the mock's queue is
+  // not polled and .done finds mark2 at 0 (an absence, not an order)
+  int mark2 = 0;
+  void zeroGet() {
+    static const int one = 1;
+    mark2 = 0;
+    CmiDeviceOpsMock()->copyAsync(&mark2, &one, sizeof(mark2), &strm);
+    CkGet(nullptr, 0, t, CkPutOpts().stream(&strm).done(cbOf(CkIndex_X::zeroGetDone())));
+  }
+  void zeroGetDone() {
+    if (mark2 != 1)
+      CkAbort("region_async: FAIL: -gate streamorder: a 0-byte get's request went before the work queued on its "
               "stream\n");
     mainProxy.gateEvent();
   }

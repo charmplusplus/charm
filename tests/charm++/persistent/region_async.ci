@@ -84,6 +84,7 @@ mainmodule region_async {
     entry void again();
     entry void zeroPut();
     entry void zeroDone();
+    entry void zeroGetDone();
     entry void afterPut();
     entry void afterGet();
   };
