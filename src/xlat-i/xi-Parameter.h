@@ -148,6 +148,7 @@ class ParamList {
   bool isConst(void) const;
   int isVoid(void) const;
   int isPointer(void) const;
+  int hasArray(void);
   int hasRdma(void);
   int hasSendRdma(void);
   int hasRecvRdma(void);
@@ -176,6 +177,7 @@ class ParamList {
   void beginUnmarshallSDAG(XStr& str);
   void beginUnmarshallSDAGCall(XStr& str, bool usesImplBuf);
   void beginRednWrapperUnmarshall(XStr& str, bool isSDAGGen);
+  void unmarshallRednSDAG(XStr& str);
   void unmarshall(XStr& str, bool isInline = false, bool isFirst = true, bool isRdmaPost=false);
   void unmarshallForward(XStr& str, bool isInline = false, bool isFirst = true, bool isRdmaPost = false, int fwdNum = 1);
   void unmarshallSDAGCall(XStr& str, int isFirst = 1);

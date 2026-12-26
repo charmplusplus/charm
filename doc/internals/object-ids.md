@@ -47,14 +47,18 @@ that could name other kinds of objects, and nothing writes or reads them.
 **Collection.** The number of the chare array. PE 0 assigns it in
 `CkCreateArray` from a counter, densely and never reused: standard numbers run
 from 1 to 2^C - 1, and C is `CMK_OBJID_COLLECTION_BITS` (default 12, a build
-flag). Before the redesign this field held the array's `CkGroupID`, which
-counted every group in the program; now it counts arrays. An array bound to
-another with `bindTo` has its own number but shares the other array's location
-manager and layout. `bindTo` records that layout in the options
-(`boundWideCollection`) on the PE that calls it, where the other array's
-branch exists, and `CkCreateArray` on PE 0 takes it from there: PE 0 may not
-have built the location manager yet when an asynchronous creation request
-arrives (#4174). Only a location manager set directly with
+flag). The counters are plain statics, so `CkCreateArray` aborts on any other
+PE, in every build: another process's counters would hand out numbers PE 0
+also hands out, and another PE of PE 0's process would update them without
+synchronization. A creation from another PE goes to PE 0 as an asynchronous
+request (the `CkCallback` form of `ckNew`). Before the redesign this field
+held the array's `CkGroupID`, which counted every group in the program; now it
+counts arrays. An array bound to another with `bindTo` has its own number but
+shares the other array's location manager and layout. `bindTo` records that
+layout in the options (`boundWideCollection`) on the PE that calls it, where
+the other array's branch exists, and `CkCreateArray` on PE 0 takes it from
+there: PE 0 may not have built the location manager yet when an asynchronous
+creation request arrives (#4174). Only a location manager set directly with
 `setLocationManager` is read from its branch on PE 0.
 
 The elements of one index in all the arrays bound together share one location

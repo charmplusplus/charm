@@ -185,6 +185,12 @@ Since beta1:
   consecutively (#4531). Crashes after one of two bound arrays, or all
   its elements by a broadcast of ckDestroy, was destroyed (#4460).
 
+- Fixed: a synchronous ckNew of a chare array (and CkDynCreateArray)
+  called off PE 0 now aborts with a message naming the remedy. In a
+  production build, a call from another process, or calls on several
+  PEs of one process at once, could give the new array a collection
+  number already in use, so its elements got another array's ids.
+
 - Fixed, zero-copy: a message leak per nocopy send between processes
   (#4281); a registration leak per post message (#4285); nocopypost
   entry methods on singleton chares now compile (#4277); a [threaded]
@@ -206,7 +212,26 @@ Since beta1:
   the old PE was never freed (#4619). charmxi now rejects [nokeep] on
   an entry method that a when waits for and that takes a message: the
   when body deletes the message. A message kept in scope across a later
-  when is still freed twice after a migration (#4623).
+  when is still freed twice after a migration (#4623). An element that
+  has a [reductiontarget] call with an array parameter buffered for a
+  when no longer crashes when it migrates or restarts from disk
+  (#4635). The message of each reduction delivered to an SDAG entry is
+  now freed; it was leaked. So an array parameter is valid only until
+  the body of its when ends, as for other messages.
+
+- Fixed, reduction targets: one with two array parameters did not
+  compile, or read unset pointers in a when. An [inbox] one that takes
+  a CkReductionMsg* had its message freed twice. charmxi now rejects
+  nocopy, nocopypost and nocopydevice parameters on a [reductiontarget]
+  entry method.
+
+- Fixed, timers: CmiWallTimer, and with it CkWallTimer, uses a steady
+  clock (std::chrono::steady_clock), as classic Converse did. It read
+  the system clock, which steps when NTP sets the time and on macOS
+  under load sometimes read up to tens of milliseconds ahead, so
+  measured loads were short and Ccd timers fired early; its values were
+  also rounded to 238 ns. CmiInitTime still returns the system clock's
+  time at startup (reconverse #434).
 
 - Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
   MPI interop TCP rendezvous port race (#4371); CkIO reads above offset
@@ -214,7 +239,9 @@ Since beta1:
   step counts and restart (#4329); charmxi crash on an entry
   X(CkMigrateMessage*) (#4314); --build-shared links (#4318); the AMPI
   example Cjacobi3D jacobi-get (#4396); CentralPredictor read past its
-  data (#4296).
+  data (#4296). A build with the nolb word (CMK_LBDB_ON=0) compiles; it
+  had not since 2020 (#4650; the classic line has the same fix since
+  8.1.1, #3904).
 
 Runtime (reconverse):
 
