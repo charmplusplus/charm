@@ -148,6 +148,9 @@ env:
   # in every other build, the refusals of a build without the option.
   # shrink_expand: a CCS client's rescale requests (CkRescaleRequest) and
   # their replies; in a build without the option, the refusal.
+  # nodegroup_section_multi: nodegroup section multicasts to every node, to
+  # the nodes but the sender's and to a subset with the sender's node last;
+  # each listed node gets the payload once (2 and 3 processes reach it).
   TEST_DIRS: >-
     tests/charm++/megatest
     tests/charm++/simplearrayhello
@@ -207,6 +210,7 @@ env:
     tests/charm++/qd
     tests/charm++/within_node_bcast
     tests/charm++/nodegroup_lookup
+    tests/charm++/nodegroup_section_multi
     tests/charm++/zerocopy/zerocopy_with_qd
     tests/charm++/zerocopy/direct_api
     tests/charm++/zerocopy/large_bcast

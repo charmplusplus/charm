@@ -2365,9 +2365,16 @@ static inline void _sendMsgNodeBranchMulti(int eIdx, void *msg, CkGroupID gID,
 {
   envelope *env = _prepareMsgBranch(eIdx,msg,gID,ForNodeBocMsg);
   _TRACE_CREATION_N(env, npes);
-  for (int i=0; i<npes; i++) {
-    _CldNodeEnqueue(nodes[i], env, _infoIdx);
+  // Each enqueue consumes its message: all nodes but the last get a copy of the packed message.
+  if (npes > 1) CkPackMessage(&env);
+  const int len = env->getTotalsize();
+  for (int i=0; i<npes-1; i++) {
+    envelope *copy = (envelope *)CmiAlloc(len);
+    CmiMemcpy(copy, env, len);
+    _CldNodeEnqueue(nodes[i], copy, _infoIdx);
   }
+  if (npes > 0) _CldNodeEnqueue(nodes[npes-1], env, _infoIdx);
+  else CmiFree(env);
   _TRACE_CREATION_DONE(1);  // since it only creates one creation event.
 }
 
