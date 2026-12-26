@@ -112,6 +112,9 @@ env:
   # proxy is a readonly, used from PEs other than their home PE: each result
   # must reach the client set last; the sending PE records a multicast for
   # the load balancer (-lbrecord, formerly the test mcast_remote).
+  # section_proxycookie: members of two sections contribute with copies of
+  # their section proxy's cookie, with and without a multicast before, while
+  # they migrate; the home PE prints its warning once per section.
   # section_restart: a CkMulticast section across a disk checkpoint and
   # restart: delegated again it works; not delegated again it aborts.
   # delegation/1darray: a delegated readonly array proxy, used on every PE of a
@@ -148,6 +151,10 @@ env:
   # in every other build, the refusals of a build without the option.
   # shrink_expand: a CCS client's rescale requests (CkRescaleRequest) and
   # their replies; in a build without the option, the refusal.
+  # nodegroup_section_multi: nodegroup section multicasts to every node, to
+  # the nodes but the sender's, to a subset with the sender's node last, to
+  # every node twice, to no node and to an [immediate] entry; each node gets
+  # the payload once per listing (2 and 3 processes reach other nodes).
   TEST_DIRS: >-
     tests/charm++/megatest
     tests/charm++/simplearrayhello
@@ -189,6 +196,7 @@ env:
     tests/charm++/bcast_epoch_wrap
     tests/charm++/section_migrate
     tests/charm++/section_offhome
+    tests/charm++/section_proxycookie
     tests/charm++/section_restart
     tests/charm++/load_balancing/migrate_then_atsync
     tests/charm++/load_balancing/lbsweep
@@ -207,6 +215,7 @@ env:
     tests/charm++/qd
     tests/charm++/within_node_bcast
     tests/charm++/nodegroup_lookup
+    tests/charm++/nodegroup_section_multi
     tests/charm++/zerocopy/zerocopy_with_qd
     tests/charm++/zerocopy/direct_api
     tests/charm++/zerocopy/large_bcast
@@ -865,30 +874,38 @@ jobs:
           command -v cmake make cpp cl link armasm64 || true
           cmake --version || echo "::error::cmake --version failed with $?"
           trace=$PWD/configure-trace.log
-          ./build charm++ reconverse-win-arm8 -g --only-configure \
-            --with-cmake-args="--trace --trace-redirect=$trace" < /dev/null &
-          configure=$!
-          (
-            for _ in $(seq 1500); do
-              sleep 1
-              kill -0 "$configure" 2>/dev/null || exit 0
-            done
-            echo "::error::configure still running after 25 minutes; its last trace lines and the running processes follow"
-            tail -n 40 "$trace"
-            ps -W
-            kill "$configure"
-          ) &
-          watchdog=$!
-          rc=0
-          wait "$configure" || rc=$?
-          wait "$watchdog" || true
-          # buildcmake does not pass on CMake's status: check for its output.
-          if [[ $rc -eq 0 && ! -f reconverse-win-arm8/Makefile ]]; then
-            echo "::error::configure produced no Makefile; the end of CMake's trace and configure log follow"
-            tail -n 60 "$trace" || true
-            tail -n 80 reconverse-win-arm8/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
-            rc=1
-          fi
+          # CMake has ended a second after starting, with status 0, no message
+          # and no Makefile (#4589, once in 8 runs; the same commit configured
+          # an hour earlier): that case is tried once more.
+          for attempt in 1 2; do
+            ./build charm++ reconverse-win-arm8 -g --only-configure \
+              --with-cmake-args="--trace --trace-redirect=$trace" < /dev/null &
+            configure=$!
+            (
+              for _ in $(seq 1500); do
+                sleep 1
+                kill -0 "$configure" 2>/dev/null || exit 0
+              done
+              echo "::error::configure still running after 25 minutes; its last trace lines and the running processes follow"
+              tail -n 40 "$trace"
+              ps -W
+              kill "$configure"
+            ) &
+            watchdog=$!
+            rc=0
+            wait "$configure" || rc=$?
+            wait "$watchdog" || true
+            # buildcmake does not pass on CMake's status: check for its output.
+            if [[ $rc -eq 0 && ! -f reconverse-win-arm8/Makefile ]]; then
+              level=error; [[ $attempt -eq 1 ]] && level=warning
+              echo "::$level::configure produced no Makefile (attempt $attempt); the end of CMake's trace and configure log follow"
+              tail -n 60 "$trace" || true
+              tail -n 80 reconverse-win-arm8/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
+              rc=1
+              [[ $attempt -eq 1 ]] && { rm -rf reconverse-win-arm8; continue; }
+            fi
+            break
+          done
           exit $rc
       - name: build
         id: build

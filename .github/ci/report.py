@@ -101,10 +101,14 @@ def main():
         reported.append(f"{d}: {', '.join(sorted({r['job'] for r in fails}))} ({ref})")
 
     # Failures that are not one directory's: a setup, build or other step,
-    # a job that never started, or a job in which more than MANY directories
-    # failed.
+    # or a job in which more than MANY directories failed. A job that was
+    # given no runner (no steps) is not a failure of the code: it gets no
+    # issue, and the table below says so. rerun.yaml runs such jobs again.
     for j in jobs:
         if j["conclusion"] not in ("failure", "cancelled", "timed_out"):
+            continue
+        if not j.get("steps"):
+            j["conclusion"] = "no runner"
             continue
         steps = [s["name"] for s in j.get("steps", []) if s["conclusion"] == "failure"]
         if j["name"] in broken:
@@ -112,7 +116,7 @@ def main():
         else:
             whats = [s for s in steps if not s.startswith(DIR_STEPS)]
             if not steps:
-                whats = ["did not start" if not j.get("steps") else j["conclusion"]]
+                whats = [j["conclusion"]]
         for what in whats:
             body = head + f"Job `{j['name']}`: {what}. Log: {j['html_url']}\n"
             ref = post(f"CI failure: job {j['name']} ({what})", body, summary)

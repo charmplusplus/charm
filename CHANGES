@@ -212,7 +212,19 @@ Since beta1:
   CkArrayOptions (#4454); the broadcast epoch after 2^31 broadcasts
   (#4322). HilbertArrayMap when the PEs of a host are not numbered
   consecutively (#4531). Crashes after one of two bound arrays, or all
-  its elements by a broadcast of ckDestroy, was destroyed (#4460).
+  its elements by a broadcast of ckDestroy, was destroyed (#4460). A
+  nodegroup section multicast to two or more nodes sends each node its
+  own copy of the message; every node after the first was sent the same,
+  already consumed message, which crashed or delivered it corrupted or
+  twice. Quiescence detection now fires after an immediate group or
+  nodegroup section multicast (an [immediate] entry sent through a
+  section proxy, or CkDynSendGroupMulti with CKDYN_SEND_IMMEDIATE); the
+  multicast counted no messages created, so it never fired.
+
+- Fixed, sections: a member may again contribute to a CkMulticast
+  section reduction with a copy of the section proxy's cookie, as in 8.x;
+  9.0.0-beta2 refused it (#4522). Every member then sends to the home PE,
+  which prints a warning once per section (#3351).
 
 - Fixed: a synchronous ckNew of a chare array (and CkDynCreateArray)
   called off PE 0 now aborts with a message naming the remedy. In a
@@ -226,6 +238,16 @@ Since beta1:
   nocopypost entry (#4471); a nocopydevice send to an element with no
   known location (#4309); pup_buffer with an empty buffer, and a
   duplicate device ack (#4540).
+
+- Fixed, regions: after the origins' array was destroyed and the owner
+  migrated at a load-balancing step, destroying a counter before its
+  region read freed memory and aborted; a region is now paired with its
+  counters again at the owner's arrival. A destroy from the owner's
+  unpacking pup aborts with the rule's message (Q36). After such a
+  migration, a counter destroyed while one of its regions stays live
+  now completes only once that region is destroyed, as for an owner
+  that never migrated; a load-balancing step reached meanwhile aborts
+  with "a destroy is in progress" (#4648).
 
 - Fixed, GPU: CkChannel staged puts no longer register device memory
   when the reader uses IPC (#4369, #4373); the channel watchdog prints
@@ -254,13 +276,31 @@ Since beta1:
   nocopy, nocopypost and nocopydevice parameters on a [reductiontarget]
   entry method.
 
+- Fixed, timers: CmiWallTimer, and with it CkWallTimer, uses a steady
+  clock (std::chrono::steady_clock), as classic Converse did. It read
+  the system clock, which steps when NTP sets the time and on macOS
+  under load sometimes read up to tens of milliseconds ahead, so
+  measured loads were short and Ccd timers fired early; its values were
+  also rounded to 238 ns. CmiInitTime still returns the system clock's
+  time at startup (reconverse #434).
+
+- Fixed, network: with LCI over libfabric's efa provider, a Direct API
+  put of 64 bytes or less (CmiIssueRput, and a persistent channel's put)
+  could be read at the destination before its data arrived, because the
+  acknowledgement sent from its local completion overtook the write.
+  Every plain put now completes only after delivery; the same gap on
+  cxi (Slingshot) is closed too. Such small puts' acknowledgements now
+  wait about one network round trip (reconverse #438).
+
 - Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
   MPI interop TCP rendezvous port race (#4371); CkIO reads above offset
   0 and in the last reader's extra bytes (#4495, fixes #4494); Collide
   step counts and restart (#4329); charmxi crash on an entry
   X(CkMigrateMessage*) (#4314); --build-shared links (#4318); the AMPI
   example Cjacobi3D jacobi-get (#4396); CentralPredictor read past its
-  data (#4296).
+  data (#4296). A build with the nolb word (CMK_LBDB_ON=0) compiles; it
+  had not since 2020 (#4650; the classic line has the same fix since
+  8.1.1, #3904).
 
 Runtime (reconverse):
 
@@ -889,10 +929,9 @@ Object ids and element location:
   marker. A restart, on fewer PEs in particular, put an element's
   data into another bound array of the same index when the bound
   arrays had been created from several PEs at once; nothing
-  reported it. Checkpoints written without the marker are read as
-  before; a checkpoint written by this version cannot be restarted by
-  an older one. objid_boundmany checkpoints and restarts on other PE
-  counts (#4267).
+  reported it. A checkpoint written by this version cannot be
+  restarted by an older one. objid_boundmany checkpoints and restarts
+  on other PE counts (#4267).
 
 - A send to an array element from a PE that has not yet processed
   the array manager's creation is held until the manager exists, as
@@ -1130,6 +1169,13 @@ Arrays, reductions, multicast and load balancing:
   list of balancers; internals in doc/internals/diffusion-lb.md;
   tests: lbsweep (1 to 8 processes, -clusters, -graphcheck),
   async_arrival, persistent (region_migrate). (#4566)
+
+- DiffusionLB no longer moves objects between the PEs of a process when
+  no placement is better: with one object or fewer per PE it moved
+  objects at every step (18 to 43 of SpECTRE's 48 or 64 elements on 8 or
+  16 processes of 8 PEs). An object that does not fit on its PE now stays
+  there when that PE is among the least loaded. With more objects per
+  PE, moves that follow noise in the measured loads remain. (#4627)
 
 - TreeLB's +LBNoBackground now drops only the measured background load
   and keeps the load of non-migratable objects, as CentralLB does;

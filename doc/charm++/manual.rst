@@ -3440,7 +3440,11 @@ Listed below are the distributed load balancers:
   every object it now holds, staying or arriving, on one of its PEs:
   heaviest first, an object stays on its PE while that PE's load stays
   within the within-process tolerance of the process's mean, and the
-  others go to the least loaded PE. With one process only this last part
+  others go to the least loaded PE, or stay on their own PE when it is
+  among the least loaded. So when the PEs hold one object or fewer, nothing
+  moves inside a process once each object has a PE of its own; with more
+  objects per PE, moves that follow noise in the measured loads remain.
+  With one process only this last part
   runs. With several processes, DiffusionLB turns on the recording of
   communication between objects (``+LBCommOn``), which costs a little on
   every send to an array element.
@@ -8042,7 +8046,9 @@ One of several bound arrays can be destroyed
 (``CProxy_CkArray(b.ckGetArrayID()).ckDestroy()``) while the others live
 on, whichever of them was created first. After destroying it, wait (for
 quiescence, for example) before migrating elements of the others: a
-migration that meets the destruction in flight is not supported yet.
+migration that meets the destruction in flight is not supported yet
+(`charmplusplus/charm#4661
+<https://github.com/charmplusplus/charm/issues/4661>`__).
 
 .. _dynamic_insertion:
 
@@ -8558,6 +8564,29 @@ the reduction counter). Subsequent invocations of CkGetSectionInfo()
 only updates part of the data in the cookie, rather than creating a
 brand new one.
 
+A member may also contribute with a copy of the section proxy's own
+cookie, ``sectProxy.ckGetSectionInfo()``, which a section that only
+reduces and never receives a multicast has to do. Such a reduction is
+not combined along the spanning tree: every member sends its
+contribution to the section's home PE, which receives one message per
+member, and prints a warning once per section. A large section, or one
+with frequent reductions, gets tree reductions instead by sending one
+section multicast and calling ``CkGetSectionInfo()`` in the entry method
+that receives it. All members of one reduction must use the same kind of
+cookie; mixing the two can stall the reduction. A copy counts the
+contributions made with it, starting at 0, so each member stores its own
+copy (for example a member variable assigned from
+``sectProxy.ckGetSectionInfo()`` once), takes it before the section's
+first reduction, and contributes only with it, never through a shared
+proxy such as a readonly section proxy or one held by a group
+(``ckGetSectionInfo()`` returns a reference to the proxy's cookie).
+Sharing one copy, or taking a new copy later, stalls or double-counts a
+reduction; a copy taken after reductions have completed is refused (the
+contribution aborts). A copy cannot be used for a contribution split
+into fragments (``fragSize``), or for a section over several arrays or
+groups, whose proxy's cookie names only the first sub-section; both
+abort.
+
 Similar to array reductions, to use section-based reductions, a
 reduction client CkCallback object must be created. You may pass the
 client callback as an additional parameter to contribute. If different
@@ -8791,9 +8820,11 @@ reductions do not complete for members that have seen both. A readonly
 copy cannot be replaced, so do not send through a readonly section proxy
 after a restart. A multicast through an empty proxy aborts, and so does a
 contribution from a member that has not received a multicast since the
-restart. A multicast message that was buffered when the checkpoint was
-taken (by an SDAG ``when``, for example) carries a cookie of the old run:
-do not pass it to ``CkGetSectionInfo`` after the restart.
+restart; in a section that only reduces, a member takes a new copy of the
+delegated-again proxy's cookie instead. A multicast message that was
+buffered when the checkpoint was taken (by an SDAG ``when``, for example)
+carries a cookie of the old run: do not pass it to ``CkGetSectionInfo``
+after the restart.
 
 .. _inheritance:
 
@@ -12381,9 +12412,9 @@ it is when they ask.
 - Owner calls may continue in ``ckJustMigrated`` and ``ResumeFromSync``,
   except ``destroy``: an owner that migrated at the step destroys no region or
   counter (by ``destroy``, by assigning over the handle, or by its handle's
-  destructor) between its arrival and its ``ResumeFromSync``,
-  ``ckJustMigrated`` included, since an origin may not have the new access
-  yet; that aborts, naming the owner and the call. Destroy before ``AtSync``,
+  destructor) between its arrival and its ``ResumeFromSync``, its ``pup``
+  and ``ckJustMigrated`` included, since an origin may not have the new
+  access yet; that aborts, naming the owner and the call. Destroy before ``AtSync``,
   or from ``ResumeFromSync`` on. Deleting the element there (``ckDestroy``)
   aborts too, naming it. Destroying its whole array there is allowed only
   when the array's elements hold no targets of other objects' regions or
