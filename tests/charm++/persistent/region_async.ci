@@ -84,6 +84,8 @@ mainmodule region_async {
     entry void again();
     entry void zeroPut();
     entry void zeroDone();
+    entry void afterPut();
+    entry void afterGet();
   };
 
   array [1D] O {

@@ -1759,12 +1759,16 @@ copy's completion.
   step: pass; on the earlier code, which read the element's step flag at
   the departure, M122 refused them; `-late`, whose elements make their
   device regions only after the order, failed on a record made then).
-- **An origin's array destroyed early** (M123, rule-checked): a put's copy
-  of its source and a reply's copy into the destination are the origin's
-  (`originCopies`, counted apart from the owner's copies, which a deleted
-  owner may legally have); `CkPersistentElementDeleted` aborts when the
-  element's whole array is destroyed while one is in flight, since its
-  `.local` or `.done` has not fired: test `region_async -gate=origin-gone`.
+- **An origin deleted early** (M123, rule-checked): a put's wait for its
+  stream and copy of its source, and a reply's copy into the destination,
+  are the origin's (`originCopies`, counted apart from the owner's copies,
+  which a deleted owner may legally have); `CkPersistentElementDeleted`
+  aborts when the element is deleted, alone or with its array, while one is
+  in flight, since its `.local` or `.done` has not fired: tests
+  `region_async -gate=origin-gone`, `-gate=origin-gone-get` and
+  `-gate=self-gone` (an owner deleted while its own put into its own region
+  waits); `-gate origin-after` destroys the array after both `.done` and
+  passes.
 - **Tests:** `region_async -device` (every scenario of `region_async` with
   device regions, sources and destinations), the `-gate` modes (the test
   gate `CkPersistentGateCopiesForTest` holds a kind of copy's next step, and

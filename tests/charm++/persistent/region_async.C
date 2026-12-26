@@ -154,6 +154,13 @@
  *   origin-gone  X[1]'s device put with .done is held as for origin; the
  *           hook destroys X's whole array: X[1]'s deletion aborts (M123: an
  *           origin's array destroyed before its transfers completed)
+ *   origin-gone-get  the same with a get into device memory, held as for get
+ *   self-gone  X[0] puts from device memory into its own region; that copy
+ *           is held, and the hook deletes X[0] alone: aborts (M123)
+ *   origin-after  no gate: X[1] puts from device memory with .done, then gets
+ *           into device memory with .done, then destroys X's array: both
+ *           transfers have completed, so it passes (fails if a copy's step
+ *           leaves the origin's count raised)
  */
 #include "region_async.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere, the gate
@@ -180,9 +187,10 @@
 /*readonly*/ int heldLate;  // -async-held -late: each Y makes its region after the order
 static const int kHeld = 4;  // -async-held: elements
 enum { GateOwner, GateOrigin, GateGet, GateDelete, GateOwnerGet, GateOriginDone, GateStreamOrder, GateOriginGone,
-       kGateKinds };
+       GateOriginGoneGet, GateOriginAfter, GateSelfGone, kGateKinds };
 static const char* kGates[] = {"owner",    "origin",      "get",         "delete",
-                               "ownerget", "origin-done", "streamorder", "origin-gone"};
+                               "ownerget", "origin-done", "streamorder", "origin-gone",
+                               "origin-gone-get", "origin-after", "self-gone"};
 
 static const int W = 64;  // ints per piece
 static const int K = 8;   // -delete: puts into the deleted owner
@@ -313,6 +321,7 @@ class Main : public CBase_Main {
       // the owner's copy is held on its PE, PE 0 (this one)
       if (gateKind == GateOwner || gateKind == GateDelete) CkPersistentGateCopiesForTest(1u << CkCopyOwnerPut);
       if (gateKind == GateOwnerGet) CkPersistentGateCopiesForTest(1u << CkCopyOwnerGet);
+      if (gateKind == GateSelfGone) CkPersistentGateCopiesForTest(1u << CkCopyPutSource);  // X[0]'s own put
       xProxy = CProxy_X::ckNew();
       xProxy[0].insert(0);
       xProxy[1].insert(CkNumPes() - 1);  // in another process with 2 processes
@@ -410,7 +419,7 @@ class Main : public CBase_Main {
   // also the source's completion), then quiescence and the counts
   int gateEvents = 0;
   void gateEvent() {
-    const int want = gateKind == GateOrigin || gateKind == GateOriginDone ? 3 : 2;
+    const int want = gateKind == GateOrigin || gateKind == GateOriginDone ? 3 : gateKind == GateOriginAfter ? 1 : 2;
     if (++gateEvents == want) CkStartQD(CkCallback(CkIndex_Main::gateQuiet(), thisProxy));
   }
   void gateQuiet() { tally.gateReport(); }
@@ -428,12 +437,13 @@ class Main : public CBase_Main {
              "counter %llu\n",
              kGates[gateKind], (unsigned long long)v[kCopies], (unsigned long long)v[kParked],
              (unsigned long long)v[kTransfers], (unsigned long long)v[kGets], (unsigned long long)v[kToDestroying]);
-    const uint64_t parked = gateKind == GateOriginDone || gateKind == GateStreamOrder ? 0 : 1;
+    const uint64_t parked = gateKind == GateOriginDone || gateKind == GateStreamOrder || gateKind == GateOriginAfter ? 0 : 1;
     if (v[kParked] != parked)
       CkAbort("region_async: FAIL: -gate: %llu copies held, not %llu\n", (unsigned long long)v[kParked],
               (unsigned long long)parked);
     if (gateKind == GateGet ? v[kGets] == 0
-                            : gateKind != GateDelete && gateKind != GateStreamOrder && v[kTransfers] == 0)
+                            : gateKind != GateDelete && gateKind != GateStreamOrder && gateKind != GateOriginAfter &&
+                                  v[kTransfers] == 0)
       CkAbort("region_async: FAIL: -gate %s: no migration held\n", kGates[gateKind]);
     delete msg;
     CkPrintf("region_async: PASS\n");
@@ -909,8 +919,16 @@ class X : public CBase_X {
     reg.addPiece(0, sizeof(src));
     if (gateKind == GateGet || gateKind == GateOwnerGet)
       for (int k = 0; k < W; k++) ((int*)reg.data())[k] = xv(k);  // the bytes the get reads (mock memory)
-    // GateDelete: no action, since its element is deleted
-    c = gateKind == GateDelete ? CkCounter(1) : CkCounter(1, cbOf(CkIndex_X::landed(NULL)));
+    // no action where an element of the array is deleted
+    const bool deleted = gateKind == GateDelete || gateKind == GateOriginAfter || gateKind == GateSelfGone;
+    c = deleted ? CkCounter(1) : CkCounter(1, cbOf(CkIndex_X::landed(NULL)));
+    if (gateKind == GateSelfGone) {  // its own put, from device memory into its own region, is held (PE 0's gate)
+      dev = devAlloc(sizeof(src));
+      for (int k = 0; k < W; k++) ((int*)dev)[k] = xv(k);
+      CkTarget self = reg.target(0, c, CkOrigin(thisProxy[0]));
+      CkPut(self, dev, sizeof(src), CkPutOpts().done(cbOf(CkIndex_X::srcDoneCb())).stream(&strm));
+      return;  // the hook deletes this element (aborts, M123)
+    }
     thisProxy[1].takeTarget(reg.target(0, c, CkOrigin(thisProxy[1])));
   }
   X(CkMigrateMessage*) {}
@@ -951,10 +969,15 @@ class X : public CBase_X {
         memcpy(dev, src, sizeof(src));
         CkPut(t, dev, sizeof(src), CkPutOpts().done(cbOf(CkIndex_X::srcDoneCb())).stream(&strm));
         break;
+      case GateOriginGoneGet:  // as get; the hook destroys the array (aborts, M123)
       case GateGet:  // the reply's copy into device memory is held
         CkPersistentGateCopiesForTest(1u << CkCopyGetDst);
         memset(dev, 0, sizeof(src));
         CkGet(dev, sizeof(src), t, CkPutOpts().done(cbOf(CkIndex_X::gotDone())).stream(&strm));
+        break;
+      case GateOriginAfter:  // no gate: a put and a get, and the array destroyed after both .done (passes)
+        memcpy(dev, src, sizeof(src));
+        CkPut(t, dev, sizeof(src), CkPutOpts().done(cbOf(CkIndex_X::afterPut())).stream(&strm));
         break;
       case GateOwnerGet:  // the owner's copy out of its region is held (Main closed PE 0's gate)
         memset(src, 0, sizeof(src));
@@ -1004,6 +1027,17 @@ class X : public CBase_X {
     if (mark != 1)
       CkAbort("region_async: FAIL: -gate streamorder: a 0-byte put's .done ran before the work queued on its "
               "stream\n");
+    mainProxy.gateEvent();
+  }
+  // -gate origin-after: the put's .done, then a get into device memory
+  void afterPut() {
+    memset(dev, 0, sizeof(src));
+    CkGet(dev, sizeof(src), t, CkPutOpts().done(cbOf(CkIndex_X::afterGet())).stream(&strm));
+  }
+  // its .done: both copies' next steps have run, so the destroy must pass
+  void afterGet() {
+    check((const int*)dev, 0, W, 0, "the get's destination at .done");
+    CProxy_CkArray(thisProxy.ckGetArrayID()).ckDestroy();  // must not abort (M123)
     mainProxy.gateEvent();
   }
   // from the hook: the held copy is this element's; it migrates to the other
@@ -1071,7 +1105,11 @@ static void parkedHook(const CkObjId&, int kind) {
       tally[0].deleteOwner();
       return;
     case GateOriginGone:  // the array's destruction finds the copy in flight (M123)
+    case GateOriginGoneGet:
       CProxy_CkArray(xProxy.ckGetArrayID()).ckDestroy();
+      return;
+    case GateSelfGone:  // X[0] alone (M123)
+      tally[0].deleteOwner();
       return;
     case GateOrigin: {  // the put's .local waits for its source's copy
       X* x = xProxy[1].ckLocal();

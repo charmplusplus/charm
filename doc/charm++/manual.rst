@@ -12457,10 +12457,10 @@ the transport does:
   not join (it had not called ``AtSync`` or ``AtSync(0)`` when the balancer
   ordered the move; also under ``+LBAsync``) aborts (cell M122): join the step,
   make the region host memory, or give the region to a group or nodegroup
-  owner. Destroying an origin's array while one of its device transfers has
-  not completed (its ``.local`` or ``.done`` has not fired) aborts (cell
-  M123), since its source is still to be read or its destination still to
-  be written. Each device put costs two copies between host and device
+  owner. Deleting an origin, alone or with its array, while one of its
+  device transfers has not completed (its ``.local`` or ``.done`` has not
+  fired) aborts (cell M123): the runtime system still waits for its stream
+  or copies its data. Each device put costs two copies between host and device
   memory and two host copies, besides the message (the staged path's
   costs).
 - **Migration.** An array element owner, and an origin that holds no direct

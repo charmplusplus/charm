@@ -4067,6 +4067,16 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
   objIdOf(elt, me);
   CkPersistentObj* po = recordOfArray(rec, me, false);
   if (po == nullptr) return;
+  // alone or with its array: its device transfers by message must have
+  // completed (.local or .done), rule M123
+  if (po->originCopies > 0) {
+    char b[96];
+    CkAbort("Deleting %s while %d of its puts or gets by message through a device region (+region_messages) "
+            "have not completed [combo M123]: their .local or .done had not fired, and the runtime system still "
+            "works on them for the element (it waits for their streams, and copies their data). Delete an "
+            "origin, or destroy its array, only after the .local or .done of its transfers\n",
+            describe(po->self, b, sizeof(b)), po->originCopies);
+  }
   for (auto& kv : po->used) kv.second.readyCbs.reset();  // whenReady callbacks to the deleted element are dropped
   if (!arrayGoneHere(me)) {  // not CkArray::ckDestroy
     char b[96];
@@ -4098,16 +4108,6 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
               "whole array\n",
               describe(po->self, b, sizeof(b)), list);
     }
-  }
-  // its whole array: a put's source or a get's destination of its device
-  // transfers by message must have completed (.local or .done), rule M123
-  if (po->originCopies > 0 && arrayGoneHere(me)) {
-    char b[96];
-    CkAbort("Destroying the array of %s while %d of its puts or gets by message through a device region "
-            "(+region_messages) have not completed [combo M123]: their .local or .done had not fired, so a put's "
-            "source is still to be read or a get's destination still to be written. Destroy an origin's array only "
-            "after the .local or .done of its transfers\n",
-            describe(po->self, b, sizeof(b)), po->originCopies);
   }
   po->stepArrived = false;  // its whole array: its destructor's destroys wait for the acknowledgements
   // its gets by message: their replies are dropped, so their .local counters
