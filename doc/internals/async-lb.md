@@ -237,7 +237,12 @@ survival, single-trigger resume, and post-resume message delivery;
 `LBManager::syncResumeSteps()` across element modes, manual `CkStartLB`,
 `TreeLB` (`3level.json` and default 3-level tree), `+LBPeerDecision`,
 `+LBForceBatches`, `DistributedLB`, and `DiffusionLB`, both under the default
-and under `+LBNoSyncResume`.
+and under `+LBNoSyncResume`. Its `-hold 0` rows (two processes; GreedyCentralLB
+with every element calling AtSync and with a single trigger, TreeLB's default
+tree, DiffusionLB) check the resume on every PE: the elements on PE 0 hold the
+moves of step 0 with `ReadyMigrate(false)`, and at quiescence the most steps
+any PE has resumed (`LBManager::resumeEpoch`) must be 0 while some PE holds a
+move (`CkReportHeldLBMoves`), and 1 under `+LBNoSyncResume`.
 
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the

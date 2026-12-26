@@ -26,6 +26,18 @@
 // stall reports (LBManager::arrivalWaitReportedForTest) and, once both have,
 // tells element 0 to call ReadyMigrate(true). The poll only reads the flags.
 //
+// With -hold K (mode 0 or 4, 2 PEs or more) every Work element on PE 0 at step
+// K calls ReadyMigrate(false): in mode 0 right after its AtSync, in mode 4
+// before the trigger's AtSync. The moves the balancer orders from PE 0 then
+// stay in nextPe. Main waits for quiescence and reduces, over the PEs, the
+// steps each has resumed (LBManager::resumeEpoch) and the ordered moves each
+// holds (CkReportHeldLBMoves). Some PE must hold a move, and the most steps
+// resumed on any PE must be K when steps resume together (no PE resumes step
+// K before the held moves land), K + 1 under +LBNoSyncResume (a PE that
+// waits for none of them resumes it). Main then tells the elements to call
+// ReadyMigrate(true) and the run goes on. PE 0 starts with most elements, so
+// at step 0 every balancer that improves the balance moves some of them.
+//
 // Uses modelled loads (usesAutoMeasure = false) and uneven initial placement
 // (PackedMap leaves the upper half of PEs empty at startup) with zero timing
 // dependence.
@@ -40,6 +52,7 @@
 /* readonly */ int numSteps;
 /* readonly */ int expectSync;
 /* readonly */ int stall;
+/* readonly */ int hold;
 
 // Per process: moves of this test's elements that started here and landed here,
 // and per destination PE (PEs below kMaxPes).
@@ -157,6 +170,7 @@ class Main : public CBase_Main
     mode = MODE_ATSYNC;
     numSteps = 4;
     stall = 0;
+    hold = -1;
     int n = 4 * CkNumPes();
     for (int i = 1; i + 1 < m->argc; i += 2)
     {
@@ -167,6 +181,7 @@ class Main : public CBase_Main
       else if (!strcmp(m->argv[i], "-needmove")) needMove = atoi(m->argv[i + 1]) != 0;
       else if (!strcmp(m->argv[i], "-setasync")) setAsync = atoi(m->argv[i + 1]) != 0;
       else if (!strcmp(m->argv[i], "-stall")) stall = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-hold")) hold = atoi(m->argv[i + 1]);
     }
     delete m;
 
@@ -174,6 +189,10 @@ class Main : public CBase_Main
       CkAbort("sync_resume_check: invalid -mode %d", mode);
     if (stall && (mode != MODE_ATSYNC || CkNumPes() < 2))
       CkAbort("sync_resume_check: -stall needs -mode 0 and 2 PEs or more");
+    if (hold >= 0 && ((mode != MODE_ATSYNC && mode != MODE_TRIGGER) || CkNumPes() < 2 ||
+                      hold >= numSteps || stall))
+      CkAbort("sync_resume_check: -hold K needs -mode 0 or 4, 2 PEs or more, K below -steps "
+              "and no -stall");
 
     if (setAsync) CkLBSetAsync(true);
     expectSync = expectedSyncSteps();
@@ -222,7 +241,29 @@ class Main : public CBase_Main
       return;
     }
     if (stall && step == 0) CcdCallFnAfter(stallPoll, this, 50.0);
+    if (mode == MODE_ATSYNC && step == hold)
+      CkStartQD(CkCallback(CkIndex_Main::holdQuiet(), thisProxy));
     work.doStep(step++);
+  }
+
+  // -hold: the step is stuck on the held moves, or resumed where it could be
+  void holdQuiet() { reporter.holdCheck(); }
+
+  // v: the most steps resumed on a PE, minus the fewest, the most moves held on a PE
+  void holdChecked(int /*k*/, int* v)
+  {
+    const int maxEpoch = v[0], minEpoch = -v[1], held = v[2];
+    const int expect = expectSync > 0 ? hold : hold + 1;
+    CkPrintf("sync_resume_check: -hold %d: at quiescence the PEs have resumed %d to %d "
+             "step(s) (the most must be %d) and one holds %d move(s)\n",
+             hold, minEpoch, maxEpoch, expect, held);
+    if (held == 0)
+      CkAbort("sync_resume_check: FAIL -hold %d: no PE holds a move at step %d", hold, hold);
+    if (maxEpoch != expect)
+      CkAbort("sync_resume_check: FAIL -hold %d: a PE has resumed %d step(s) while a move of "
+              "step %d is held; expected %d",
+              hold, maxEpoch, hold, expect);
+    work.release();
   }
 
   // PE 1's flag; PE 0's is read here
@@ -248,7 +289,11 @@ class Main : public CBase_Main
       lbDone();
   }
 
-  void quiet() { trigger[0].go(); }
+  void quiet()
+  {
+    if (step - 1 == hold) CkStartQD(CkCallback(CkIndex_Main::holdQuiet(), thisProxy));
+    trigger[0].go();
+  }
 
   void reported(int /*k*/, int* v)
   {
@@ -296,6 +341,14 @@ class Main : public CBase_Main
 class Work : public CBase_Work
 {
   double curLoad = 0.01;
+  bool holding = false;  // closed its migration window (-stall, -hold)
+
+  void holdWindow()
+  {
+    ReadyMigrate(false);
+    holding = true;
+  }
+
  public:
   Work()
   {
@@ -331,12 +384,21 @@ class Work : public CBase_Work
     else if (usesAtSync)
     {
       AtSync();
-      if (stall && s == 0 && thisIndex == 0) ReadyMigrate(false);
+      if (stall && s == 0 && thisIndex == 0) holdWindow();
+      if (s == hold && CkMyPe() == 0) holdWindow();
     }
     else
+    {
+      if (s == hold && CkMyPe() == 0) holdWindow();
       contribute(CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
+    }
   }
-  void release() { ReadyMigrate(true); }
+  void release()
+  {
+    if (!holding) return;
+    holding = false;
+    ReadyMigrate(true);
+  }
   void ResumeFromSync() override
   {
     checkResume("Work", thisIndex);
@@ -395,6 +457,13 @@ class Reporter : public CBase_Reporter
  public:
   Reporter() {}
   void askStall() { mainProxy.stallSeen(LBManager::Object()->arrivalWaitReportedForTest()); }
+  void holdCheck()
+  {
+    const int epoch = LBManager::Object()->resumeEpoch();
+    int v[3] = {epoch, -epoch, CkReportHeldLBMoves(0)};
+    contribute(sizeof(v), v, CkReduction::max_int,
+               CkCallback(CkReductionTarget(Main, holdChecked), mainProxy));
+  }
   void report()
   {
     LBManager* lb = LBManager::Object();

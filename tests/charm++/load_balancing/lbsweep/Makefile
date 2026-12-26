@@ -540,6 +540,19 @@ ifneq ($(RUN_PROCS),)
 	# together, including subtree steps.
 	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +balancer TreeLB)
 	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer TreeLB)
+	# -hold 0: the Work elements on PE 0 hold the moves of step 0 with
+	# ReadyMigrate(false). At quiescence some PE must hold a move and no PE may
+	# have resumed step 0; under +LBNoSyncResume some PE must have. CentralLB
+	# with the single trigger (mode 4) and with every element calling AtSync;
+	# TreeLB's default tree, where step 0 is balanced within each process;
+	# DiffusionLB, whose step ends on DistBaseLB's move ledger.
+	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 4 -steps 3 -expectsync 3 -hold 0 +balancer GreedyCentralLB)
+	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer GreedyCentralLB)
+	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer GreedyCentralLB)
+	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer TreeLB)
+	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer TreeLB)
+	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer DiffusionLB)
+	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer DiffusionLB)
 ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	for m in 0 1 2 3 4 5 6 7; do \
 	  $(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode $$m -steps 4 -expectsync 4 +balancer RotateLB) || exit 1; \

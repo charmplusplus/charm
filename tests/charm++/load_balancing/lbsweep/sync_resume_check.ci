@@ -4,6 +4,7 @@ mainmodule sync_resume_check {
   readonly int numSteps;
   readonly int expectSync;
   readonly int stall;
+  readonly int hold;
 
   initproc void syncResumeCheckInitProc(void);
 
@@ -18,6 +19,8 @@ mainmodule sync_resume_check {
     entry [reductiontarget] void reported(int k, int v[k]);
     entry [reductiontarget] void counted(int k, int v[k]);
     entry void stallSeen(bool pe1);
+    entry void holdQuiet();
+    entry [reductiontarget] void holdChecked(int k, int v[k]);
   };
 
   group PackedMap : CkArrayMap {
@@ -44,5 +47,6 @@ mainmodule sync_resume_check {
     entry Reporter();
     entry void report();
     entry void askStall();
+    entry void holdCheck();
   };
 };
