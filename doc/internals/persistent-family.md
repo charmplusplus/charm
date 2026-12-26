@@ -1592,11 +1592,12 @@ is on the path of a transfer through an `Attached` entry.
 | `CkRegion::alloc` regions whose contents did not travel, counter destroys that waited for `.local` transfers | `CkPersistentMigrationCounts` (`contentsSkipped`, `localHeld`), counted in every build | none |
 
 - The re-attach from the owner's arrival compares the `CkWallTimer` of two
-  processes. Reconverse sets each process's start (`Cmi_startTime`, from
-  `CLOCK_REALTIME`) right after a barrier at start-up, so the two differ by
-  the barrier's exit skew and the clocks' drift since; the figure from the
-  update's arrival is read on one PE. An entry records no re-attach when its
-  origin migrates between the update and its next transfer.
+  processes. Reconverse sets each process's start (`Cmi_startPoint`, a
+  `std::chrono::steady_clock` time point) right after a barrier at
+  start-up, so the two differ by the barrier's exit skew and the clocks'
+  drift since; the figure from the update's arrival is read on one PE. An
+  entry records no re-attach when its origin migrates between the update
+  and its next transfer.
 - Unset, the cost is a load of the constant and a predictable branch at each
   site in the table; `CtlHdr` carries the 8-byte time in every build.
 - `region_migrate -measure` resets every PE's statistics and counts, migrates

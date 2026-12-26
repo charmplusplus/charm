@@ -53,12 +53,14 @@ int _lb_predict_window = 20;
 bool _lb_psizer_on = false;
 
 SystemLoad::SystemLoad() {
-  auto *activeRec = CkActiveLocRec();
   lbmgr = LBManagerObj();
+#if CMK_LBDB_ON
+  auto *activeRec = CkActiveLocRec();
   if (lbmgr && activeRec) {
     const LDObjHandle &runObj = activeRec->getLdHandle();
     lbmgr->ObjectStop(runObj);
   }
+#endif
 }
 
 // registry class stores all load balancers linked and created at runtime
@@ -1240,7 +1242,9 @@ void LBManager::pup(PUP::er& p)
 
 void configureTreeLB(const char* json_str)
 {
+#if CMK_LBDB_ON
   ((LBManager*)CkLocalBranch(_lbmgr))->configureTreeLB(json_str);
+#endif
 }
 
 void LBManager::configureTreeLB(const char* json_str)

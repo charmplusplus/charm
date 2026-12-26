@@ -4849,55 +4849,47 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
 
   // The elements, in the order their data follows, each named by its array's
   // id: the order of managers differs between PEs when bound arrays are
-  // created from several PEs at once. A checkpoint starts with a marker; one
-  // written before the marker existed has one type per manager in map order.
-  const int idLayout = -2;  // not a chare type
-  bool ids = p.isMigration();
-  int first = idLayout;
+  // created from several PEs at once. A checkpoint starts with a marker.
   if (!p.isMigration())
   {
-    p | first;
-    ids = !p.isUnpacking() || first == idLayout;
+    const int idLayout = -2;  // not a chare type
+    int marker = idLayout;
+    p | marker;
+    if (p.isUnpacking() && marker != idLayout)
+      CkAbort("Checkpoint element data has no id layout marker: it was written by"
+              " a build before Charm++ 9.0.0-beta1, which the restart should have"
+              " refused at the object id layout record, or it is corrupt.\n");
   }
   std::vector<std::pair<CkArrayID, CkArray*>> present;
   int n = 0;
-  if (!p.isUnpacking() || !ids)
+  if (!p.isUnpacking())
   {
     for (auto& m : managers)
-      if (!ids || m.second->getEltFromArrMgr(rec->getID()))
+      if (m.second->getEltFromArrMgr(rec->getID()))
         present.emplace_back(m.first, m.second);
     n = (int)present.size();
   }
-  if (ids) p | n;
+  p | n;
 
   // First pup the element types
   // (A separate loop so ckLocal works even in element pup routines)
-  if (p.isUnpacking() && ids) present.resize(n);
+  if (p.isUnpacking()) present.resize(n);
   for (int i = 0; i < n; i++)
   {
     int elCType = -1;
     if (!p.isUnpacking())
+      elCType = present[i].second->getEltFromArrMgr(rec->getID())->ckGetChareType();
+    p | present[i].first;
+    if (p.isUnpacking())
     {
-      CkMigratable* elt = present[i].second->getEltFromArrMgr(rec->getID());
-      if (elt) elCType = elt->ckGetChareType();
+      auto m = managers.find(present[i].first);
+      if (m == managers.end())
+        CkAbort("Array element names array %d, which has no manager on PE %d\n",
+                ((CkGroupID)present[i].first).idx, CkMyPe());
+      present[i].second = m->second;
     }
-    if (ids)
-    {
-      p | present[i].first;
-      if (p.isUnpacking())
-      {
-        auto m = managers.find(present[i].first);
-        if (m == managers.end())
-          CkAbort("Array element names array %d, which has no manager on PE %d\n",
-                  ((CkGroupID)present[i].first).idx, CkMyPe());
-        present[i].second = m->second;
-      }
-    }
-    if (!ids && i == 0)
-      elCType = first;
-    else
-      p | elCType;
-    if (p.isUnpacking() && elCType != -1)
+    p | elCType;
+    if (p.isUnpacking())
     {
       CkArray* arr = present[i].second;
       // Create the element

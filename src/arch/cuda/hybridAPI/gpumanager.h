@@ -96,10 +96,6 @@ struct hapi_ipc_device_info {
   void* buffer;
 };
 
-#ifdef HAPI_TRACE
-extern "C" int traceRegisterUserEvent(const char* x, int e);
-#endif
-
 // Members of GPUManager and hapiWorkRequest are declared whatever the HAPI_*
 // macros say, so that every includer sees one layout; the macros gate code only.
 
@@ -111,12 +107,6 @@ enum WorkRequestStage{
   DataSetup        = 1,
   KernelExecution  = 2,
   DataCleanup      = 3
-};
-
-enum ProfilingStage{
-  GpuMemSetup   = 8800,
-  GpuKernelExec = 8801,
-  GpuMemCleanup = 8802
 };
 
 // Contains per-process data and methods needed by HAPI.
@@ -279,6 +269,10 @@ struct GPUManager {
   // Atomic because the entry-method hooks read it on every invocation from
   // every PE thread while another thread may be switching tracing on or off.
   std::atomic<bool> cupti_tracing_active_{false};
+  // Whether the balancer still wants the completed buffers: set with
+  // cupti_tracing_active_, cleared after the stop path's last flush. With
+  // +gputrace, buffers complete outside that window too and are freed at once.
+  std::atomic<bool> cupti_lb_reads_buffers_{false};
   // Serializes hapiCuptiStartTracing/hapiCuptiStopTracing. This state lives in
   // the node-wide GPUManager, but the switch is reached per-PE through
   // LBDatabase::TurnStatsOn/Off, so every PE thread calls in. Without this,
@@ -375,6 +369,7 @@ struct GPUManager {
     // CUPTI load balancing
     cupti_initialized_ = false;
     cupti_tracing_active_.store(false, std::memory_order_relaxed);
+    cupti_lb_reads_buffers_.store(false, std::memory_order_relaxed);
     cupti_generation_ = 0;
     cupti_loads_ready_ = false;
     cupti_loads_epoch_ = 0;
@@ -388,12 +383,6 @@ struct GPUManager {
     for (int i = 0; i < NUM_BUFFERS*2; i++) {
       device_buffers_[i] = NULL;
     }
-
-#ifdef HAPI_TRACE
-    traceRegisterUserEvent("GPU Memory Setup", GpuMemSetup);
-    traceRegisterUserEvent("GPU Kernel Execution", GpuKernelExec);
-    traceRegisterUserEvent("GPU Memory Cleanup", GpuMemCleanup);
-#endif
 
     // set up mempool metadata
     mempool_initialized_ = false;

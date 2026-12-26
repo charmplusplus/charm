@@ -1547,7 +1547,11 @@ is made with ``CkReductionTarget``, the generated wrapper deletes the
 ``CkReductionMsg`` after the method returns, so the method must not
 delete it; a plain entry method taking a ``CkReductionMsg*`` (callback
 made with ``CkIndex_SomeClass::reductionTargetMethod(NULL)``) owns its
-message and is responsible for deleting it.
+message and is responsible for deleting it. So does the code that waits
+for a ``[reductiontarget]`` method taking a ``CkReductionMsg*``: the body
+of a ``when`` in SDAG code (Section :numref:`sec:sdag`), or the coroutine
+that waits for an ``inbox`` entry (Section :numref:`sec:ckcoro`), deletes
+the message.
 
 The reduction set order is undefined. You should add a source field to
 the contributed elements if you need to know which array element gave a
@@ -1845,6 +1849,9 @@ made up of the statement or block following it. The variables declared
 as arguments to the entry method triggering the when are available in
 the scope of the body, including inside any ``when`` nested in it: the
 generated code keeps them with the element, and they migrate with it.
+An array parameter points into the message that brought it, which may be
+the result of a reduction. That message is freed when the body of the
+``when`` ends, so data needed later must be copied.
 All other state that lives across a ``when`` is a member of the chare,
 pupped as usual; a local variable of a surrounding C++ method does not
 exist inside SDAG code. By using the sequenced execution of SDAG code and
@@ -3433,7 +3440,11 @@ Listed below are the distributed load balancers:
   every object it now holds, staying or arriving, on one of its PEs:
   heaviest first, an object stays on its PE while that PE's load stays
   within the within-process tolerance of the process's mean, and the
-  others go to the least loaded PE. With one process only this last part
+  others go to the least loaded PE, or stay on their own PE when it is
+  among the least loaded. So when the PEs hold one object or fewer, nothing
+  moves inside a process once each object has a PE of its own; with more
+  objects per PE, moves that follow noise in the measured loads remain.
+  With one process only this last part
   runs. With several processes, DiffusionLB turns on the recording of
   communication between objects (``+LBCommOn``), which costs a little on
   every send to an array element.
@@ -5751,7 +5762,8 @@ python
 reductiontarget
    entry methods can be used as the target of reductions while taking
    arguments of the same type specified in the contribute call rather
-   than a message of type CkReductionMsg. See
+   than a message of type CkReductionMsg. They cannot take nocopy,
+   nocopypost or nocopydevice parameters. See
    section :numref:`reductions` for more information.
 
 aggregate
@@ -8089,7 +8101,9 @@ One of several bound arrays can be destroyed
 (``CProxy_CkArray(b.ckGetArrayID()).ckDestroy()``) while the others live
 on, whichever of them was created first. After destroying it, wait (for
 quiescence, for example) before migrating elements of the others: a
-migration that meets the destruction in flight is not supported yet.
+migration that meets the destruction in flight is not supported yet
+(`charmplusplus/charm#4661
+<https://github.com/charmplusplus/charm/issues/4661>`__).
 
 .. _dynamic_insertion:
 
@@ -8299,11 +8313,11 @@ A simple example of demand creation ``tests/charm++/demand_creation``.
 Asynchronous Array Creation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Normally, CProxy_Array::ckNew call must always be made from PE 0.
-However, asynchronous array creation can be used to lift this
-restriction and let the array creation be made from any PE. To do this,
-CkCallback must be given as an argument for ckNew to provide the created
-chare array’s CkArrayID to the callback function.
+The synchronous form of CProxy_Array::ckNew, which returns the new
+array's id, must be called on PE 0; called on any other PE it aborts.
+The asynchronous form works from any PE: give ckNew a CkCallback as an
+argument, and the created chare array's CkArrayID is delivered to the
+callback.
 
 .. code-block:: c++
 
@@ -16986,6 +17000,13 @@ semantics for all tracemodes:
 -  ``+traceoff``: trace generation is turned off when the application is
    started. The user is expected to insert code to turn tracing on at
    some point in the run.
+
+-  ``+gputrace``: also record the kernels that run on the GPUs, and how
+   long finished GPU work waits for its callback (CUDA builds). See the
+   Projections manual, "GPU Kernels".
+
+-  ``+gputracelimit N``: the number of kernels a process keeps for
+   ``+gputrace`` (default 4000000).
 
 -  ``+traceWarn``: By default, warning messages from the framework are
    not displayed. This option enables warning messages to be printed to

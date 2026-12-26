@@ -356,6 +356,19 @@ static CkMulticastMgr* mcastMgr(const CkArrayID& aid) {
   return CProxy_CkMulticastMgr(g).ckLocalBranch();
 }
 
+#if CMK_LBDB_ON
+// The balancer ids of the members whose ids this process knows now.
+static std::unordered_set<CmiUInt8> knownMemberIds(CkLocMgr* locMgr) {
+  std::unordered_set<CmiUInt8> ids;
+  for (int i = 0; i < numElems; i++) {
+    CmiUInt8 id = 0;
+    if (isMember(i) && locMgr->lookupID(CkArrayIndex1D(i), id))
+      ids.insert(locMgr->lbObjID(id));
+  }
+  return ids;
+}
+#endif
+
 // -copy: holds copies of the section proxy and multicasts through them.
 class Copier : public CBase_Copier {
   CProxySection_Elem sec;    // taken before the first round
@@ -441,27 +454,27 @@ public:
   }
 
   void send(int r) {
+#if CMK_LBDB_ON
+    LBManager* lbmgr = LBManagerObj();
+    const bool commStats = lbmgr && lbmgr->CollectingCommStats();
+    CkLocMgr* locMgr = CProxy_ArrayBase(thisArrayID).ckLocMgr();
+    // Other PEs of this process add ids to its table while this PE sends, so
+    // the ids are taken before the send as well as after it.
+    std::unordered_set<CmiUInt8> idsBefore;
+    if (commStats) idsBefore = knownMemberIds(locMgr);
+#endif
     // Multicasting to a genuinely empty section with comm tracing active must be safe.
     emptySec.work(new WorkMsg(r));
     sec.work(new WorkMsg(r));
     if (useCopies) copierProxy.takeFresh(r, sec);
 #if CMK_LBDB_ON
-    LBManager* lbmgr = LBManagerObj();
-    if (lbmgr && lbmgr->CollectingCommStats()) {
-      CkLocMgr* locMgr = CProxy_ArrayBase(thisArrayID).ckLocMgr();
+    if (commStats) {
       const LDOMHandle& om = locMgr->getOMHandle();
       CmiUInt8 myLbId = 0;
       if (!locMgr->lookupID(CkArrayIndex1D(thisIndex), myLbId))
         CkAbort("section_migrate: lookupID failed for local root element %d", thisIndex);
       myLbId = locMgr->lbObjID(myLbId);
-      std::unordered_set<CmiUInt8> expectedIds;
-      for (int i = 0; i < numElems; i++) {
-        if (!isMember(i)) continue;
-        CmiUInt8 memberId = 0;
-        if (locMgr->lookupID(CkArrayIndex1D(i), memberId)) {
-          expectedIds.insert(locMgr->lbObjID(memberId));
-        }
-      }
+      std::unordered_set<CmiUInt8> idsAfter = knownMemberIds(locMgr);
       int sz = lbmgr->GetCommDataSz();
       std::vector<LDCommData> comm(sz);
       if (sz > 0) lbmgr->GetCommData(comm.data());
@@ -479,24 +492,29 @@ public:
                 CkAbort("section_migrate: round %d wrong dest omID", r);
               if (!recorded.insert(dests[k].objID()).second)
                 CkAbort("section_migrate: round %d duplicate ObjID in LD_OBJLIST_MSG", r);
-              if (expectedIds.find(dests[k].objID()) == expectedIds.end())
+              if (idsAfter.find(dests[k].objID()) == idsAfter.end())
                 CkAbort("section_migrate: round %d unexpected ObjID in LD_OBJLIST_MSG", r);
             }
-            if ((size_t)len == expectedIds.size()) foundFullRecord = true;
+            bool hasAllBefore = true;
+            for (CmiUInt8 id : idsBefore)
+              if (recorded.find(id) == recorded.end()) hasAllBefore = false;
+            if (hasAllBefore) foundFullRecord = true;
           }
         }
       }
       int expectedMembers = 0;
       for (int i = 0; i < numElems; i++)
         if (isMember(i)) expectedMembers++;
-      // The record lists exactly the members whose ids this process knows; a
-      // process may not have heard of every member yet (doc/internals/section-trees.md).
+      // The record lists the members whose ids this process knew at the send:
+      // all those known before it, none unknown after it. A process may not
+      // have heard of every member yet (doc/internals/section-trees.md).
       if (!foundFullRecord){
-        CkAbort("section_migrate: round %d: LD_OBJLIST_MSG does not match the %zu known members", r, expectedIds.size());
+        CkAbort("section_migrate: round %d: no LD_OBJLIST_MSG lists the %zu members known before the send (%zu after)",
+                r, idsBefore.size(), idsAfter.size());
       }
       // In one process every member's id is known.
-      if (CkNumNodes() == 1 && (int)expectedIds.size() != expectedMembers){
-        CkAbort("section_migrate: round %d: %zu of %d member ids known", r, expectedIds.size(), expectedMembers);
+      if (CkNumNodes() == 1 && (int)idsAfter.size() != expectedMembers){
+        CkAbort("section_migrate: round %d: %zu of %d member ids known", r, idsAfter.size(), expectedMembers);
       }
     }
 #endif

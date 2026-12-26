@@ -258,6 +258,12 @@ Since beta1:
   consecutively (#4531). Crashes after one of two bound arrays, or all
   its elements by a broadcast of ckDestroy, was destroyed (#4460).
 
+- Fixed: a synchronous ckNew of a chare array (and CkDynCreateArray)
+  called off PE 0 now aborts with a message naming the remedy. In a
+  production build, a call from another process, or calls on several
+  PEs of one process at once, could give the new array a collection
+  number already in use, so its elements got another array's ids.
+
 - Fixed, zero-copy: a message leak per nocopy send between processes
   (#4281); a registration leak per post message (#4285); nocopypost
   entry methods on singleton chares now compile (#4277); a [threaded]
@@ -279,7 +285,26 @@ Since beta1:
   the old PE was never freed (#4619). charmxi now rejects [nokeep] on
   an entry method that a when waits for and that takes a message: the
   when body deletes the message. A message kept in scope across a later
-  when is still freed twice after a migration (#4623).
+  when is still freed twice after a migration (#4623). An element that
+  has a [reductiontarget] call with an array parameter buffered for a
+  when no longer crashes when it migrates or restarts from disk
+  (#4635). The message of each reduction delivered to an SDAG entry is
+  now freed; it was leaked. So an array parameter is valid only until
+  the body of its when ends, as for other messages.
+
+- Fixed, reduction targets: one with two array parameters did not
+  compile, or read unset pointers in a when. An [inbox] one that takes
+  a CkReductionMsg* had its message freed twice. charmxi now rejects
+  nocopy, nocopypost and nocopydevice parameters on a [reductiontarget]
+  entry method.
+
+- Fixed, timers: CmiWallTimer, and with it CkWallTimer, uses a steady
+  clock (std::chrono::steady_clock), as classic Converse did. It read
+  the system clock, which steps when NTP sets the time and on macOS
+  under load sometimes read up to tens of milliseconds ahead, so
+  measured loads were short and Ccd timers fired early; its values were
+  also rounded to 238 ns. CmiInitTime still returns the system clock's
+  time at startup (reconverse #434).
 
 - Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
   MPI interop TCP rendezvous port race (#4371); CkIO reads above offset
@@ -287,7 +312,9 @@ Since beta1:
   step counts and restart (#4329); charmxi crash on an entry
   X(CkMigrateMessage*) (#4314); --build-shared links (#4318); the AMPI
   example Cjacobi3D jacobi-get (#4396); CentralPredictor read past its
-  data (#4296).
+  data (#4296). A build with the nolb word (CMK_LBDB_ON=0) compiles; it
+  had not since 2020 (#4650; the classic line has the same fix since
+  8.1.1, #3904).
 
 Runtime (reconverse):
 
@@ -484,6 +511,12 @@ Runtime (reconverse):
   and destroy(cb) detaches the sender before the buffer may be freed.
   CkDyn's persistent device buffers run on the channels' transport.
   Manual: "GPU Channels".
+
+- +gputrace records the kernels that run on NVIDIA GPUs, and how long
+  finished GPU work waits for its hapiAddCallback callback;
+  projections_gpu_rows.py adds them to the run's Projections trace.
+  Projections manual: "GPU Kernels". HAPI_TRACE, whose recording no
+  longer worked, is gone.
 
 - HAPI reports completions per stream: a callback given to
   hapiAddCallback runs once its own stream's work completes, no
@@ -910,10 +943,9 @@ Object ids and element location:
   marker. A restart, on fewer PEs in particular, put an element's
   data into another bound array of the same index when the bound
   arrays had been created from several PEs at once; nothing
-  reported it. Checkpoints written without the marker are read as
-  before; a checkpoint written by this version cannot be restarted by
-  an older one. objid_boundmany checkpoints and restarts on other PE
-  counts (#4267).
+  reported it. A checkpoint written by this version cannot be
+  restarted by an older one. objid_boundmany checkpoints and restarts
+  on other PE counts (#4267).
 
 - A send to an array element from a PE that has not yet processed
   the array manager's creation is held until the manager exists, as
@@ -1151,6 +1183,13 @@ Arrays, reductions, multicast and load balancing:
   list of balancers; internals in doc/internals/diffusion-lb.md;
   tests: lbsweep (1 to 8 processes, -clusters, -graphcheck),
   async_arrival, persistent (region_migrate). (#4566)
+
+- DiffusionLB no longer moves objects between the PEs of a process when
+  no placement is better: with one object or fewer per PE it moved
+  objects at every step (18 to 43 of SpECTRE's 48 or 64 elements on 8 or
+  16 processes of 8 PEs). An object that does not fit on its PE now stays
+  there when that PE is among the least loaded. With more objects per
+  PE, moves that follow noise in the measured loads remain. (#4627)
 
 - TreeLB's +LBNoBackground now drops only the measured background load
   and keeps the load of non-migratable objects, as CentralLB does;
