@@ -196,73 +196,10 @@ inline void _CldNodeEnqueue(int node, void *msg, int infofn) {
 #define _CldEnqueueWithinNode CldEnqueueWithinNode
 #endif
 
-#ifndef CMK_CHARE_USE_PTR
-CkpvExtern(std::vector<void *>, chare_objs);
-#endif
 
 #include <unordered_map>
 typedef std::unordered_map<CmiUInt8, ArrayElement*> ArrayObjMap;
 CkpvExtern(ArrayObjMap, array_objs);
-
-/// A set of "Virtual ChareID"'s
-class VidBlock {
-    enum VidState : uint8_t {FILLED, UNFILLED};
-    VidState state;
-    PtrQ *msgQ;
-    CkChareID actualID;
-    void msgDeliver(envelope *env) {
-        // This was causing sync entry methods not to return properly in some cases
-        //env->setSrcPe(CkMyPe());
-        env->setMsgtype(ForChareMsg);
-        env->setObjPtr(actualID.objPtr);
-        _CldEnqueue(actualID.onPE, env, _infoIdx);
-        CpvAccess(_qd)->create();      
-    }
-  public:
-    VidBlock() ;
-    void send(envelope *env) {
-      if(state==UNFILLED) {
-        msgQ->enq((void *)env);
-      } else {
-        msgDeliver(env);
-      }
-    }
-    void fill(int onPE, void *oPtr) {
-      state = FILLED;
-      actualID.onPE = onPE;
-      actualID.objPtr = oPtr;
-      envelope *env;
-      while(NULL!=(env=(envelope*)msgQ->deq())) {
-        msgDeliver(env);
-      }
-      delete msgQ; msgQ=0;
-    }
-    void *getLocalChare(void) {
-      if (state==FILLED && actualID.onPE==CkMyPe()) 
-          return actualID.objPtr;
-      return NULL;
-    }
-    void *getLocalChareObj(void) {   
-         // returns actual object, different when CMK_CHARE_USE_PTR is false
-      if (state==FILLED && actualID.onPE==CkMyPe()) 
-#ifdef CMK_CHARE_USE_PTR
-          return actualID.objPtr;
-#else
-          return CkpvAccess(chare_objs)[(CmiIntPtr)actualID.objPtr];
-#endif
-      return NULL;
-    }
-    void pup(PUP::er &p) {
-#ifndef CMK_CHARE_USE_PTR
-      int s = 0;
-      if (!p.isUnpacking()) s = state-FILLED;
-      p|s;
-      if (p.isUnpacking()) state = (VidState)(FILLED+s);
-      if (p.isUnpacking()) msgQ = NULL;    // fixme
-      p|actualID;
-#endif
-    }
-};
 
 class CkCoreState;
 

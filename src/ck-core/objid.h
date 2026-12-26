@@ -21,6 +21,11 @@
 //   PAYLOAD, array without bounds (hashed kind, standard layout only):
 //        | HOME KEY (H bits, H fixed per run) | UNIQUE NUMBER (49 - H bits) |
 //
+//   bit   63 62 61 | 60                      33 | 32            0
+//        +---------+----------------------------+----------------+
+//        |  0 1 0  |   HOME KEY (28)            |  SERIAL (33)   |  singleton chare
+//        +---------+----------------------------+----------------+
+//
 //   - COLLECTION is the array's collection number: a dense number handed out on PE 0
 //     when the array is created (CkCreateArray), standard numbers in [1, 2^12) and
 //     wide numbers in [2^12, 2^24). The standard width C can be overridden with
@@ -36,6 +41,9 @@
 // No PE number is stored in the id. The home of an element is computed from the
 // id, or from the index, by CkLocMgr (design: doc/objid64-design.md, section 12 for
 // the wide layout).
+//
+// A singleton chare's home is (home key % CkNumPes()); see cksingleton.h and
+// doc/internals/object-ids.md, section 8.
 
 #ifndef CMK_OBJID_COLLECTION_BITS
 #define CMK_OBJID_COLLECTION_BITS 12
@@ -67,11 +75,14 @@ class ObjID {
           COLLECTION_BITS      = CMK_OBJID_COLLECTION_BITS,
           TYPE_TAG_BITS        = CMK_OBJID_TYPE_TAG_BITS,
           WIDE_PAYLOAD_BITS    = CMK_OBJID_WIDE_PAYLOAD_BITS,
-          WIDE_COLLECTION_BITS = CMK_OBJID_WIDE_COLLECTION_BITS
+          WIDE_COLLECTION_BITS = CMK_OBJID_WIDE_COLLECTION_BITS,
+          SINGLETON_KEY_BITS    = 28,
+          SINGLETON_SERIAL_BITS = 33
         };
         enum tags : CmiUInt8 {
           TAG_STANDARD = 0,
-          TAG_WIDE     = 1
+          TAG_WIDE     = 1,
+          TAG_SINGLETON = 2
         };
         enum masks : CmiUInt8 {
           PAYLOAD_MASK         = ((1ULL << PAYLOAD_BITS) - 1),
@@ -79,7 +90,8 @@ class ObjID {
           TYPE_TAG_MASK        = (((1ULL << TYPE_TAG_BITS) - 1) << (64 - TYPE_TAG_BITS)),
           WIDE_PAYLOAD_MASK    = ((1ULL << WIDE_PAYLOAD_BITS) - 1),
           WIDE_COLLECTION_MASK = (((1ULL << WIDE_COLLECTION_BITS) - 1) << WIDE_PAYLOAD_BITS),
-          WIDE_TAG             = (TAG_WIDE << (64 - TYPE_TAG_BITS))
+          WIDE_TAG             = (TAG_WIDE << (64 - TYPE_TAG_BITS)),
+          SINGLETON_TAG        = (TAG_SINGLETON << (64 - TYPE_TAG_BITS))
         };
         /// Collection numbers: standard arrays take [1, STANDARD_LIMIT), wide arrays
         /// [STANDARD_LIMIT, WIDE_LIMIT), so a program with many wide arrays never
@@ -90,7 +102,9 @@ class ObjID {
           // A build with C >= 24 (an AMPI build with -DCMK_OBJID_COLLECTION_BITS=29)
           // has no room above the standard range; wide numbers then start at 1 and
           // are told apart from standard ones by the tag alone.
-          WIDE_FIRST     = (STANDARD_LIMIT < WIDE_LIMIT) ? STANDARD_LIMIT : 1
+          WIDE_FIRST     = (STANDARD_LIMIT < WIDE_LIMIT) ? STANDARD_LIMIT : 1,
+          SINGLETON_KEY_LIMIT    = (1ULL << SINGLETON_KEY_BITS),
+          SINGLETON_SERIAL_LIMIT = (1ULL << SINGLETON_SERIAL_BITS)
         };
 
         ObjID(): id(0) {}
@@ -110,6 +124,16 @@ class ObjID {
                      (unsigned long long)collection, (unsigned long long)eid,
                      wide ? "wide" : "standard");
         }
+
+        /// The id of a singleton chare (tag 010); both parts must be below their limits.
+        static ObjID singleton(const CmiUInt8 key, const CmiUInt8 serial) {
+            return ObjID(SINGLETON_TAG | (key << SINGLETON_SERIAL_BITS) | serial);
+        }
+        inline bool isSingleton() const { return (id & TYPE_TAG_MASK) == SINGLETON_TAG; }
+        inline CmiUInt8 getSingletonKey() const {
+            return (id & ~TYPE_TAG_MASK) >> SINGLETON_SERIAL_BITS;
+        }
+        inline CmiUInt8 getSingletonSerial() const { return id & (SINGLETON_SERIAL_LIMIT - 1); }
 
         /// Wide layout (tag 001)?
         inline bool isWide() const { return (id & TYPE_TAG_MASK) == WIDE_TAG; }
@@ -145,4 +169,13 @@ inline bool operator!=(ObjID lhs, ObjID rhs) {
 } // end namespace ck
 
 PUPbytes(ck::ObjID)
+
+// The objPtr of a singleton chare's CkChareID is its id. A pointer (a main
+// chare's or a group branch's handle) has 000 in the type tag bits.
+static_assert(sizeof(void*) == sizeof(CmiUInt8), "singleton chare ids need 64-bit pointers");
+/// The id a handle's objPtr holds, or 0 if it is not a singleton chare's.
+inline CmiUInt8 CkSingletonId(const void* objPtr) {
+  const CmiUInt8 v = (CmiUInt8)(uintptr_t)objPtr;
+  return ck::ObjID(v).isSingleton() ? v : 0;
+}
 #endif // OBJID_H

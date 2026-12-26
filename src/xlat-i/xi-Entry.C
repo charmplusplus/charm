@@ -490,7 +490,7 @@ void Entry::genChareDefs(XStr& str) {
                "called with delegation managers\");\n";
       } else {
         str << "    int destPE=CkChareMsgPrep(" << params << ");\n";
-        str << "    if (destPE!=-1) impl_dmgr->ChareSend(ckDelegatedPtr(),"
+        str << "    impl_dmgr->ChareSend(ckDelegatedPtr(),"
             << params << ",destPE);\n";
       }
       str << "  } else {\n";

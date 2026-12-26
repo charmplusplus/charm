@@ -5,6 +5,7 @@
 #include "ckdyn-impl.h"
 #include "register.h"
 #include "ckcheckpoint.h"
+#include "cksingleton.h"
 #include "LBManager.h"
 #include "spanningTree.h"
 #include "conv-ccs.h"
@@ -26,7 +27,6 @@
 #endif
 
 CkpvExtern(int, _currentChareType);
-CkpvExtern(std::vector<void *>, chare_objs);
 
 /* readonly */ CkGroupID _ckdynMgrGID;
 /* readonly */ extern CProxy_ckcallback_group _ckcallbackgroup;
@@ -167,22 +167,11 @@ static ArrayElement *localArrayElem(int aid, int ndims, const int *index) {
 static Chare *localChare(const CkDynTarget *t) {
   switch (t->kind) {
     case CKDYN_MAINCHARE:
-      /* main chares are not in chare_objs (init.C builds them with chare index -1) */
       if (t->u.chare.pe != CkMyPe()) return nullptr;
       return (Chare *)_mainTable[_chareTable[t->chare_idx]->mainChareType()]->getObj();
     case CKDYN_CHARE:
       if (t->u.chare.pe != CkMyPe()) return nullptr;
-#ifndef CMK_CHARE_USE_PTR
-    {
-      /* out of range after a restart on a different PE count, which does not
-         restore singleton chares */
-      CmiIntPtr idx = (CmiIntPtr)t->u.chare.ptr;
-      if (idx < 0 || (size_t)idx >= CkpvAccess(chare_objs).size()) return nullptr;
-      return (Chare *)CkpvAccess(chare_objs)[idx];
-    }
-#else
-      return (Chare *)t->u.chare.ptr;
-#endif
+      return CkSingletonLocal(CkSingletonId(t->u.chare.ptr));
     case CKDYN_GROUP:
     case CKDYN_ARRAYMAP:
       return (Chare *)CkLocalBranch(gidOf(t->u.group.gid));

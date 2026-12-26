@@ -16,6 +16,7 @@ Initial version by Orion Sky Lawlor, olawlor@acm.org, 2/8/2002
 #include "cksection.h"
 #include "conv-ccs.h" /*for CcsDelayedReply struct*/
 #include "charm.h"
+#include "objid.h"
 #include "ckarrayindex.h"
 #include "register.h"
 
@@ -157,7 +158,10 @@ public:
 	    case isendChare:
 	    case sendChare:
 	      return (d.chare.ep == other.d.chare.ep &&
-		  d.chare.id.onPE == other.d.chare.id.onPE &&
+		  // a singleton chare's onPE is a hint; its id is in objPtr
+		  ((CkSingletonId(d.chare.id.objPtr) | CkSingletonId(other.d.chare.id.objPtr)) != 0
+		     ? d.chare.id.objPtr == other.d.chare.id.objPtr
+		     : d.chare.id.onPE == other.d.chare.id.onPE) &&
 		  d.chare.hasRefnum == other.d.chare.hasRefnum &&
 		  d.chare.refnum == other.d.chare.refnum);
 	    case isendGroup:

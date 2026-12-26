@@ -10,6 +10,7 @@ clients, including the rest of Charm++, are actually C++.
 #include "trace.h"
 
 #include "pathHistory.h"
+#include "cksingleton.h"
 
 #if CMK_LBDB_ON
 #include "LBManager.h"
@@ -19,21 +20,11 @@ clients, including the rest of Charm++, are actually C++.
 #include <atomic>
 #include <climits>
 
-#ifndef CMK_CHARE_USE_PTR
-#include <map>
-CkpvDeclare(std::vector<void *>, chare_objs);
 #if CMK_ERROR_CHECKING
 CkpvExtern(void *, _nokeepMsgInFlight);  // see CkFreeMsg (msgalloc.C)
 CkpvExtern(int, _nokeepEpInFlight);
 #endif
-CkpvDeclare(std::vector<int>, chare_types);
-CkpvDeclare(std::vector<VidBlock *>, vidblocks);
 CksvExtern(ObjNumRdmaOpsMap, pendingZCOps);
-
-typedef std::map<int, CkChareID>  Vidblockmap;
-CkpvDeclare(Vidblockmap, vmap);      // remote VidBlock to notify upon deletion
-CkpvDeclare(int, currentChareIdx);
-#endif
 
 CkpvDeclare(void *, _ckCurrentMsg);  // see CkCurrentMessage (charm++.h)
 CkpvDeclare(int, _ckCurrentEp);
@@ -102,8 +93,6 @@ CkpvDeclare(ArrayObjMap, array_objs);
 using ObjectStack = std::vector<Chare *>;
 CkpvDeclare(ObjectStack, runningObjs);
 
-VidBlock::VidBlock() { state = UNFILLED; msgQ = new PtrQ(); _MEMCHECK(msgQ); }
-
 int CMessage_CkMessage::__idx=-1;
 int CMessage_CkArgMsg::__idx=0;
 int CkIndex_Chare::__idx;
@@ -114,34 +103,27 @@ extern int _defaultObjectQ;
 
 void _initChareTables()
 {
-#ifndef CMK_CHARE_USE_PTR
-          /* chare and vidblock table */
-  CkpvInitialize(std::vector<void *>, chare_objs);
-  CkpvInitialize(std::vector<int>, chare_types);
-  CkpvInitialize(std::vector<VidBlock *>, vidblocks);
-  CkpvInitialize(Vidblockmap, vmap);
-  CkpvInitialize(int, currentChareIdx);
-  CkpvAccess(currentChareIdx) = -1;
-#endif
+  CkpvInitialize(ck::singleton::PeState, _singletons);
 
   CkpvInitialize(ObjectStack, runningObjs);
   CkpvInitialize(ArrayObjMap, array_objs);
 }
 
+// A singleton chare's handle holds the id of the chare whose constructor is
+// running if this base is part of it; any other object's holds its address.
+void Chare::ckSetHandle() {
+  const ck::singleton::Constructing &c = CkpvAccess(_singletons).constructing;
+  char *at = (char *)this;
+  thishandle.onPE = CkMyPe();
+  thishandle.objPtr = c.id != 0 && at >= c.lo && at < c.hi ? (void *)(uintptr_t)c.id : this;
+}
+
 //Charm++ virtual functions: declaring these here results in a smaller executable
 Chare::Chare(void) : myRec(nullptr) {
-  thishandle.onPE=CkMyPe();
-  thishandle.objPtr=this;
+  ckSetHandle();
   this->ckInitialized=true;
 #if CMK_ERROR_CHECKING
   magic = CHARE_MAGIC;
-#endif
-#ifndef CMK_CHARE_USE_PTR
-     // for plain chare, objPtr is actually the index to chare obj table
-  if (CkpvAccess(currentChareIdx) >= 0) {
-    thishandle.objPtr=(void*)(CmiIntPtr)CkpvAccess(currentChareIdx);
-  }
-  chareIdx = CkpvAccess(currentChareIdx);
 #endif
 #if CMK_OBJECT_QUEUE_AVAILABLE
   if (_defaultObjectQ)  CkEnableObjQ();
@@ -149,8 +131,7 @@ Chare::Chare(void) : myRec(nullptr) {
 }
 
 Chare::Chare(CkMigrateMessage* m) : myRec(nullptr) {
-  thishandle.onPE=CkMyPe();
-  thishandle.objPtr=this;
+  ckSetHandle();
   this->ckInitialized=false;
 #if CMK_ERROR_CHECKING
   magic = 0;
@@ -176,40 +157,16 @@ Chare::~Chare() {
     CkpvAccess(_ckDestroyLaterPending).erase(this);
   CkPostObjectGone(this);  // a post transfer in flight aborts; its posts and waiting messages go
 
-#ifndef CMK_CHARE_USE_PTR
-/*
-  if (chareIdx >= 0 && chareIdx < CpvAccess(chare_objs).size() && CpvAccess(chare_objs)[chareIdx] == this) 
-*/
-  if (chareIdx != -1)
-  {
-    CmiAssert(CkpvAccess(chare_objs)[chareIdx] == this);
-    CkpvAccess(chare_objs)[chareIdx] = NULL;
-    Vidblockmap::iterator iter = CkpvAccess(vmap).find(chareIdx);
-    if (iter != CkpvAccess(vmap).end()) {
-      CkChareID *pCid = (CkChareID *)
-        _allocMsg(DeleteVidMsg, sizeof(CkChareID));
-      int srcPe = iter->second.onPE;
-      *pCid = iter->second;
-      envelope *ret = UsrToEnv(pCid);
-      ret->setVidPtr(iter->second.objPtr);
-      ret->setSrcPe(CkMyPe());
-      CmiSetHandler(ret, _charmHandlerIdx);
-      CmiSyncSendAndFree(srcPe, ret->getTotalsize(), (char *)ret);
-      CpvAccess(_qd)->create();
-      CkpvAccess(vmap).erase(iter);
-    }
-  }
-#endif
+  if (const CmiUInt8 id = CkSingletonId(thishandle.objPtr)) CkSingletonDestroyed(id, this);
 }
 
 void Chare::pup(PUP::er &p)
 {
   p(thishandle.onPE);
-  thishandle.objPtr=(void *)this;
-#ifndef CMK_CHARE_USE_PTR
-  p(chareIdx);
-  if (chareIdx != -1) thishandle.objPtr=(void*)(CmiIntPtr)chareIdx;
-#endif
+  if (CkSingletonId(thishandle.objPtr) != 0) thishandle.onPE = CkMyPe();
+  else thishandle.objPtr=(void *)this;
+  int unused = -1;  // was the chare table index; keeps the checkpoint format
+  p(unused);
   p(ckInitialized);
 #if CMK_ERROR_CHECKING
   p(magic);
@@ -258,7 +215,8 @@ static void CkChareThreadListener_free(CkThreadListener *l) {
 
 /// This method is called before starting a [threaded] entry method.
 void Chare::CkAddThreadListeners(CthThread th, void *msg) {
-  CthSetThreadID(th, thishandle.onPE, (int)(((char *)thishandle.objPtr)-(char *)0), 0);
+  const CmiUInt8 id = CkSingletonId(thishandle.objPtr);  // both halves: two homes' serials can be equal
+  CthSetThreadID(th, thishandle.onPE, (int)(((char *)thishandle.objPtr)-(char *)0), (int)(id >> 32));
   traceAddThreadListeners(th, UsrToEnv(msg));
 
   auto *l = new CkChareThreadListener(this);
@@ -610,36 +568,8 @@ void *CkLocalNodeBranch(CkGroupID groupID)
 
 void *CkLocalChare(const CkChareID *pCid)
 {
-	int pe=pCid->onPE;
-	if (pe<0) { //A virtual chare ID
-		if (pe!=(-(CkMyPe()+1)))
-			return NULL;//VID block not on this PE
-#ifdef CMK_CHARE_USE_PTR
-		VidBlock *v=(VidBlock *)pCid->objPtr;
-#else
-		// Out of range after a restart on a different PE count; empty if the
-		// chare was deleted.
-		CmiIntPtr idx = (CmiIntPtr)pCid->objPtr;
-		if (idx < 0 || (size_t)idx >= CkpvAccess(vidblocks).size()) return NULL;
-		VidBlock *v=CkpvAccess(vidblocks)[idx];
-		if (v == NULL) return NULL;
-#endif
-		return v->getLocalChareObj();
-	}
-	else
-	{ //An ordinary chare ID
-		if (pe!=CkMyPe())
-			return NULL;//Chare not on this PE
-#ifdef CMK_CHARE_USE_PTR
-		return pCid->objPtr;
-#else
-		// Out of range after a restart on a different PE count, which does
-		// not restore singleton chares.
-		CmiIntPtr idx = (CmiIntPtr)pCid->objPtr;
-		if (idx < 0 || (size_t)idx >= CkpvAccess(chare_objs).size()) return NULL;
-		return CkpvAccess(chare_objs)[idx];
-#endif
-	}
+	const CmiUInt8 id = CkSingletonId(pCid->objPtr);
+	return id != 0 ? CkSingletonLocal(id) : NULL;
 }
 
 CkpvDeclare(char**,Ck_argv);
@@ -900,24 +830,17 @@ void CkCreateChare(int cIdx, int eIdx, void *msg, CkChareID *pCid, int destPE)
   CkAssert(cIdx == _entryTable[eIdx]->chareIdx);
   envelope *env = UsrToEnv(msg);
   _CHECK_USED(env);
-  if(pCid == 0) {
-    env->setMsgtype(NewChareMsg);
-  } else {
+  env->setMsgtype(NewChareMsg);
+  CmiUInt8 id = 0;  // no handle wanted: the constructing PE mints the id
+  if(pCid != 0) {
+    // The hint: this PE, the id's home, as a negative number because the chare
+    // may be anywhere (CkOrigin needs a chare's own PE, for example).
+    id = CkSingletonReserve();
     pCid->onPE = (-(CkMyPe()+1));
-    //  pCid->magic = _GETIDX(cIdx);
-    pCid->objPtr = (void *) new VidBlock();
-    _MEMCHECK(pCid->objPtr);
-    env->setMsgtype(NewVChareMsg);
-    env->setVidPtr(pCid->objPtr);
-#ifndef CMK_CHARE_USE_PTR
-    CkpvAccess(vidblocks).push_back((VidBlock*)pCid->objPtr);
-    int idx = CkpvAccess(vidblocks).size()-1;
-    pCid->objPtr = (void *)(CmiIntPtr)idx;
-    env->setVidPtr((void *)(CmiIntPtr)idx);
-#endif
+    pCid->objPtr = (void *)(uintptr_t)id;
   }
+  env->setVidPtr((void *)(uintptr_t)id);
   env->setEpIdx(eIdx);
-  env->setByPe(CkMyPe());
   env->setSrcPe(CkMyPe());
   CmiSetHandler(env, _charmHandlerIdx);
   _TRACE_CREATION_1(env);
@@ -968,16 +891,7 @@ void CkCreateLocalGroup(CkGroupID groupID, int epIdx, envelope *env)
   CkpvAccess(_currentGroup) = groupID;
   CkpvAccess(_currentGroupRednMgr) = env->getRednMgr();
 
-#ifndef CMK_CHARE_USE_PTR
-  int callingChareIdx = CkpvAccess(currentChareIdx);
-  CkpvAccess(currentChareIdx) = -1;
-#endif
-
   _invokeEntryNoTrace(epIdx,env,obj); /* can't trace groups: would cause nested begin's */
-
-#ifndef CMK_CHARE_USE_PTR
-  CkpvAccess(currentChareIdx) = callingChareIdx;
-#endif
 
   // this enables other PEs to access this object via
   // ckLocalBranchOther, and schedules pending dependencies
@@ -1005,16 +919,7 @@ void CkCreateLocalNodeGroup(CkGroupID groupID, int epIdx, envelope *env)
 //  store nodegroup into _currentNodeGroupObj
   CkpvAccess(_currentNodeGroupObj) = obj;
 
-#ifndef CMK_CHARE_USE_PTR
-  int callingChareIdx = CkpvAccess(currentChareIdx);
-  CkpvAccess(currentChareIdx) = -1;
-#endif
-
   _invokeEntryNoTrace(epIdx,env,obj);
-
-#ifndef CMK_CHARE_USE_PTR
-  CkpvAccess(currentChareIdx) = callingChareIdx;
-#endif
 
   CkpvAccess(_currentNodeGroupObj) = NULL;
 
@@ -1159,18 +1064,6 @@ Chare *CkAllocateChare(int objId) {
   return obj;
 }
 
-static inline void *_allocNewChare(envelope *env, int &idx)
-{
-  int chareIdx = _entryTable[env->getEpIdx()]->chareIdx;
-  auto *tmp = CkAllocateChare(chareIdx);
-#ifndef CMK_CHARE_USE_PTR
-  CkpvAccess(chare_objs).push_back(tmp);
-  CkpvAccess(chare_types).push_back(chareIdx);
-  idx = CkpvAccess(chare_objs).size()-1;
-#endif
-  return tmp;
-}
-
 // Method returns true if one or more group dependencies are unsatisfied
 inline bool isGroupDepUnsatisfied(CkCoreState *ck, envelope *env) {
   int groupDepNum = env->getGroupDepNum();
@@ -1186,97 +1079,27 @@ inline bool isGroupDepUnsatisfied(CkCoreState *ck, envelope *env) {
   return false;
 }
 
+// The message holds the id its sender reserved for the chare, or 0.
 static void _processNewChareMsg(CkCoreState *ck,envelope *env)
 {
   if(isGroupDepUnsatisfied(ck, env))
     return;
-  if(ck)
-    ck->process(); // ck->process() updates mProcessed count used in QD
-  int idx;
-  auto *obj = _allocNewChare(env, idx);
-#ifndef CMK_CHARE_USE_PTR
-  CkpvAccess(currentChareIdx) = idx;
-#endif
-  _invokeEntry(env->getEpIdx(),env,obj);
-  if(ck)
-    _STATS_RECORD_PROCESS_CHARE_1();
-}
-
-void CkCreateLocalChare(int epIdx, envelope *env)
-{
-  env->setEpIdx(epIdx);
-  _processNewChareMsg(NULL, env);
-}
-
-static void _processNewVChareMsg(CkCoreState *ck,envelope *env)
-{
-  if(isGroupDepUnsatisfied(ck, env))
-    return;
   ck->process(); // ck->process() updates mProcessed count used in QD
-  int idx;
-  auto *obj = _allocNewChare(env, idx);
-  CkChareID *pCid = (CkChareID *)
-      _allocMsg(FillVidMsg, sizeof(CkChareID));
-  pCid->onPE = CkMyPe();
-#ifndef CMK_CHARE_USE_PTR
-  pCid->objPtr = (void*)(CmiIntPtr)idx;
-#else
-  pCid->objPtr = obj;
-#endif
-  // pCid->magic = _GETIDX(_entryTable[env->getEpIdx()]->chareIdx);
-  envelope *ret = UsrToEnv(pCid);
-  ret->setVidPtr(env->getVidPtr());
-  int srcPe = env->getByPe();
-  ret->setSrcPe(CkMyPe());
-  CmiSetHandler(ret, _charmHandlerIdx);
-  CmiSyncSendAndFree(srcPe, ret->getTotalsize(), (char *)ret);
-#ifndef CMK_CHARE_USE_PTR
-  // register the remote vidblock for deletion when chare is deleted
-  CkChareID vid;
-  vid.onPE = srcPe;
-  vid.objPtr = env->getVidPtr();
-  CkpvAccess(vmap)[idx] = vid;    
-#endif
-  CpvAccess(_qd)->create();
-#ifndef CMK_CHARE_USE_PTR
-  CkpvAccess(currentChareIdx) = idx;
-#endif
-  _invokeEntry(env->getEpIdx(),env,obj);
+  const int type = _entryTable[env->getEpIdx()]->chareIdx;
+  Chare *obj = CkAllocateChare(type);
+  const CmiUInt8 id = CkSingletonPlaced((CmiUInt8)(uintptr_t)env->getVidPtr(), obj, type);
+  {
+    CkSingletonConstruction constructing(id, obj, type);
+    _invokeEntry(env->getEpIdx(),env,obj);
+  }
   _STATS_RECORD_PROCESS_CHARE_1();
 }
 
 /************** Receive: Chares *************/
 
-#ifndef CMK_CHARE_USE_PTR
-// The entry that id names in a per-PE singleton chare table (chare_objs for a
-// chare's own id, kind "slot"; vidblocks for the virtual id ckNew returns,
-// kind "virtual id"), for a message to entry epIdx. Aborts if the entry is out of range (a restart
-// restores singleton chares and virtual ids only on the PE count of the
-// checkpoint, CkRestartMain) or empty (the chare was deleted).
-template <class T>
-static T *_singletonEntry(const std::vector<T *> &table, void *id, int epIdx,
-                          const char *kind)
-{
-  CmiIntPtr idx = (CmiIntPtr)id;
-  // A negative idx converts to a size_t past any table size.
-  if ((size_t)idx >= table.size())
-    CkAbort("Message to entry %s of singleton chare %s, %s %ld on PE %d, which "
-            "does not exist here (%zu entries): singleton chares are not restored "
-            "by a restart on a different number of PEs.\n",
-            _entryTable[epIdx]->name, _chareTable[_entryTable[epIdx]->chareIdx]->name,
-            kind, (long)idx, CkMyPe(), table.size());
-  if (table[idx] == NULL)
-    CkAbort("Message to entry %s of singleton chare %s, %s %ld on PE %d, which "
-            "no longer exists: it was deleted.\n",
-            _entryTable[epIdx]->name, _chareTable[_entryTable[epIdx]->chareIdx]->name,
-            kind, (long)idx, CkMyPe());
-  return table[idx];
-}
-#endif
-
 // The object on this PE that a chare message for entry epIdx is delivered
-// to; objPtr is the objPtr of its CkChareID (an index into chare_objs for a
-// plain chare unless CMK_CHARE_USE_PTR). Aborts if there is no such object.
+// to; objPtr is the objPtr of its CkChareID, which is not a singleton chare's
+// id (those: CkSingletonLocal). Aborts if there is no such object.
 static inline void *_localPlainChareObj(int epIdx, void *objPtr)
 {
   int chareIdx = _entryTable[epIdx]->chareIdx;
@@ -1293,62 +1116,24 @@ static inline void *_localPlainChareObj(int epIdx, void *objPtr)
               _entryTable[epIdx]->name, _chareTable[chareIdx]->name);
     return mainObj;
   }
-#ifndef CMK_CHARE_USE_PTR
   if (_chareTable[chareIdx]->chareType == TypeChare)
-    return _singletonEntry(CkpvAccess(chare_objs), objPtr, epIdx, "slot");
-#endif
+    CkAbort("Message to entry %s of singleton chare %s through a handle that holds no "
+            "chare's id (%p): a proxy that was never assigned, or the handle of an "
+            "object that the runtime did not create.\n",
+            _entryTable[epIdx]->name, _chareTable[chareIdx]->name, objPtr);
   return objPtr;
 }
 
-static inline void _processForPlainChareMsg(CkCoreState *ck,envelope *env)
+// obj: the singleton chare, or null for another object.
+static inline void _processForPlainChareMsg(CkCoreState *ck,envelope *env,void *obj)
 {
   if(isGroupDepUnsatisfied(ck, env))
     return;
   ck->process(); // ck->process() updates mProcessed count used in QD
   int epIdx = env->getEpIdx();
-  void *obj = _localPlainChareObj(epIdx, env->getObjPtr());
+  if (obj == NULL) obj = _localPlainChareObj(epIdx, env->getObjPtr());
   _invokeEntry(epIdx,env,obj);
   _STATS_RECORD_PROCESS_MSG_1();
-}
-
-static inline void _processFillVidMsg(CkCoreState *ck,envelope *env)
-{
-  ck->process(); // ck->process() updates mProcessed count used in QD
-#ifndef CMK_CHARE_USE_PTR
-  VidBlock *vptr = CkpvAccess(vidblocks)[(CmiIntPtr)env->getVidPtr()];
-#else
-  VidBlock *vptr = (VidBlock *) env->getVidPtr();
-  _CHECK_VALID(vptr, "FillVidMsg: Not a valid VIdPtr\n");
-#endif
-  CkChareID *pcid = (CkChareID *) EnvToUsr(env);
-  _CHECK_VALID(pcid, "FillVidMsg: Not a valid pCid\n");
-  if (vptr) vptr->fill(pcid->onPE, pcid->objPtr);
-  CmiFree(env);
-}
-
-static inline void _processForVidMsg(CkCoreState *ck,envelope *env)
-{
-  ck->process(); // ck->process() updates mProcessed count used in QD
-#ifndef CMK_CHARE_USE_PTR
-  VidBlock *vptr = _singletonEntry(CkpvAccess(vidblocks), env->getVidPtr(),
-                                   env->getEpIdx(), "virtual id");
-#else
-  VidBlock *vptr = (VidBlock *) env->getVidPtr();
-  _CHECK_VALID(vptr, "ForVidMsg: Not a valid VIdPtr\n");
-#endif
-  _SET_USED(env, 1);
-  vptr->send(env);
-}
-
-static inline void _processDeleteVidMsg(CkCoreState *ck,envelope *env)
-{
-  ck->process(); // ck->process() updates mProcessed count used in QD
-#ifndef CMK_CHARE_USE_PTR
-  VidBlock *vptr = CkpvAccess(vidblocks)[(CmiIntPtr)env->getVidPtr()];
-  delete vptr;
-  CkpvAccess(vidblocks)[(CmiIntPtr)env->getVidPtr()] = NULL;
-#endif
-  CmiFree(env);
 }
 
 /************** Receive: Groups ****************/
@@ -1610,29 +1395,31 @@ void _processHandler(void *converseMsg,CkCoreState *ck)
       if(env->isPacked()) CkUnpackMessage(&env);
       _processNewChareMsg(ck,env);
       break;
-    case NewVChareMsg : // Singleton virtual chare creation message
-      TELLMSGTYPE(CkPrintf("proc[%d]: _processHandler with msg type: NewVChareMsg\n", CkMyPe());)
-      if(env->isPacked()) CkUnpackMessage(&env);
-      _processNewVChareMsg(ck,env);
-      break;
-    case ForChareMsg : // Singeton chare entry method message (non creation)
+    case ForChareMsg : { // Singleton chare entry method message (non creation)
       TELLMSGTYPE(CkPrintf("proc[%d]: _processHandler with msg type: ForChareMsg\n", CkMyPe());)
+      Chare *obj = NULL;
+      if (const CmiUInt8 id = CkSingletonId(env->getObjPtr())) {
+        obj = CkSingletonLocal(id);
+        if (obj == NULL) {  // not processed yet for QD: passed on or held
+          CkSingletonForward(id, env);
+          break;
+        }
+      }
       if(env->isPacked()) CkUnpackMessage(&env);
-      _processForPlainChareMsg(ck,env);
+      _processForPlainChareMsg(ck,env,obj);
       break;
-    case ForVidMsg   : // Singleton virtual chare entry method message (non creation)
-      TELLMSGTYPE(CkPrintf("proc[%d]: _processHandler with msg type: ForVidMsg\n", CkMyPe());)
-      _processForVidMsg(ck,env);
-      break;
-    case FillVidMsg  : // Message sent back from the real chare PE to the virtual chare PE to
-                       // fill the VidBlock (called when the real chare is constructed)
+    }
+    case FillVidMsg  : // Where a singleton chare is: to its home, or from its home to a sender
       TELLMSGTYPE(CkPrintf("proc[%d]: _processHandler with msg type: FillVidMsg\n", CkMyPe());)
-      _processFillVidMsg(ck,env);
+      ck->process();
+      CkSingletonLocationNotice(env);
+      CmiFree(env);
       break;
-    case DeleteVidMsg  : // Message sent back from the real chare PE to the virtual chare PE to
-                         // delete the Vidblock (called when the real chare is deleted by the destructor)
+    case DeleteVidMsg  : // To its home: a singleton chare was deleted
       TELLMSGTYPE(CkPrintf("proc[%d]: _processHandler with msg type: DeleteVidMsg\n", CkMyPe());)
-      _processDeleteVidMsg(ck,env);
+      ck->process();
+      CkSingletonDeathNotice(env);
+      CmiFree(env);
       break;
 
     default:
@@ -1964,7 +1751,9 @@ void _noCldNodeEnqueue(int node, envelope *env)
 #error "Building with Record/Replay support requires tracing support!"
 #endif
 
-static inline int _prepareMsg(int eIdx,void *msg,const CkChareID *pCid)
+// The PE to send msg to. send false: only a preview for a delegation manager,
+// which prepares the message again to send it.
+static inline int _prepareMsg(int eIdx,void *msg,const CkChareID *pCid,bool send=true)
 {
   envelope *env = UsrToEnv(msg);
   _CHECK_USED(env);
@@ -1988,50 +1777,21 @@ static inline int _prepareMsg(int eIdx,void *msg,const CkChareID *pCid)
 #else
   CmiSetHandler(env, _charmHandlerIdx);
 #endif
-  if (pCid->onPE < 0) { //Virtual chare ID (VID)
-    int pe = -(pCid->onPE+1);
-    if(pe==CkMyPe()) {
-#ifndef CMK_CHARE_USE_PTR
-      VidBlock *vblk = _singletonEntry(CkpvAccess(vidblocks), pCid->objPtr, eIdx,
-                                       "virtual id");
-#else
-      VidBlock *vblk = (VidBlock *) pCid->objPtr;
-#endif
-      void *objPtr;
-      if (NULL!=(objPtr=vblk->getLocalChare()))
-      { //A ready local chare
-	env->setObjPtr(objPtr);
-	return pe;
-      }
-      else { //The vidblock is not ready-- forget it
-        vblk->send(env);
-        return -1;
-      }
-    } else { //Valid vidblock for another PE:
-      env->setMsgtype(ForVidMsg);
-      env->setVidPtr(pCid->objPtr);
-      return pe;
-    }
+  env->setObjPtr(pCid->objPtr);
+  if (const CmiUInt8 id = CkSingletonId(pCid->objPtr)) {
+    bool ask = false;
+    const int destPE = CkSingletonDest(id, pCid->onPE, send ? &ask : nullptr);
+    env->setWantsLocation(ask);
+    return destPE;
   }
-  else {
-    env->setObjPtr(pCid->objPtr);
-    return pCid->onPE;
-  }
-}
-
-static inline int _prepareImmediateMsg(int eIdx,void *msg,const CkChareID *pCid)
-{
-  int destPE = _prepareMsg(eIdx, msg, pCid);
-  if (destPE != -1) {
-    envelope *env = UsrToEnv(msg);
-    //criticalPath_send(env);
-#if USE_CRITICAL_PATH_HEADER_ARRAY
-    CK_CRITICALPATH_SEND(env)
-    //CK_AUTOMATE_PRIORITY(env)
-#endif
-    CmiBecomeImmediate(env);
-  }
-  return destPE;
+  // Also a negative Converse destination, such as a broadcast, must not get out.
+  if (pCid->onPE < 0 || pCid->onPE >= CkNumPes())
+    CkAbort("Message to entry %s of chare %s through a handle that holds no chare's id and "
+            "names PE %d of %d: a handle from a checkpoint written by an older Charm++ "
+            "build, or one that was never assigned.\n",
+            _entryTable[eIdx]->name, _chareTable[_entryTable[eIdx]->chareIdx]->name,
+            pCid->onPE, CkNumPes());
+  return pCid->onPE;
 }
 
 void CkSendMsg(int entryIdx, void *msg,const CkChareID *pCid, int opts)
@@ -2048,24 +1808,22 @@ void CkSendMsg(int entryIdx, void *msg,const CkChareID *pCid, int opts)
       CmiAbort("Immediate message is not allowed in Chare!");
 #endif
   int destPE=_prepareMsg(entryIdx,msg,pCid);
-  // Before it traced the creation only if destPE!=-1 (i.e it did not when the
-  // VidBlock was not yet filled). The problem is that the creation was never
-  // traced later when the VidBlock was filled. One solution is to trace the
-  // creation here, the other to trace it in VidBlock->msgDeliver().
   _TRACE_CREATION_1(env);
-  if (destPE!=-1) {
-    CpvAccess(_qd)->create();
-    if (opts & CK_MSG_SKIP_OR_IMM)
-      _noCldEnqueue(destPE, env);
-    else
-      _CldEnqueue(destPE, env, _infoIdx);
-  }
+  CpvAccess(_qd)->create();
+  if (opts & CK_MSG_SKIP_OR_IMM)
+    _noCldEnqueue(destPE, env);
+  else
+    _CldEnqueue(destPE, env, _infoIdx);
   _TRACE_CREATION_DONE(1);
 }
 
 void CkSendMsgInline(int entryIndex, void *msg, const CkChareID *pCid, int opts)
 {
-  void *obj = (pCid->onPE == CkMyPe()) ? _localPlainChareObj(entryIndex, pCid->objPtr) : NULL;
+  void *obj = NULL;
+  if (pCid->onPE == CkMyPe()) {
+    const CmiUInt8 id = CkSingletonId(pCid->objPtr);
+    obj = id != 0 ? CkSingletonLocal(id) : _localPlainChareObj(entryIndex, pCid->objPtr);
+  }
   if (obj != NULL)
   {
 #if CMK_CHARMDEBUG
@@ -2079,7 +1837,7 @@ void CkSendMsgInline(int entryIndex, void *msg, const CkChareID *pCid, int opts)
     _invokeEntryNoTrace(entryIndex,env,obj);
   }
   else {
-    //Not on this PE (or a virtual chare ID): send it normally
+    //Not on this PE (or the id ckNew returned): send it normally
     CkSendMsg(entryIndex, msg, pCid, opts & (~CK_MSG_INLINE));
   }
 }
@@ -2470,7 +2228,7 @@ void CkBroadcastMsgNodeBranch(int eIdx, void *msg, CkGroupID gID, int opts)
 
 //Needed by delegation manager:
 int CkChareMsgPrep(int eIdx, void *msg,const CkChareID *pCid)
-{ return _prepareMsg(eIdx,msg,pCid); }
+{ return _prepareMsg(eIdx,msg,pCid,false); }
 void CkGroupMsgPrep(int eIdx, void *msg, CkGroupID gID)
 { _prepareMsgBranch(eIdx,msg,gID,ForBocMsg); }
 void CkNodeGroupMsgPrep(int eIdx, void *msg, CkGroupID gID)
@@ -2508,63 +2266,6 @@ void CkArrayManagerDeliver(int pe,void *msg, int opts) {
   else
     _skipCldEnqueue(pe, env, _infoIdx);
 }
-
-class ElementDestroyer : public CkLocIterator {
-public:
-        ElementDestroyer(CkLocMgr* mgr_){}
-        void addLocation(CkLocation &loc) {
-	  loc.destroyAll();
-        }
-};
-
-void CkDeleteChares() {
-  int i;
-  int numGroups = CkpvAccess(_groupIDTable)->size();
-
-  // delete all plain chares
-#ifndef CMK_CHARE_USE_PTR
-  for (i=0; i<CkpvAccess(chare_objs).size(); i++) {
-	Chare *obj = (Chare*)CkpvAccess(chare_objs)[i];
-	delete obj;
-	CkpvAccess(chare_objs)[i] = NULL;
-  }
-  for (i=0; i<CkpvAccess(vidblocks).size(); i++) {
-	VidBlock *obj = CkpvAccess(vidblocks)[i];
-	delete obj;
-	CkpvAccess(vidblocks)[i] = NULL;
-  }
-#endif
-
-  // delete all array elements
-  for(i=0;i<numGroups;i++) {
-    IrrGroup *obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();
-    if(obj && obj->isLocMgr())  {
-      CkLocMgr *mgr = (CkLocMgr*)obj;
-      ElementDestroyer destroyer(mgr);
-      mgr->iterate(destroyer);
-    }
-  }
-
-  // delete all groups
-  CmiImmediateLock(CkpvAccess(_groupTableImmLock));
-  for(i=0;i<numGroups;i++) {
-    CkGroupID gID = (*CkpvAccess(_groupIDTable))[i];
-    IrrGroup *obj = CkpvAccess(_groupTable)->find(gID).getObj();
-    if (obj) delete obj;
-  }
-  CmiImmediateUnlock(CkpvAccess(_groupTableImmLock));
-
-  // delete all node groups
-  if (CkMyRank() == 0) {
-    int numNodeGroups = CksvAccess(_nodeGroupIDTable).size();
-    for(i=0;i<numNodeGroups;i++) {
-      CkGroupID gID = CksvAccess(_nodeGroupIDTable)[i];
-      IrrGroup *obj = CksvAccess(_nodeGroupTable)->find(gID).getObj();
-      if (obj) delete obj;
-    }
-  }
-}
-
 
 //------------------- External client support (e.g. Charm4py) ----------------
 

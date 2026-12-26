@@ -227,13 +227,12 @@ class Chare {
     CkObjectMsgQ objQ;                // object message queue
 #endif
     CkLocRec *myRec;
+  private:
+    void ckSetHandle();
   public:
     bool ckInitialized;
 #if CMK_ERROR_CHECKING
     int magic;
-#endif
-#ifndef CMK_CHARE_USE_PTR
-    int chareIdx;                  // index in the chare obj table (chare_objs)
 #endif
     Chare(CkMigrateMessage *m);
     Chare();
@@ -768,16 +767,7 @@ class CProxy_Chare : public CProxy {
 	_ck_cid.onPE=0; _ck_cid.objPtr=0;
 #endif
     }
-#if CMK_ERROR_CHECKING
-    inline void ckCheck(void) const  {   //Make sure this proxy has a value
-#ifdef CMK_CHARE_USE_PTR
-	if (_ck_cid.objPtr==0)
-		CkAbort("Error! This chare proxy has not been initialized!");
-#endif
-    }
-#else
-    inline void ckCheck() const {}
-#endif
+    inline void ckCheck() const {}  // a send checks the handle (ck.C)
     CProxy_Chare(const CkChareID &c) : _ck_cid(c) {}
     CProxy_Chare(const Chare *c) : _ck_cid(c->ckGetChareID()) {}
     const CkChareID &ckGetChareID(void) const {return _ck_cid;}

@@ -244,11 +244,7 @@ void callbackkinds_driver::entryCases(void)
   EPS(callbackkinds_group);
   EPS(callbackkinds_nodegroup);
   EPS(callbackkinds_array);
-#if CMK_CHARE_USE_PTR
-  const bool charePtr = true;
-#else
-  const bool charePtr = false;
-#endif
+  const bool charePtr = false;  // a chare's handle holds its id
 
   // Chare.
   std::vector<int> atChare = callbackkinds_one(P, charePe);

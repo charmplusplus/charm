@@ -50,9 +50,6 @@ CkpvExtern(int, _lb_obj_index);  // for lbdb user data for obj index
 #endif                           // CMK_LBDB_ON
 
 CpvExtern(std::vector<NcpyOperationInfo*>, newZCPupGets);  // used for ZC Pup
-#ifndef CMK_CHARE_USE_PTR
-CkpvExtern(int, currentChareIdx);
-#endif
 
 #if CMK_GPU
 #include <deque>
@@ -4404,15 +4401,7 @@ bool CkLocMgr::addElementToRec(CkLocRec* rec, CkArray* mgr, CkMigratable* elt,
   i.locRec = rec;
   i.chareType = _entryTable[ctorIdx]->chareIdx;
 
-#ifndef CMK_CHARE_USE_PTR
-  int callingChareIdx = CkpvAccess(currentChareIdx);
-  CkpvAccess(currentChareIdx) = -1;
-#endif
-
   const bool alive = rec->invokeEntry(elt, ctorMsg, ctorIdx, true);
-#ifndef CMK_CHARE_USE_PTR
-  CkpvAccess(currentChareIdx) = callingChareIdx;
-#endif
   if (!alive) return false;
 
 #if CMK_OUT_OF_CORE

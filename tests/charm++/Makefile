@@ -28,6 +28,7 @@ DIRS = \
   io_post_tag \
   io_serveread \
   groupdep_creator \
+  singleton_ids \
   sparse \
   sparse-coro \
   reductionTesting \

@@ -1412,8 +1412,7 @@ void TraceProjections::messageRecv(char *env, int pe)
   int msgType = e->getMsgtype();
   int ep = e->getEpIdx();
 #if 0
-  if (msgType==NewChareMsg || msgType==NewVChareMsg
-          || msgType==ForChareMsg || msgType==ForVidMsg
+  if (msgType==NewChareMsg || msgType==ForChareMsg
           || msgType==BocInitMsg || msgType==NodeBocInitMsg
           || msgType==ForBocMsg || msgType==ForNodeBocMsg)
     ep = e->getEpIdx();

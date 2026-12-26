@@ -466,8 +466,8 @@ typedef struct CkDynArrayOpts {
 
 #define CKDYN_PE_ANY (-1)
 
-/* *out receives a virtual chare id (pe < 0) usable for sends and callbacks at once;
- * hooks.construct receives the real id. Both name the same chare. */
+/* *out receives the chare's id with pe < 0 (not placed yet), usable for sends and callbacks
+ * at once; hooks.construct receives the same id with the chare's PE. */
 void CkDynCreateChare       (int chare_idx, int on_pe, CkDynMsg *ctor, CkDynTarget *out);   /* on_pe CKDYN_PE_ANY: seed balancer */
 /* A constrained group (branches on a PE list only) is a group whose constructor
  * message carries CKDYN_MSG_CONSTRAINED and the PE list as its last slot. */

@@ -112,10 +112,10 @@ void envelope::pup(PUP::er &p) {
 	p((char*)getPrioPtr(),getPrioBytes());
 	p((char*)getGroupDepPtr(),getGroupDepSize());
 	switch(getMsgtype()) {
-	case NewChareMsg: case NewVChareMsg: 
-	case ForChareMsg: case ForVidMsg: case FillVidMsg:
+	case NewChareMsg: case ForChareMsg: case FillVidMsg: case DeleteVidMsg:
 		p((char *)&(type.chare.ptr),sizeof(void *));
 		p(type.chare.forAnyPe);
+		p(type.chare.bype);
 		break;
 	case NodeBocInitMsg: case BocInitMsg: case ForNodeBocMsg: case ForBocMsg:
 		p|type.group.g;
