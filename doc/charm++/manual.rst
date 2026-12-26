@@ -12494,9 +12494,15 @@ the transport does:
   before it returns, as at ``AtSync`` (Device Memory, Migration). An element
   that owns a device region and that the balancer migrates at a step it did
   not join (it had not called ``AtSync`` or ``AtSync(0)`` when the balancer
-  ordered the move; also under ``+LBAsync``) aborts (cell M122): join the step,
-  make the region host memory, or give the region to a group or nodegroup
-  owner. Deleting an origin, alone or with its array, while one of its
+  ordered the move; also under ``+LBAsync``) aborts (cell M122), unless the
+  move leaves from the element's own ``ReadyMigrate(true)``: an element that
+  closes its window with ``ReadyMigrate(false)`` before its device work on
+  the region, and calls ``ReadyMigrate(true)`` once that work is done, may
+  be moved there, since a move the balancer ordered while the window was
+  closed waits for that call. The ``ReadyMigrate(true)`` says that the
+  device work is done; the runtime system cannot check it. Otherwise join
+  the step, make the region host memory, or give the region to a group or
+  nodegroup owner. Deleting an origin, alone or with its array, while one of its
   device transfers has not completed (its ``.local`` or ``.done`` has not
   fired) aborts (cell M123): the runtime system still waits for its stream
   or copies its data. Each device put costs two copies between host and device
@@ -12504,8 +12510,10 @@ the transport does:
   costs).
 - **Migration.** An array element owner, and an origin that holds no direct
   attachment, migrate at any time, except an owner of a device region that
-  the balancer moves at a step it did not join (cell M122, "Device regions"
-  above). A migration then waits (a hold) while the element has a counter
+  the balancer moves at a step it did not join, which is moved only from its
+  own ``ReadyMigrate(true)`` after its device work on the region (cell M122,
+  "Device regions" above; the runtime system cannot check that the work is
+  done). A migration then waits (a hold) while the element has a counter
   action that has fired and not started, or is queued at the counter's
   priority; while its own gets wait for their replies (and a reply's copy
   into device memory); while a copy between host and device memory of one

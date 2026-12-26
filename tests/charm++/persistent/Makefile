@@ -9,7 +9,7 @@ GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
 
 PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
 	region_arraygone region_migrate region_contents region_holds region_ready region_device region_async \
-	region_msgdestroy region_pairs
+	region_msgdestroy region_pairs region_safepoint
 
 all: $(PROGS)
 
@@ -158,6 +158,15 @@ region_pairs.decl.h: region_pairs.ci
 region_pairs.o: region_pairs.C region_pairs.decl.h
 	$(CHARMC) -c region_pairs.C
 
+region_safepoint: region_safepoint.o
+	$(CHARMC) -language charm++ -o $@ region_safepoint.o -module CommonLBs
+
+region_safepoint.decl.h: region_safepoint.ci
+	$(CHARMC) region_safepoint.ci
+
+region_safepoint.o: region_safepoint.C region_safepoint.decl.h
+	$(CHARMC) -c region_safepoint.C
+
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
 ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
 MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
@@ -175,7 +184,7 @@ REINSERT_GET_MSG = deleted, and a new element made at its index, before the get 
 GROUP_DIRECT_MSG = does not cover it: it holds attachments of direct targets
 MSG_DEVICE_PTR_MSG = with a host region, device memory needs a stream, and under +region_messages
 ORIGIN_GONE_MSG = have not completed \[combo M123\]: their .local or .done had not fired
-REMEDY_M122_MSG = \[combo M24\]. .*is refused there too \[combo M122\]
+REMEDY_M122_MSG = \[combo M24\]. .*is refused there too unless the move leaves from its own ReadyMigrate(true) \[combo M122\]
 UNJOINED_DEVICE_MSG = which owns a region of device memory, at a load-balancing step it did not join .* \[combo M122\]
 NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
 NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
@@ -350,6 +359,12 @@ endif
 #                             regions' when the owner migrated after its
 #                             origins' array was destroyed; -device: the
 #                             region is a device region (mock device)
+#   region_safepoint +p2      (+region_messages) an owner of a device region
+#                             that did not join the step leaves from its own
+#                             ReadyMigrate(true) (M122): its move parked at
+#                             the order, by a posted move (-posted), after
+#                             a hold (-hold), or held after it left
+#                             (-hold-after)
 #   refusals: a target used by another origin, a chare origin named by
 #     ckNew, migration outside a step, a region made in ckAboutToMigrate, a
 #     nodegroup origin, every use after a checkpoint restart (and a new setup
@@ -425,6 +440,10 @@ ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate origin-after +region_messages )
 	$(call expect_abort,region_async,-gate=origin-gone-get,$(ORIGIN_GONE_MSG),+region_messages)
 	$(call expect_abort,region_async,-gate=self-gone,$(ORIGIN_GONE_MSG),+region_messages)
+	TESTRUN_PROCS=1 $(call run, ./region_safepoint +p2 $(STEP) $(MSGOPT) )
+	TESTRUN_PROCS=1 $(call run, ./region_safepoint +p2 -posted $(STEP) +LBAsync $(MSGOPT) )
+	TESTRUN_PROCS=1 $(call run, ./region_safepoint +p2 -hold $(STEP) $(MSGOPT) )
+	TESTRUN_PROCS=1 $(call run, ./region_safepoint +p2 -hold-after $(STEP) $(MSGOPT) )
 ifeq ($(MSGMODE),)
 	$(call expect_abort,region_bound,bound_owner_absent_device,$(REMEDY_M122_MSG),$(STEP) +LBAsync)
 endif

@@ -424,14 +424,24 @@ void CkPersistentInit(char** argv);
 // for an owner whose targets other objects hold, at a step resumed on every
 // PE together (LBManager::syncResumeStep); under +region_messages, also an
 // owner whose targets all go by messages and an origin with no attachment,
-// at any time, except an owner of a device region that the balancer moves at
-// a step it did not join (M122). At such a step, or for such a migration outside one, raises
+// at any time (an owner of a device region that the balancer moves at a step
+// it did not join, only from its own safe point: CkPersistentDeparts, M122).
+// At such a step, or for such a migration outside one, raises
 // a migration hold of rec while the element has transfers, actions, rounds,
 // gets or (outside a step) a destroy in progress (emigrate then defers the
 // migration). toPe: the destination, which names the refusal's cell. absent:
 // the arrays whose element of rec did not join the step with a blocking
-// AtSync, when that is why atSync is false.
-void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* absent = nullptr, int nAbsent = 0);
+// AtSync, when that is why atSync is false. atSafePoint: the move leaves from
+// the element's own ReadyMigrate(true) (CkLocMgr::emigrate), which the text
+// of a refusal without the option reads.
+void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* absent = nullptr, int nAbsent = 0,
+                               bool atSafePoint = false);
+// CkLocMgr::emigrate, once the element's migration holds are released and the
+// move departs: under +region_messages an owner of a region of device memory
+// that the balancer moves at a step it did not join aborts, unless the move
+// leaves from its own safe point (atSafePoint: its ReadyMigrate(true) let a
+// move parked by its closed window go; cell M122).
+void CkPersistentDeparts(CkLocRec* rec, int toPe, bool atSafePoint);
 // Whether this PE has an owner whose targets other objects hold: its balancer
 // then resumes the step on every PE together (LBManager::stepSyncBit).
 bool CkPersistentStepNeedsSync();

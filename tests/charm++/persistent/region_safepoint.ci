@@ -1,0 +1,36 @@
+mainmodule region_safepoint {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_E eProxy;
+  readonly CProxy_J jProxy;
+  readonly CProxy_Wr wProxy;
+  readonly int mode;
+
+  initnode void setUp(void);
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void eReady();
+    entry void jResumed(int pe);
+    entry void eArrived(int pe);
+  };
+
+  // the owner of the device region, which does not join the step
+  array [1D] E {
+    entry E();
+    entry void start();
+    entry void poll();
+    entry void landed(CkDataMsg *m);
+  };
+
+  // joins the step, so that the balancer runs
+  array [1D] J {
+    entry J();
+    entry void start();
+  };
+
+  // -hold: the origin on PE 1, not migratable
+  array [1D] Wr {
+    entry Wr();
+    entry void takeTarget(CkTarget t);
+  };
+};

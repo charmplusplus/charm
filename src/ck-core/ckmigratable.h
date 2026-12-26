@@ -213,11 +213,9 @@ public:
   bool AtSyncStepJoinWaited() const { return lbJoinWaited; }
   // The balancer's last order to migrate this element (CkLocRec::recvMigrate,
   // CkLocMgr::noteLBOrder): whether it had joined the step then (AtSync() or
-  // AtSync(0); -1: no order yet), and whether its window was closed
-  // (ReadyMigrate(false)), so that the move leaves at its own safe point.
-  // Read at the departure (cell M122, ckpersistent.C); a new order replaces it.
+  // AtSync(0); -1: no order yet). Read at the departure (cell M122,
+  // CkPersistentDeparts); a new order replaces it.
   int8_t lbOrderJoined = -1;
-  bool lbOrderAtSafePoint = false;
 
   // This element is in a load balancing step, or stopped waiting for one to
   // be agreed: state a disk checkpoint does not save, so one waits until no
