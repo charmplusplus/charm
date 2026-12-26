@@ -100,9 +100,12 @@ static void growCache()
 
 /****************************** Messages ******************************/
 
-// A notice of mtype about id, to pe; at: the PE a FillVidMsg names. A disk
-// checkpoint and a rescale point wait for the notices on their way to a home,
-// which count as migrations do (ckcheckpoint.C).
+// What a home still has to learn counts as a migration in progress, which a
+// disk checkpoint and a rescale point wait for (ckcheckpoint.C): the location of
+// a chare, from CkSingletonReserve until located() or, for a chare that has died,
+// its location notice; and a death, from the notice's send until it is handled.
+
+// A notice of mtype about id, to pe; at: the PE a FillVidMsg names.
 static void sendNotice(int mtype, int pe, CmiUInt8 id, int at)
 {
   envelope* env = UsrToEnv(_allocMsg(mtype, 0));
@@ -111,7 +114,6 @@ static void sendNotice(int mtype, int pe, CmiUInt8 id, int at)
   env->setSrcPe(CkMyPe());
   CmiSetHandler(env, _charmHandlerIdx);
   CpvAccess(_qd)->create();
-  if (CkSingletonHome(id) == pe) CkMigrationStarted();
   CmiSyncSendAndFree(pe, env->getTotalsize(), (char*)env);
 }
 
@@ -140,6 +142,7 @@ static void located(Entry* e, int pe)
 {
   const CmiUInt8 id = e->id;
   e->pe = pe;
+  CkMigrationFinished();
   std::vector<envelope*>* held = e->held;
   e->held = nullptr;
   if (held == nullptr) return;
@@ -216,11 +219,12 @@ void CkSingletonLocationNotice(envelope* env)
     if (c.id == id) c.pe = pe;  // else displaced since: the next message asks again
     return;
   }
-  CkMigrationFinished();
   Entry* e = table().find(id);
   if (e == nullptr) CkAbort("Singleton chare placed on PE %d is unknown at its home PE %d\n", pe, CkMyPe());
-  if (e->pe == Entry::DEAD) table().erase(e);  // the death notice came first
-  else located(e, pe);
+  if (e->pe == Entry::DEAD) {  // the death notice came first
+    table().erase(e);
+    CkMigrationFinished();
+  } else located(e, pe);
 }
 
 void CkSingletonDeathNotice(envelope* env)
@@ -246,6 +250,7 @@ CmiUInt8 CkSingletonReserve()
 {
   const CmiUInt8 id = mint();
   table().insert(id)->pe = Entry::NOT_PLACED;
+  CkMigrationStarted();
   return id;
 }
 
@@ -298,7 +303,9 @@ void CkSingletonDestroyed(CmiUInt8 id, Chare* base)
   if (state().constructing.id == id) state().constructing = Constructing();
   const bool atHome = e->pe != Entry::NOT_HOME;
   table().erase(e);
-  if (!atHome) sendNotice(DeleteVidMsg, CkSingletonHome(id), id, CkMyPe());
+  if (atHome) return;
+  CkMigrationStarted();
+  sendNotice(DeleteVidMsg, CkSingletonHome(id), id, CkMyPe());
 }
 
 size_t CkSingletonEntries() { return table().size(); }
@@ -306,7 +313,8 @@ size_t CkSingletonEntries() { return table().size(); }
 /****************************** Checkpoint ******************************/
 
 // This PE's singleton chares, and the locations it keeps as a home. A chare
-// not constructed yet is not saved: its creation message is not either.
+// not constructed yet is not saved: its creation message is not either. The
+// checkpoint waits for those whose creator has a handle (CkSingletonReserve).
 void CkPupChareData(PUP::er& p)
 {
   // Up to 9.0 the data began with the size of a table, which is not negative.

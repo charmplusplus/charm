@@ -80,7 +80,7 @@ struct PeState {
   CmiUInt8 nextSerial = 1;
   // Where chares with another home are, for handles without a PE: direct mapped;
   // a displaced entry costs one more trip through the home, and the cache doubles
-  // when that is frequent.
+  // once a quarter of its size has been displaced, in total, since it last grew.
   struct CacheSlot { CmiUInt8 id = 0; int pe = -1; };  // pe -1: the home was asked
   enum { CACHE_MIN_LOG2 = 10, CACHE_MAX_LOG2 = 16 };
   std::vector<CacheSlot> cache;  // allocated at the first question

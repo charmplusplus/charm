@@ -331,12 +331,16 @@ go directly. So a burst, or messages held before the placement, cause one notice
 per sender. The cache is direct mapped, 1024 slots per PE allocated at the first
 question; it doubles, up to 65536 slots, when more than a quarter of its size
 has been displaced since it last grew. A displaced entry costs one more trip
-through the home and one more notice.
+through the home and one more notice. The count is a total, not a rate, and the
+slots of dead chares stay in use, so a PE that sends to many short-lived chares
+through `ckNew`'s handles reaches the largest size (1 MB) in the end.
 
 **Death.** `~Chare` erases the entry; if the PE is not the home it sends a death
 notice (`DeleteVidMsg`), at which the home erases its own. `CkSingletonDestroyed`
 acts only for a `Chare` base inside the memory of the chare in the table: a copy
-of a chare by value has the same handle. A death notice can reach the home
+of a chare by value has the same handle. A `Chare`-typed subobject that ends
+before its owner (in a `std::optional`, for example) is not supported: its
+destructor removes the owner from the table. A death notice can reach the home
 before the location notice: the home then marks the entry dead, and the location
 notice erases it. A message to a chare whose id is not at the home aborts there
 (`CkSingletonGone`), naming the entry, the chare and the id. Until the death
@@ -354,9 +358,17 @@ from being detected.
 **Checkpoint and restart.** Each PE writes its chares, with their ids and types,
 and the locations it keeps as a home (`CkPupChareData`), also when it has none:
 the directory may hold an earlier checkpoint. A chare that is not constructed yet
-is not written, and neither is its creation message. The notices on their way to
-a home count as migrations in progress (`CkMigrationStarted`), so the checkpoint
-waits for them, and a rescale point does too. The number of keys used so far is
+is not written, and neither is its creation message. A checkpoint therefore waits
+until no home has anything left to learn, and a rescale point does too: these
+count as migrations in progress (`CkMigrationStarted`) from `ckNew` until the
+home has the chare's location, and from the send of a death notice until the
+home has handled it. A creation with a null `CkChareID*` is not counted: no home
+waits for it. So the checkpoint has the chares whose handles were obtained before
+it started; a program that keeps creating or deleting chares while the checkpoint
+is being written is outside this guarantee (manual: a checkpoint is taken at a
+synchronization point), and can postpone it for as long as it does so. A
+singleton class with another polymorphic base before `Chare` can be used, but not
+checkpointed: the restore calls `pup` through the start of the object. The number of keys used so far is
 at the end of the `RO` file; a restart, on any number of PEs, takes its `base`
 above it, so the chares it creates have ids that no earlier run used, also those
 created during the restore (a main chare's or singleton chare's migration

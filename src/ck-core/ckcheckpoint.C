@@ -297,8 +297,9 @@ public:
       {
         migrationWaitReported = true;
         CkPrintf("Checkpoint> waiting for %lld migrations in progress (array elements "
-                 "migrating, or zero-copy post messages waiting for their buffers or in "
-                 "flight); the checkpoint is written once none is.\n", started - finished);
+                 "migrating, zero-copy post messages waiting for their buffers or in "
+                 "flight, or singleton chares being created or deleted); the checkpoint "
+                 "is written once none is.\n", started - finished);
       }
       CcdCallFnAfter(recount, nullptr, migrationWaitDelayMs);
       migrationWaitDelayMs = std::min(2.0 * migrationWaitDelayMs, 100.0);
