@@ -1012,6 +1012,7 @@ jobs:
             relink.script \
             src/scripts/commitid.sh \
             src/scripts/testrun \
+            tests/site/weekly.sh \
             .github/ci/run-tests.sh
 
   # AMPI tier: TCharm and AMPI on reconverse, with migratable threads and

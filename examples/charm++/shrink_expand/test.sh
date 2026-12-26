@@ -48,11 +48,18 @@ waitfor "server: ready"
 waitfor "Server port = "
 port=$(sed -n 's/.*Server port = \([0-9][0-9]*\).*/\1/p' "$out" | head -1)
 npes=$(sed -n 's/^server: ready, \([0-9][0-9]*\) PEs.*/\1/p' "$out")
+# The client runs here. Under a launcher (a site run inside a batch
+# allocation) the server may be on another node, so use the address it prints.
+host=127.0.0.1
+if [ -n "$TESTRUN_LAUNCHER" ]; then
+  h=$(sed -n 's/.*Server IP = \([0-9.][0-9.]*\),.*/\1/p' "$out" | head -1)
+  [ -n "$h" ] && host=$h
+fi
 rc=0
 # expect <pattern> <client arguments...>: the reply line must match pattern.
 expect() {
   pattern=$1; shift
-  line=$(./client 127.0.0.1 "$port" "$@")
+  line=$(./client "$host" "$port" "$@")
   echo "$line"
   if ! echo "$line" | grep -q "$pattern"; then
     echo "test.sh: client $*: expected a reply matching '$pattern'"; rc=1
@@ -78,7 +85,7 @@ rescale)
   ;;
 supersede)
   rescales=1
-  ./client 127.0.0.1 "$port" rescale "$npes" all 60 > client1.out &
+  ./client "$host" "$port" rescale "$npes" all 60 > client1.out &
   c1=$!
   waitfor "server: announced 1"
   expect "^client: rescale: CARRIED_OUT seq=2 step=[0-9]* postponements=0: carried out" rescale "$npes" all 60
@@ -105,7 +112,7 @@ rescale-short)
   echo "test.sh: unknown mode $mode"; stop; exit 2
   ;;
 esac
-./client 127.0.0.1 "$port" quit || rc=1
+./client "$host" "$port" quit || rc=1
 i=0
 while kill -0 $spid 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
 if kill -0 $spid 2>/dev/null; then echo "test.sh: server did not exit after quit; killing it"; stop; rc=1; fi
