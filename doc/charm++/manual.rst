@@ -15037,9 +15037,14 @@ run of one process, refuses the request.
   at the step while one is on a PE that it removes, or while one exists
   that was created from there with an id (``CProxy_X::ckNew`` that returns
   a proxy).
-- Sections. The request is refused while a section delegated to
-  ``CkMulticastMgr`` exists anywhere in the job. Remove PEs before the
-  program builds sections.
+- Sections. An array section that was created and delegated on PE 0 is kept,
+  with its reduction client, and the runtime builds its multicast tree
+  again. After PEs were removed, a member's first contribution to the
+  section must follow a multicast to it, from which the member takes its
+  cookie with ``CkGetSectionInfo``; one with an older cookie aborts. A
+  request that removes PEs is refused while there is a group section, a
+  cross-array section, or a section created on a PE that leaves or that gets
+  a new number (one above a PE that leaves).
 - Groups that depend on the number of PEs at their creation. A group or
   nodegroup can refuse a change of the PEs: it overrides
   ``const char *ckRescaleRefusal() const`` and returns the reason, and a
@@ -15231,8 +15236,8 @@ found:
 - an entry method message that has not been handled, in flight or in a
   queue (``entry method messages``);
 - a quiescence detection in progress (``quiescence detection``);
-- a section delegated to ``CkMulticastMgr`` that was built after the
-  step's own check (``section trees``);
+- a section that cannot be kept (above) and was made after the step's own
+  check (``sections``);
 - an array element on a PE that is to leave, for example one that arrived
   after the step's migrations (``elements on leaving PEs``);
 - a message in one of reconverse's scheduler queues, such as a program's
@@ -15310,7 +15315,7 @@ point; a ``migrateMe`` or a migration hold still in progress there
 postpones it. Exit: a ``CkExit`` that reaches PE 0 while a rescale point
 is ordered takes effect after it; a request made after the exit has
 started is refused, and one pending at the exit gets no reply. Removing
-PEs: PE 0 stays, no section is delegated to ``CkMulticastMgr``, no entry
+PEs: PE 0 stays, every section is an array section made on PE 0, no entry
 method message or quiescence detection is in progress at the step, and
 the program does not use PE numbers it stored before the rescale. The
 paragraphs above give the details and the checks.
@@ -15365,7 +15370,7 @@ Combinations with other features, in this version:
   the in-memory checkpoint, regions, counters and targets, ``CkChannel``
   and Converse persistent channels. The last three also postpone a
   rescale point ordered with ``CkRescaleOrderPoint``. When PEs are
-  removed, also sections delegated to ``CkMulticastMgr``.
+  removed, also the sections that cannot be kept.
 - Not yet considered, and not supported: every other feature (the
   zero-copy post API and section reductions only as far as the checks
   above go), and the meta-balancer, asynchronous and timer-driven load

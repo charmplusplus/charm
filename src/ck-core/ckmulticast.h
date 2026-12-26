@@ -5,7 +5,9 @@
 #include <functional>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 class mCastEntry;
 struct mCastRoot;
 
@@ -46,6 +48,11 @@ class CkMulticastMgr: public CkDelegateMgr
         /// pupped, like the entries and records.
         std::unordered_map<int, unsigned int> seqTo, seqFrom;
         std::map<std::pair<int, unsigned int>, std::function<void()> > early;
+        /// The records of the sections homed here, and every tree entry on this PE
+        std::vector<mCastRoot *> homes;
+        std::unordered_set<mCastEntry *> entries;
+        mCastEntry *keepEntry(mCastEntry *e) { entries.insert(e); return e; }
+        void setProxyCookie(CkSectionInfo &c, mCastEntry *entry);
         void inOrder(int srcPe, unsigned int seq, std::function<void()> op);
 
     public:
@@ -62,6 +69,10 @@ class CkMulticastMgr: public CkDelegateMgr
 		p|split_size;
 		p|split_threshold;
 	}
+
+        // ------------------------- Rescale (doc/internals/section-trees.md) ------------------------
+        int sectionsRefusingRemoval(const std::vector<char> &keep) const;
+        void rescaleReset();
 
         // ------------------------- Spanning Tree Setup ------------------------
         /// Stuff section member info into CkSectionInfo and call initCookie for the tree building

@@ -150,6 +150,20 @@ define shrinks
 	rm -f shrink.out
 endef
 
+# shrink in $(1) processes, one PE each, with options $(2): exits with a
+# nonzero status and prints $(3).
+define shrinkaborts
+	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./shrink +p$(1) $(2)) > shrink.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat shrink.out; echo "shrink $(2) in $(1) processes: expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(3)" shrink.out; then \
+	  cat shrink.out; echo "shrink $(2) in $(1) processes: abort message missing"; exit 1; \
+	else \
+	  echo "shrink $(2) in $(1) processes aborted as expected (exit $$rc)"; \
+	fi
+	rm -f shrink.out
+endef
+
 # shrink in $(1) processes, one PE each, with options $(3), while $(2) more
 # processes wait to join; it ends with $(4) PEs.
 define expands
@@ -336,7 +350,13 @@ ifneq ($(TESTRUN_PROCS),2)
 	$(call shrinks,4,1 1 1 $(SHRINK_OPTS),1)
 	$(call shrinks,4,2 $(SHRINK_OPTS) +LBPeerDecision +LBScatterThreshold 1,3)
 	$(call shrinks,4,-early 3 1 $(SHRINK_OPTS),2)
-	$(call shrinks,3,-section 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-section 1 $(SHRINK_OPTS),2)
+	$(call shrinks,6,-section 1$(COMMA)4 2 1 $(SHRINK_OPTS),2)
+	$(call shrinks,4,-section -client=3 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-homed=1 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-homed=2 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-groupsection 1 $(SHRINK_OPTS),3)
+	$(call shrinkaborts,3,-stale 1 $(SHRINK_OPTS),the cookie is from before a rescale that removed PEs \[combo P49\])
 	$(call shrinks,3,-fixed 1 $(SHRINK_OPTS),3)
 	$(call shrinks,4,-chare=3 1 $(SHRINK_OPTS),3)
 	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
@@ -349,6 +369,9 @@ ifneq ($(TESTRUN_PROCS),2)
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
 	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)
 	$(call expands,2,3,:1 1 :2 $(EXPAND_OPTS),4)
+	$(call expands,2,3,-section :1 1 :2 $(EXPAND_OPTS),4)
+	$(call expands,3,2,-again 1:1 :1 $(EXPAND_OPTS),4)
+	$(call expands,4,2,-section 1$(COMMA)2:2 $(EXPAND_OPTS),4)
 	$(call expands,1,3,:3 1$(COMMA)2$(COMMA)3 $(EXPAND_OPTS),1)
 	$(call expands,4,2,1$(COMMA)2:2 $(EXPAND_OPTS),4)
 	$(call expands,2,2,:2 +balancer GreedyCentralLB,4)

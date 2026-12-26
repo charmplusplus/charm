@@ -490,7 +490,7 @@ void CkSectionID::operator=(const CkSectionID &sid) {
 // the restart and its reduction numbers start again at 0.
 void CkSectionInfo::pup(PUP::er &p) {
   p((char *)this, sizeof(*this));
-  if (p.isUnpacking() && _inrestart) {
+  if (p.isUnpacking() && _inrestart && !_ckRescaleJoining()) {
     val = NULL;
     redNo = 0;
   }

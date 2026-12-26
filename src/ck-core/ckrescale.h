@@ -123,6 +123,13 @@ void _ckRescaleOrderRequestPoint(const CkCallback &done, const std::vector<char>
 // destroys in progress of the persistent family; device channel ends;
 // Converse persistent channel ends.
 void _ckRescaleRefusedState(int *counts);
+// CkMulticastMgr's sections homed on this PE that a rescale cannot carry over
+// when only the PEs with a nonzero keep stay.
+int CkSectionsRefusingRemoval(const std::vector<char> &keep);
+// On every PE that stays, after a rescale that removed PEs.
+void CkSectionRescaleReset();
+// This PE has just joined and is unpacking the state of the running job.
+bool _ckRescaleJoining();
 // The end of the survivor pass of _initCharm, on every PE.
 void CkRescaleResume();
 

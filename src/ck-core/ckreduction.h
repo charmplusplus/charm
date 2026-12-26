@@ -826,7 +826,6 @@ public:
 struct CkReductionCounts {
   long sent = 0, handled = 0;
   long sectionContributed = 0, sectionReduced = 0;
-  long sectionTrees = 0;  // CkMulticastMgr's tree entries on this PE
 };
 CkpvExtern(CkReductionCounts, _ckReductionCounts);
 // The reduction managers on this PE (groups, arrays, nodegroups) with a round

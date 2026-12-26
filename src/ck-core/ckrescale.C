@@ -50,6 +50,7 @@ struct RescaleStateMsg {
   int resumeEpoch;            // LBManager's
   int lbIndex;                // LBManager's current balancer
   int centralPe;              // +LBCentPE's, in the present numbering
+  int sectionEpoch;           // _ckSectionEpoch
   size_t size;
 };
 
@@ -58,6 +59,8 @@ struct RescaleStateMsg {
 bool g_changes = false;
 bool g_removes = false;
 bool g_leaves = false;  // ... this one among them
+std::vector<char> g_keep;  // the PEs that stay, if g_removes
+bool g_joining = false;    // _ckRescaleJoining
 
 int g_oldNode = 0, g_oldCount = 0;       // set at each point
 int g_startNode = -1, g_startCount = 0;  // set at the first point that changes the PEs
@@ -107,7 +110,7 @@ const char *const kCheckNames[] = {"reduction rounds", "reduction messages",
                                    "regions and channels",
                                    "entry method messages",
                                    "quiescence detection",
-                                   "section trees",
+                                   "sections",
                                    "elements on leaving PEs",
                                    "held array messages"};
 const int kCheckEntries = sizeof(kCheckKinds) / sizeof(kCheckKinds[0]);
@@ -134,7 +137,7 @@ void pointCheck(long *v) {
   v[8] = g_changes ? (long)qd->getCreated() : 0;
   v[9] = g_changes ? (long)qd->getProcessed() : 0;
   v[10] = g_changes && qd->active();
-  v[11] = g_removes ? r.sectionTrees : 0;
+  v[11] = g_removes ? CkSectionsRefusingRemoval(g_keep) : 0;
   // One can have arrived after the step counted them.
   char what[128];
   long buffered = 0;
@@ -171,6 +174,7 @@ int CkRescaleWaiting() { return CmiRescaleWaiting(); }
 
 int _ckRescaleGroupNode() { return g_groupNode >= 0 ? g_groupNode : _ckRescaleStartNode(); }
 int _ckRescaleOldNode() { return g_oldNode; }
+bool _ckRescaleJoining() { return g_joining; }
 bool _ckRescaleMoved() { return g_startNode >= 0; }
 int _ckRescaleStartNode() { return g_startNode >= 0 ? g_startNode : CmiMyNode(); }
 int _ckRescaleStartCount() { return g_startNode >= 0 ? g_startCount : CmiNumNodes(); }
@@ -249,6 +253,7 @@ void _ckRescalePointHandler(void *msg) {
   // One PE per process: a PE's number is its process's.
   const int left = std::count(keep.begin(), keep.end(), 0);
   g_removes = left > 0;
+  if (g_removes) g_keep = keep;
   g_changes = left > 0 || joining > 0;
   g_leaves = left > 0 && !keep[CmiMyNode()];
   g_oldNode = CmiMyNode();
@@ -288,6 +293,7 @@ static void sendState() {
     m->resumeEpoch = LBManager::Object() != nullptr ? LBManager::Object()->resumeEpoch() : 0;
     m->lbIndex = LBManager::Object() != nullptr ? LBManager::Object()->currentLB() : 0;
     m->centralPe = _lb_args.central_pe();
+    m->sectionEpoch = _ckSectionEpoch;
     m->size = s.size();
     PUP::toMem p(m + 1, PUP::er::IS_CHECKPOINT);
     pupState(p);
@@ -335,11 +341,12 @@ void _ckRescaleStateHandler(void *msg) {
   g_startNode = m->startNode;
   g_startCount = m->startCount;
   _lb_args.central_pe() = m->centralPe;
-  _inrestart = true;
+  _ckSectionEpoch = m->sectionEpoch;
+  _inrestart = g_joining = true;
   PUP::fromMem p(m + 1, PUP::er::IS_CHECKPOINT);
   pupState(p);
   CkAssert(p.size() == m->size);
-  _inrestart = false;
+  _inrestart = g_joining = false;
   if (CkSyncBarrier::object() != nullptr) CkSyncBarrier::object()->setEpoch(m->barrierEpoch);
 #if CMK_LBDB_ON
   if (LBManager::Object() != nullptr) LBManager::Object()->rescaleJoined(m->resumeEpoch, m->lbIndex);
@@ -352,6 +359,7 @@ void _ckRescaleStateHandler(void *msg) {
 }
 
 void CkRescaleResume() {
+  const bool removed = g_removes;
   g_changes = g_removes = g_leaves = false;
   const bool joined = CmiRescaleFirstPass() == CmiRescalePass();
   if (CmiRescaleMembershipChanged()) {
@@ -378,6 +386,7 @@ void CkRescaleResume() {
     g_waitingDone.rescaleRenumber();
   }
   CkReductionRescaleReset();
+  if (removed) CkSectionRescaleReset();
   g_notices = 1;
   CkLocationRescaleReset();
   if (CkMyPe() == 0 && CmiRescaleKeptNodes() < CkNumPes()) sendState();

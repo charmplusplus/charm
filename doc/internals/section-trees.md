@@ -131,13 +131,34 @@ seeds with the order switched off; with 40 rounds, 10 of 20). The same test cove
 while sub-section results are arriving, a client set from inside an inline
 client, and the load balancer's record of a multicast sent off home.
 
-A no-op rescale (`rescale.md`) keeps every section. A rescale that removes
-PEs is refused at its load balancing step while any tree entry exists
-([feature-combinations.md](feature-combinations.md), P49). To support it,
-the records and root entries homed on a leaving PE must move, and the
-forwarding order (`seqTo`, `seqFrom`, `early`), which is keyed by PE number,
-must be reset: after a renumbering a survivor's `seqTo` no longer matches
-the home's `seqFrom` for its new number.
+## Rescale
+
+A rescale (`rescale.md`) in which every PE stays, or that only adds PEs,
+leaves the sections as they are: no PE gets a new number. After one that
+removes PEs, `rescaleReset` runs on every PE that stays. Nothing is in flight
+then: the vote at the rescale point has found no section contribution open
+and no entry method message (entries 2 and 6). It
+
+- frees every tree entry except the current root entries, whose children and
+  local members it clears, and sets `needRebuild` to 2, so that the section's
+  next multicast builds a tree over the PEs of now. The root entry keeps the
+  member list, the reduction number and the client, whose PE is renumbered;
+- clears `seqTo` and `seqFrom`, which are keyed by PE number;
+- adds 1 to `_ckSectionEpoch`, the number of rescales that removed PEs. A PE
+  that joins gets the number from PE 0.
+
+A proxy's cookie stays valid because the home keeps its number and its
+records. `sectionsRefusingRemoval` counts the sections for which that is not
+so, and the request is refused at its step ([combo P49],
+[feature-combinations.md](feature-combinations.md)): the home leaves, or gets
+a new number because a PE with a lower one leaves. PE 0 does neither. Group
+sections, whose member list is PE numbers, and cross-array sections are
+refused as well.
+
+A member's cookie names a tree entry that is gone. The cookie holds the epoch
+it was made in, and `contribute` aborts when that is not the present one: the
+first contribution to a section after PEs were removed follows a multicast.
+Later contributions need none.
 
 The proxy itself holds the manager's group id, not a pointer to a branch
 (`CProxy::ckDelegatedTo` in `charm++.h` looks the calling PE's branch up at

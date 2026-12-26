@@ -30,8 +30,21 @@
  * When a balancing step ends, every Cell calls Demands with a [createhere]
  * entry; they all exist, so none may be created.
  *
- * -section: Main first delegates a section of the Cells to CkMulticastMgr;
- * the first request must be refused for it, and no PE leaves.
+ * -section: Main delegates a section of every second Cell to CkMulticastMgr.
+ * In each iteration, before the balancing step, the last PE multicasts to it
+ * through a readonly proxy, and Main checks the sum the members contribute.
+ *
+ * -again: the last PE multicasts only at the start and after a rescale that
+ * removed PEs; in between the members contribute with the cookies they have.
+ *
+ * -client=<pe>: the section's client is the group's branch there.
+ *
+ * -homed=<pe>: that PE delegates the section instead; -groupsection: Main
+ * delegates a section of a group. The first request must be refused for
+ * either, and no PE leaves.
+ *
+ * -stale: as -section, and after the first rescale the members contribute
+ * without a multicast, which must abort.
  *
  * -fixed: Main creates a group that refuses a change of the PEs
  * (ckRescaleRefusal); the first request must be refused with its reason.
@@ -77,6 +90,8 @@
 /* readonly */ CProxy_Slot slots;
 /* readonly */ int numCells;
 /* readonly */ bool startup;
+/* readonly */ CkGroupID mcastId;
+/* readonly */ CProxySection_Cell sectionProxy;
 
 static const int EXTRAS = 4;  // per PE and round
 static const int DEMANDS = 24;
@@ -101,6 +116,11 @@ static int latesPerRound(int pe) { return pe == 1 && CkNumPes() > 2 ? 1 + MORE_L
 
 static void directReply(void *main, void *m);
 
+class SectionMsg : public CkMcastBaseMsg, public CMessage_SectionMsg {
+public:
+  int it;
+};
+
 class Main : public CBase_Main {
   struct Change {
     std::vector<int> leave;
@@ -121,7 +141,10 @@ class Main : public CBase_Main {
   int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1;
   CProxy_Worker worker;
   bool quiet = false, chain = false, run = false, section = false, fixed = false, early = false, gotEarly = false;
-  CProxySection_Cell sectionProxy;
+  bool again = false, cookiesOld = true;
+  bool stale = false, groupSection = false;
+  int homePe = -1, clientPe = -1;
+  CProxySection_Branch branchSection;
 
   void part() {
     if (--waiting == 0) next();
@@ -154,6 +177,26 @@ public:
         section = true;
         continue;
       }
+      if (!strcmp(m->argv[i], "-again")) {
+        section = again = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-stale")) {
+        section = stale = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-groupsection")) {
+        groupSection = true;
+        continue;
+      }
+      if (!strncmp(m->argv[i], "-client=", 8)) {
+        clientPe = atoi(m->argv[i] + 8);
+        continue;
+      }
+      if (!strncmp(m->argv[i], "-homed=", 7)) {
+        homePe = atoi(m->argv[i] + 7);
+        continue;
+      }
       if (!strncmp(m->argv[i], "-chare=", 7)) {
         workerPe = atoi(m->argv[i] + 7);
         continue;
@@ -173,6 +216,7 @@ public:
     mainProxy = thisProxy;
     numCells = 5 * CkNumPes() + 1;
     cells = CProxy_Cell::ckNew(numCells);
+    mcastId = CProxy_CkMulticastMgr::ckNew();
     branches = CProxy_Branch::ckNew();
     nodeBranches = CProxy_NodeBranch::ckNew();
     extras = CProxy_Extra::ckNew();
@@ -184,7 +228,17 @@ public:
     if (fixed) CProxy_Fixed::ckNew();
     if (section) {
       sectionProxy = CProxySection_Cell::ckNew(cells, 0, numCells - 1, 2);
-      sectionProxy.ckSectionDelegate(CProxy_CkMulticastMgr(CProxy_CkMulticastMgr::ckNew()).ckLocalBranch());
+      sectionProxy.ckSectionDelegate(CProxy_CkMulticastMgr(mcastId).ckLocalBranch());
+      CkCallback cb(CkReductionTarget(Main, sectionSum), thisProxy);
+      if (clientPe >= 0) cb = CkCallback(CkReductionTarget(Branch, sectionSum), branches[clientPe]);
+      CProxy_CkMulticastMgr(mcastId).ckLocalBranch()->setReductionClient(sectionProxy, &cb);
+    }
+    if (homePe >= 0) branches[homePe].makeSection();
+    if (groupSection) {
+      std::vector<int> pes(CkNumPes());
+      for (int pe = 0; pe < CkNumPes(); pe++) pes[pe] = pe;
+      branchSection = CProxySection_Branch(branches.ckGetGroupID(), pes.data(), CkNumPes());
+      branchSection.ckSectionDelegate(CProxy_CkMulticastMgr(mcastId).ckLocalBranch());
     }
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
   }
@@ -261,7 +315,7 @@ public:
     if (it > lastIt) CkAbort("shrink: no reply after 60 iterations\n");
     if (!tooFew && requested == carried && requested < lists.size() && it > 0) request();
     const bool balance = it % 2 == 1;
-    waiting = (balance ? 4 : 3) + (workerPe >= 0);
+    waiting = (balance ? 4 : 3) + (workerPe >= 0) + section;
     if (workerPe >= 0) worker.ping();
     cells.step(it, balance);
     branches.ping(it);
@@ -290,11 +344,27 @@ public:
     if (s != expected)
       CkAbort("shrink: iteration %d: sum %lld, expected %lld\n", it, (long long)s,
               (long long)expected);
-    if (it % 2 == 1) {
-      cells.balance();
-      extras.balance();
-    }
+    if (stale ? carried > 0 : again && !cookiesOld) cells.contributeAgain();
+    else if (section) branches[CkNumPes() - 1].multicast(it);
+    else balanceNow();
+    cookiesOld = false;
     part();
+  }
+
+  void sectionSum(CmiInt8 s) {
+    CmiInt8 expected = 0;
+    for (int i = 0; i < numCells; i += 2) expected += valueAfter(i, it);
+    if (s != expected)
+      CkAbort("shrink: iteration %d: section sum %lld, expected %lld\n", it, (long long)s,
+              (long long)expected);
+    balanceNow();
+    part();
+  }
+
+  void balanceNow() {
+    if (it % 2 == 0) return;
+    cells.balance();
+    extras.balance();
   }
 
   void census(int *n, int len) {
@@ -390,9 +460,9 @@ public:
       requested = 0;
       return;
     }
-    if (section || fixed) {
+    if (homePe >= 0 || groupSection || fixed) {
       if (r.outcome != CK_RESCALE_REFUSED ||
-          !strstr(r.text, section ? "[combo P49]" : "Fixed does not support that: it is fixed"))
+          !strstr(r.text, !fixed ? "[combo P49]" : "Fixed does not support that: it is fixed"))
         CkAbort("shrink: the request was not refused for the section or the group\n");
       expectPes = CkNumPes();
       lists.clear();
@@ -417,6 +487,7 @@ public:
     if (workerPe >= 0) workerPe = CmiRescaleNewNode(workerPe);
     latesOf = now;
     joinedNow = c.join > 0;
+    if (!c.leave.empty()) cookiesOld = true;
   }
 };
 
@@ -425,6 +496,7 @@ static void directReply(void *main, void *m) { ((Main *)main)->replyNow((CkDataM
 class Cell : public CBase_Cell {
   CmiInt8 v, got = 0;
   int it = -1, gotIt = -1;
+  CkSectionInfo cookie;
 
   void done() {
     if (gotIt != it) return;
@@ -440,7 +512,7 @@ public:
   }
   Cell(CkMigrateMessage *) { usesAutoMeasure = false; }
   void UserSetLBLoad() override { setObjTime(1e-3); }
-  void pup(PUP::er &p) { p | v; p | got; p | it; p | gotIt; }
+  void pup(PUP::er &p) { p | v; p | got; p | it; p | gotIt; p | cookie; }
 
   void step(int i, bool) {
     if (i != it + 1) CkAbort("shrink: Cell %d: step %d after %d\n", thisIndex, i, it);
@@ -457,6 +529,17 @@ public:
     done();
   }
   void balance() { AtSync(); }
+  void section(SectionMsg *m) {
+    if (thisIndex % 2 || m->it != it)
+      CkAbort("shrink: Cell %d got the multicast of iteration %d in %d\n", thisIndex, m->it, it);
+    CkGetSectionInfo(cookie, m);
+    delete m;
+    reduce();
+  }
+  void reduce() { CProxy_CkMulticastMgr(mcastId).ckLocalBranch()->contribute(sizeof(v), &v, CkReduction::sum_long_long, cookie); }
+  void contributeAgain() {
+    if (thisIndex % 2 == 0) reduce();
+  }
   void ResumeFromSync() {
     std::vector<int> n(CkNumPes(), 0);
     n[CkMyPe()] = 1;
@@ -600,6 +683,16 @@ public:
     if (CkMyPe() == CkNumPes() - 1) mainProxy.lateNodeMade(CProxy_LateNode::ckNew());
     fresh(CkMyPe(), 0, 0, 1, 2, 3).insert(start, CkMyPe());
     for (int k = 0; k < EXTRAS; k++) extras(round, CkMyPe(), k, 1, 2, 3).insert();
+  }
+  void makeSection() {
+    CProxySection_Cell s = CProxySection_Cell::ckNew(cells, 0, numCells - 1, 2);
+    s.ckSectionDelegate(CProxy_CkMulticastMgr(mcastId).ckLocalBranch());
+  }
+  void sectionSum(CmiInt8 s) { mainProxy.sectionSum(s); }
+  void multicast(int it) {
+    SectionMsg *m = new SectionMsg;
+    m->it = it;
+    sectionProxy.section(m);
   }
   void pingLate() {
     for (CProxy_Late &l : late) l.ping();

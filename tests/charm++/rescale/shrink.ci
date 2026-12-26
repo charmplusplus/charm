@@ -9,12 +9,16 @@ mainmodule shrink {
   readonly CProxy_Slot slots;
   readonly int numCells;
   readonly bool startup;
+  readonly CkGroupID mcastId;
+  readonly CProxySection_Cell sectionProxy;
+  message SectionMsg;
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void next();
     entry void inserted();
     entry void earlyArrived();
     entry [reductiontarget] void sum(CmiInt8 s);
+    entry [reductiontarget] void sectionSum(CmiInt8 s);
     entry [reductiontarget] void census(int n[len], int len);
     entry [reductiontarget] void branchCount(int n);
     entry [reductiontarget] void nodeBranchCount(int n);
@@ -36,6 +40,8 @@ mainmodule shrink {
     entry void step(int it, bool balance);
     entry void recv(int it, CmiInt8 v);
     entry void balance();
+    entry void section(SectionMsg *m);
+    entry void contributeAgain();
   };
   chare Worker {
     entry Worker();
@@ -78,6 +84,9 @@ mainmodule shrink {
     entry void pingLate();
     entry void ping(int it);
     entry void announced(CkDataMsg *m);
+    entry void makeSection();
+    entry [reductiontarget] void sectionSum(CmiInt8 s);
+    entry void multicast(int it);
   };
   nodegroup [migratable] NodeBranch {
     entry NodeBranch();
