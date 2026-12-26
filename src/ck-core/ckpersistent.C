@@ -464,30 +464,14 @@ void sendToObject(const CkObjId& dest, const void* payload, size_t bytes) {
 
 /****************************** message mode ******************************/
 
-// +region_messages (doc/internals/persistent-family.md, Message mode): a
-// target goes by messages when its owner is an array element and it names a
-// counter alone or a region of host memory. Device regions, and owners that
-// never migrate, stay direct.
-inline bool msgMode(int32_t ownerKind, uint32_t regionId, int memKind) {
-  return g_messages && ownerKind == CkObjId::ArrayElement &&
-         (regionId == CkTarget::kNone || memKind != CMI_MEM_DEVICE);
-}
+// +region_messages (doc/internals/persistent-family.md, Message mode): every
+// target of an array element goes by messages, since under the option an
+// array element owns no region of device memory (newRegion aborts, M94).
+// Owners that never migrate stay direct.
+inline bool msgKind(int32_t ownerKind) { return g_messages && ownerKind == CkObjId::ArrayElement; }
 
-// The owner's view of a target it made, naming regionId.
-bool msgRec(const CkPersistentObj* po, uint32_t regionId) {
-  if (!g_messages || po->self.kind != CkObjId::ArrayElement) return false;
-  if (regionId == CkTarget::kNone) return true;
-  auto it = po->regions.find(regionId);
-  return it == po->regions.end() || it->second->kind != CkMem::Device;
-}
-
-// An owner every target of which goes by messages: it may migrate at any time.
-bool msgOwner(const CkPersistentObj* po) {
-  if (!g_messages || po->self.kind != CkObjId::ArrayElement) return false;
-  for (const auto& kv : po->regions)
-    if (kv.second->kind == CkMem::Device) return false;
-  return true;
-}
+// An owner whose targets go by messages: it may migrate at any time.
+inline bool msgOwner(const CkPersistentObj* po) { return msgKind(po->self.kind); }
 
 // A put, signal or get through a target, or a get's reply, after which a
 // put's bytes, or the reply's, follow.
@@ -1960,7 +1944,7 @@ struct CkTargetPath {
     recordEdge(e, t.owner, e->ownerPe, bytes);
     return e;
   }
-  static bool msg(const CkTarget& t) { return msgMode(t.owner.kind, t.regionId, t.conv.memKind); }
+  static bool msg(const CkTarget& t) { return msgKind(t.owner.kind); }
   // The priority of the action of t's counter c, which a put or signal by
   // message carries (Q206): set where the owner makes the target.
   static void setPrio(CkTarget& t, const CkCounterImpl* c) {
@@ -2958,8 +2942,9 @@ int heldBy(const CkPersistentObj* po) {
 // The owner made direct targets for objects other than itself (whose access
 // updates it then waits for); targets in message mode get none.
 bool hasOtherOrigins(const CkPersistentObj* po) {
+  if (msgOwner(po)) return false;
   for (const CkOriginRec& o : po->origins)
-    if (!toSelf(po, o.origin) && !arrayGoneHere(o.origin) && !msgRec(po, o.regionId)) return true;
+    if (!toSelf(po, o.origin) && !arrayGoneHere(o.origin)) return true;
   return false;
 }
 
@@ -3155,19 +3140,18 @@ void sendUpdates(CkPersistentObj* po, double arrived) {
   // those regions' destroys. Required: a message through them that comes
   // after the counter's destroy began needs the counter (handleOwnerData),
   // and regionLanded reads its landed count.
-  for (const auto& kv : po->regions) {
-    if (!msgRec(po, kv.first)) continue;
-    for (uint32_t id : kv.second->counterIds) {
-      auto it = po->counters.find(id);
-      if (it != po->counters.end()) CmiTargetMake(kv.second->conv, CMI_PIECE_ALL, it->second->conv);
-    }
-  }
+  if (msgOwner(po))
+    for (const auto& kv : po->regions)
+      for (uint32_t id : kv.second->counterIds) {
+        auto it = po->counters.find(id);
+        if (it != po->counters.end()) CmiTargetMake(kv.second->conv, CMI_PIECE_ALL, it->second->conv);
+      }
   std::unordered_map<CkObjId, std::vector<AccessItem>, ObjHash, ObjEq> byObj;
   for (const CkOriginRec& o : po->origins) {
+    if (msgOwner(po)) break;  // its origins' transfers find it by message: no update
     // every region and counter its records name has arrived (CkPersistentArrived)
     CkRegionImpl* r = o.regionId != CkTarget::kNone ? po->regions.at(o.regionId) : nullptr;
     CkCounterImpl* c = o.counterId != CkTarget::kNone ? po->counters.at(o.counterId) : nullptr;
-    if (msgRec(po, o.regionId)) continue;  // its transfers find the owner by message
     AccessItem it;
     it.key = keyOf(po->self, o.regionId, o.piece, o.counterId);
     it.conv = CmiTargetMake(r ? r->conv : nullptr, o.piece, c ? c->conv : nullptr);
@@ -3238,9 +3222,9 @@ void handleUpdateAck(const CtlHdr* h) {
 // whose array is not gone (requestCounts).
 std::unordered_map<CkObjId, std::vector<CkTargetKey>, ObjHash, ObjEq> askedOrigins(const CkPersistentObj* po) {
   std::unordered_map<CkObjId, std::vector<CkTargetKey>, ObjHash, ObjEq> byObj;
+  if (msgOwner(po)) return byObj;
   for (const CkOriginRec& o : po->origins)
-    if (!arrayGoneHere(o.origin) && !msgRec(po, o.regionId))
-      byObj[o.origin].push_back(keyOf(po->self, o.regionId, o.piece, o.counterId));
+    if (!arrayGoneHere(o.origin)) byObj[o.origin].push_back(keyOf(po->self, o.regionId, o.piece, o.counterId));
   return byObj;
 }
 

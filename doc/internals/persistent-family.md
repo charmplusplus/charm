@@ -1402,17 +1402,15 @@ Under `+region_messages` (`g_messages`, read in `CkPersistentInit`) the
 transfers of some targets are Charm++ messages instead of Converse
 transfers, so that their owners and origins may migrate at any time
 (feature-combination cells P3, M24, M40; design 10.4, a mode chosen per
-run). The choice is static, made from
-the target alone on both sides: `msgMode` at the origin (owner kind, region
-id, `conv.memKind`), `msgRec` at the owner (owner kind, the region's
-`CkMem`). A target goes by messages when its owner is an array element and
-it names a counter alone or a host region. Under the option an array element
-owns no region of device memory: `newRegion` aborts at its creation (cell
-M94, Kale's decision Q209, until stage S1b), since its host regions would go
-by messages while the device region kept it from migrating outside a step.
-So every target of an array element goes by messages; device regions of
-group branches, nodegroup branches and chares, and all their other targets,
-stay direct.
+run). The choice is static, made from the owner's kind alone on both sides
+(`msgKind`: at the origin from the target's owner, at the owner from its
+record, `msgOwner`): a target goes by messages when its owner is an array
+element. Under the option an array element owns no region of device memory:
+`newRegion` aborts at its creation (cell M94, Kale's decision Q209, until
+stage S1b), since its host regions would go by messages while the device
+region kept it from migrating outside a step. So every target of an array
+element goes by messages; the regions of group branches, nodegroup branches
+and chares, device regions included, and all their targets, stay direct.
 
 **Transport.** `CkTargetPath::enter` branches before `prepare`, so a
 message-mode entry never attaches and never records an LB edge (the array
@@ -1577,7 +1575,7 @@ another PE, M24 under `+LBAsync` or `AtSync(0)`, M40 when an element or a
 bound element did not join the step) and, without the option, names it as the remedy
 (`msgRemedy`; under the option it says that direct attachments are not covered). `CkPersistentPack` lets such a record be packed outside a
 step (`packsAsync` counts it). `hasOtherOrigins`, `askedOrigins` and
-`sendUpdates` ignore message-mode records, so a `msgOwner` asks no counts,
+`sendUpdates` skip a `msgOwner`'s records, so it asks no counts,
 sends no access updates, needs no synchronized resume, has no held arrival,
 and is not `stepArrived` (Q36 and Q41 protect the access updates it does not
 send). Migrations outside a step raise the same `CkLocRec` hold as the step
