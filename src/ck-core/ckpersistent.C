@@ -522,9 +522,20 @@ struct MsgPrio {
   const uint32_t* words = nullptr;
 };
 
+// One message carries at most this many bytes of a put, or of a get's reply
+// (a message's size is an int; 1 KiB for the envelope, the priority and the
+// Converse header).
+constexpr size_t kMsgMaxBytes = (size_t)INT_MAX - sizeof(DataHdr) - 1024;
+
+void checkMsgBytes(size_t n, const char* call) {
+  if (n > kMsgMaxBytes)
+    CkAbort("%s: %zu bytes do not fit in one message under +region_messages [combo M121]: one put or get moves at "
+            "most %zu bytes there. Split the transfer into several, or run without +region_messages\n",
+            call, n, kMsgMaxBytes);
+}
+
 CkDataMsg* newDataMsg(const DataHdr& h, const void* data, size_t n, const char* call, const MsgPrio& prio = {}) {
-  if (n > (size_t)INT_MAX - sizeof(h))
-    CkAbort("%s: %zu bytes do not fit in one message (+region_messages)\n", call, n);
+  checkMsgBytes(n, call);
   int len = (int)(sizeof(h) + n);
   CkDataMsg* m = new (&len, prio.bits) CkDataMsg;
   m->length = len;
@@ -2026,6 +2037,7 @@ struct CkTargetPath {
   static void getMsg(CkTargetCache* e, void* dst, size_t bytes, const CkTarget& t, size_t offset,
                      const CkPutOpts* opts) {
     msgStream(t, opts, "CkGet");
+    checkMsgBytes(bytes, "CkGet");  // its reply carries them
     // sendData would drop the request
     if (arrayGoneHere(t.owner)) getUnanswered(e->obj->self, "whose array is destroyed where the get is issued");
     CkMsgGet g{dst, bytes, nullptr, CkCallback(CkCallback::ignore), e->key};
@@ -3572,7 +3584,7 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* 
     // another object after that is not in it.
     if (po->live > 0 && !rec->getLBMgr()->syncResumeStep() && hasOtherOrigins(po))
       CkAbort("Migration of %s, which owns regions or counters whose targets other objects hold, at a "
-              "load-balancing step that resumes each PE on its own: this PE's request to resume the step on "
+              "load-balancing step that resumes each PE on its own [combo P4]: this PE's request to resume the step on "
               "every PE together did not reach the balancer. Either the element made a target for another "
               "object after its AtSync, when the balancer had read the request (an owner makes no new target "
               "for another object between its AtSync and its migration), or the balancer does not gather "
@@ -3629,10 +3641,10 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync, int toPe, int nAbsent) {
       // target made for another object there would make a held arrival at a
       // step whose resume does not wait for it.
       if (others && !rec->getLBMgr()->syncResumeStep())
-        CkAbort("Migration of %s at a load-balancing step that resumes each PE on its own: it made a target for "
-                "another object in ckAboutToMigrate, so that object could resume with the old access. An owner "
-                "makes no new target for another object between its AtSync and its migration; make it before "
-                "AtSync, in ckJustMigrated or later, or run with +LBSyncResume\n",
+        CkAbort("Migration of %s at a load-balancing step that resumes each PE on its own [combo P4]: it made a "
+                "target for another object in ckAboutToMigrate, so that object could resume with the old access. "
+                "An owner makes no new target for another object between its AtSync and its migration; make it "
+                "before AtSync, in ckJustMigrated or later, or run with +LBSyncResume\n",
                 describe(po->self, b, sizeof(b)));
 #endif
       hold = hold || others;

@@ -1649,7 +1649,9 @@ re-create them at the same index.
 
 **What the mode does not cover.** A message-mode transfer with a stream aborts
 with P35's message. One transfer moves at most `INT_MAX` bytes less the
-`DataHdr` (`newDataMsg` aborts above that), and a large put is copied twice:
+`DataHdr` and 1 KiB for the other headers (`kMsgMaxBytes`; `checkMsgBytes`
+aborts above that with M121's message, in `newDataMsg` for a put and in
+`getMsg` for a get, whose reply carries the bytes), and a large put is copied twice:
 into the message at the origin and into the region at the owner's PE, where
 every put into that owner lands. `CheckRounds` sees only contributions through
 attachments. A rescale (M30) still refuses live regions (stage S4). The

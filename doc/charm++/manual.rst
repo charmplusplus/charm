@@ -12461,9 +12461,9 @@ the transport does:
   origin's has been applied or answered; these counts travel with the owner
   and the origin. A region and its counter may still be destroyed in either
   order without waiting: the counter's destroy completes after the region's.
-- **Size.** One put or get moves at most ``INT_MAX`` bytes less a header of
-  about 100 bytes (just under 2 GiB); a larger one aborts. Split a larger
-  transfer into several.
+- **Size.** One put or get moves at most ``INT_MAX`` bytes less about 1 KiB
+  of headers (just under 2 GiB); a larger one aborts (cell M121). Split a
+  larger transfer into several, or run without the option.
 - **Costs.** Every put is a message carrying its data, copied twice (into the
   message on the origin's PE and into the region on the owner's PE) instead
   of one zero-copy transfer, and every put into an owner lands on that

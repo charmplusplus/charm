@@ -38,6 +38,10 @@
  *                   CkLoop or OpenMP helper, which puts through it (checked in
  *                   error-checking builds; elsewhere the mode says it skips,
  *                   with the expected message)
+ *   msg_too_big     under +region_messages: element 1 puts 2 GiB (malloc'd, never
+ *                   touched) through a target of a 2 GiB region of element 0;
+ *                   aborts before any copy (M121)
+ *   msg_too_big_get the same with a get, which aborts as it is issued (M121)
  *
  * The owner's migration at a load-balancing step (run with +balancer RotateLB
  * +LBSyncResume, which moves both elements to PE 1): element 0 calls AtSync
@@ -240,7 +244,7 @@ enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECT
             DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED,
             HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, READY_MIGRATE_OFF,
             NOT_READY_PUT, DEVICE_NO_DEVICE, DEVICE_NOREG, DEVICE_INFLIGHT, MIGRATE_OWNER_DEVICE,
-            MIGRATE_ORIGIN_GROUP, NMODES };
+            MIGRATE_ORIGIN_GROUP, MSG_TOO_BIG, MSG_TOO_BIG_GET, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
@@ -258,7 +262,7 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked",
                                         "ready_migrate_off", "not_ready_put", "device_no_device",
                                         "device_noreg", "device_inflight", "migrate_owner_device",
-                                        "migrate_origin_group"};
+                                        "migrate_origin_group", "msg_too_big", "msg_too_big_get"};
 // the modes in which both elements call AtSync
 static bool migrationMode(int m) {
   return (m >= NOT_PUPPED && m <= NO_SYNC_RESUME) || m == ATSYNC_ASYNC || (m >= INFLIGHT && m <= NEVER_INSERTED) ||
@@ -276,6 +280,7 @@ static bool msgPassMode(int m) {
 static inline int lastPe() { return CkNumPes() - 1; }
 static const size_t B = 1000;
 static const size_t BIG = 1u << 20;
+static const size_t kHuge = (size_t)1 << 31;  // msg_too_big: above one message's limit (INT_MAX)
 
 // The modes that run under the mock device operations, installed on every
 // process before any region (a build without CUDA or HIP).
@@ -525,7 +530,7 @@ static void notReadyHook(const CkObjId& origin, const CkObjId&) {
 
 class E : public CBase_E {
   std::vector<char> buf, src, dst;
-  CkRegion reg, dreg;
+  CkRegion reg, dreg, hreg;  // hreg: msg_too_big, a region of 2 GiB never touched
   CkCounter ctr, local, ctr2;
   CkTarget tgt, self;
   int destroys = 0;
@@ -633,6 +638,13 @@ public:
     switch (mode) {
       case NO_REGION:
         thisProxy[1].takeTarget(ctr.target(thisProxy[1]));
+        break;
+      case MSG_TOO_BIG:
+      case MSG_TOO_BIG_GET:
+        if (!CkPersistentMessageMode()) CkAbort("region_errors: %s needs +region_messages\n", modeNames[mode]);
+        hreg = CkRegion(malloc(kHuge), kHuge);  // untouched: the transfer aborts before any copy
+        hreg.addPiece(0, kHuge);
+        thisProxy[1].takeTarget(hreg.target(0, thisProxy[1]));
         break;
       case NO_COUNTER:
         thisProxy[1].takeTarget(reg.target(0, thisProxy[1]));
@@ -831,6 +843,8 @@ public:
       }
 #endif
       case GET_PAST: CkGet(dst.data(), 2 * B, tgt); break;
+      case MSG_TOO_BIG: CkPut(tgt, malloc(kHuge), kHuge); break;  // aborts (M121)
+      case MSG_TOO_BIG_GET: CkGet(malloc(kHuge), kHuge, tgt); break;
       case NO_REGION: CkPut(tgt, src.data(), 8); break;
       case NO_COUNTER: CkSignal(tgt); break;
       case TWO_OBJECTS: {

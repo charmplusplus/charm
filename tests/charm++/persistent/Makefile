@@ -158,9 +158,10 @@ MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
 # targets before its origins have the new access
 STEP = +balancer RotateLB
 # tree3-cutoff.json balances within each process at every other step
-SUBTREE_MSG = at a load-balancing step that resumes each PE on its own
-ABOUT_TARGET_MSG = it made a target for another object in ckAboutToMigrate
-LATE_TARGET_MSG = the element made a target for another object after its AtSync
+SUBTREE_MSG = at a load-balancing step that resumes each PE on its own \[combo P4\]
+ABOUT_TARGET_MSG = on its own \[combo P4\]: it made a target for another object in ckAboutToMigrate
+LATE_TARGET_MSG = on its own \[combo P4\]: .*the element made a target for another object after its AtSync
+SIZE_MSG = bytes do not fit in one message under +region_messages \[combo M121\]
 NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
 NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 ORIGIN_MSG = a target can be used only by the origin object it was made for
@@ -526,6 +527,8 @@ test-full: test-pr
 	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -delete-origin-get +region_messages )
 	$(call expect_abort,region_async,-delete-get,deleted before the get reached it (+region_messages) \[combo M120\],+region_messages)
 	$(call expect_abort,region_async,-destroy-get,whose array was destroyed before the get completed (+region_messages) \[combo M120\],+region_messages)
+	$(call expect_abort,region_errors,msg_too_big,$(SIZE_MSG),+region_messages)
+	$(call expect_abort,region_errors,msg_too_big_get,$(SIZE_MSG),+region_messages)
 	$(call expect_abort,region_async,-gone-get,whose array is destroyed where the get is issued (+region_messages) \[combo M120\],+region_messages)
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages )
