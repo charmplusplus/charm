@@ -57,7 +57,7 @@ set(ldb-cxx-sources
 
 set(ldb-h-sources ../ck-ldb/BaseLB.h ../ck-ldb/CentralLBMsg.h
     ../ck-ldb/DiffusionCostModel.h ../ck-ldb/DiffusionFlow.h ../ck-ldb/DiffusionGraph.h ../ck-ldb/DiffusionLB.h ../ck-ldb/DiffusionLBMsg.h
-    ../ck-ldb/DiffusionMetric.h ../ck-ldb/DiffusionSelect.h ../ck-ldb/DiffusionWithin.h
+    ../ck-ldb/DiffusionMetric.h ../ck-ldb/DiffusionPasses.h ../ck-ldb/DiffusionSelect.h ../ck-ldb/DiffusionWithin.h
     ../ck-ldb/DistBaseLB.h ../ck-ldb/DistributedLB.h
     ../ck-ldb/HybridBaseLB.h ../ck-ldb/HybridLBMsg.h
     ../ck-ldb/GreedyCentralLB.h ../ck-ldb/GreedyRefineCentralGPULB.h ../ck-ldb/GreedyRefineCentralLB.h

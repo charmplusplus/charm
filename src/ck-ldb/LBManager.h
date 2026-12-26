@@ -62,13 +62,15 @@ class CkLBArgs
   // DiffusionLB: neighbours per process (chosen by communication; see diffusion-lb.md), the
   // second-order momentum of the rounds (1.0: first order), the imbalance
   // between processes it leaves alone (a fraction of the mean), the share of
-  // a process's migratable load that may leave it in one step, and how far
-  // above its process's mean a PE may stay (the placement within a process).
+  // a process's migratable load that may leave it in one step, how far
+  // above its process's mean a PE may stay (the placement within a process),
+  // and the most passes of rounds and selection in one step.
   int _lb_diffNumNbors;
   double _lb_diffBeta;
   double _lb_diffMinImbalance;
   double _lb_diffMaxMoveFrac;
   double _lb_diffWithinTolerance;
+  int _lb_diffPasses;
   int _lb_central_pe;      // processor number for centralized strategy
   int _lb_forceBatches;    // CentralLB runs every decision in this many batches (tests)
   int _lb_testDevices;     // a build without GPUs groups its PEs into this many devices (tests)
@@ -125,6 +127,7 @@ class CkLBArgs
     _lb_diffMinImbalance = 0.10;
     _lb_diffMaxMoveFrac = 1.0;
     _lb_diffWithinTolerance = 0.03;
+    _lb_diffPasses = 4;
     _lb_loop = false;
     _lb_central_pe = 0;
     _lb_forceBatches = 0;
@@ -168,6 +171,7 @@ class CkLBArgs
   inline double& diffusionMinImbalance() { return _lb_diffMinImbalance; }
   inline double& diffusionMaxMoveFrac() { return _lb_diffMaxMoveFrac; }
   inline double& diffusionWithinTolerance() { return _lb_diffWithinTolerance; }
+  inline int& diffusionPasses() { return _lb_diffPasses; }
   inline int& central_pe() { return _lb_central_pe; }
   inline int& forceBatches() { return _lb_forceBatches; }
   inline int& testDevices() { return _lb_testDevices; }
