@@ -152,41 +152,42 @@
 //               (UserSetLBLoad), raises a hold and calls AtSync. The balancer
 //               moves elements off PE 0 (in make test GreedyCentralLB, which
 //               moves some, and RotateLB, a TreeLB strategy, which moves all),
-//               and the hold defers each such move. PE 0 expects no arrival,
-//               so it resumes the step at once and skips the elements whose
-//               moves wait (orderedMoveWaiting). After quiescence Main sends
-//               lbStay(): an element whose balancer's move waits checks that
-//               PE 0 has resumed without handing it back, calls
-//               ckMigrate(own PE), releases the hold (which posts the stay's
-//               resume message) and raises it again before that message runs;
-//               the other elements release their hold. After quiescence Main
-//               sends lbRelease(): the stay waited for the hold raised again,
-//               so the element has not been handed back; it releases the hold.
-//               After quiescence Main sends lbCheck(): every element is on PE 0
-//               with no arrival, was handed back (ResumeFromSync) once and has
-//               nothing pending, and at least one stayed; then every PE must
-//               have resumed the step once (Probe::lbSteps). Without
-//               dropOrderedMove in the stay, a destination still waits for the
-//               move; without lbCheckWaitRelease in the stay's resume, the
-//               element is not handed back. -lb_user_here: the element calls
-//               ckMigrate(p2) (neither PE 0 nor the balancer's destination),
-//               then ckMigrate(own PE), and releases the hold without raising
-//               it again: the stay replaces a request that had replaced the
-//               balancer's move, and must still drop that move. -lb_here and
-//               -lb_user_here call ckMigrate between AtSync and ResumeFromSync,
-//               which is outside the manual's rule (an element that uses AtSync
-//               does not call migrateMe in that window): the runtime keeps its
-//               counts consistent there, and these lines check only that
-//               consistency (positions, hand-backs, every PE's resume).
-//               -lb_here (default synchronized resume): the step is resumed
-//               together, so no PE resumes it before the stays drop the moves:
-//               in lbStay PE 0 has resumed no step and no element has been
-//               handed back. PE 0's resume then hands the element back while
-//               the stay still waits for the hold raised again: lbRelease finds
-//               it handed back once with the stay pending, and the stay's
-//               resume (the drop hooks) runs after ResumeFromSync.
-//               -lb_here +LBNoSyncResume: the other order (PE 0 resumes before
-//               the stays drop the moves).
+//               and the hold defers each such move. The step resumes on every
+//               PE together (the default), so no PE resumes it while a move
+//               waits. After quiescence Main sends lbStay(): an element whose
+//               balancer's move waits checks that PE 0 has resumed no step and
+//               has not handed it back, calls ckMigrate(own PE), releases the
+//               hold (which posts the stay's resume message) and raises it
+//               again before that message runs; the other elements release
+//               their hold. The stays drop the moves and the step resumes:
+//               PE 0's resume hands the element back while its stay still
+//               waits for the hold raised again. After quiescence Main sends
+//               lbRelease(): the element was handed back once and its stay is
+//               pending; it releases the hold, and the stay's resume (the drop
+//               hooks) runs after ResumeFromSync. After quiescence Main sends
+//               lbCheck(): every element is on PE 0 with no arrival, was handed
+//               back (ResumeFromSync) once and has nothing pending, and at
+//               least one stayed; then every PE must have resumed the step once
+//               (Probe::lbSteps). Without dropOrderedMove in the stay, a
+//               destination still waits for the move. -lb_user_here: the
+//               element calls ckMigrate(p2) (neither PE 0 nor the balancer's
+//               destination), then ckMigrate(own PE), and releases the hold
+//               without raising it again: the stay replaces a request that had
+//               replaced the balancer's move, and must still drop that move.
+//               -lb_here and -lb_user_here call ckMigrate between AtSync and
+//               ResumeFromSync, which is outside the manual's rule (an element
+//               that uses AtSync does not call migrateMe in that window): the
+//               runtime keeps its counts consistent there, and these lines
+//               check only that consistency (positions, hand-backs, every PE's
+//               resume).
+//               -lb_here +LBNoSyncResume: the other order. PE 0 expects no
+//               arrival, so it resumes the step at once and skips the elements
+//               whose moves wait (orderedMoveWaiting): in lbStay PE 0 has
+//               resumed the step without handing such an element back, and in
+//               lbRelease the stay has waited for the hold raised again, so the
+//               element has still not been handed back. Without
+//               lbCheckWaitRelease in the stay's resume, the element is never
+//               handed back.
 //               -lb_buffered_here: a request to stay over a balancer's move left
 //               for the safe point (nextPe), with no hold. Every element starts
 //               on PE 0, sets its load, calls ReadyMigrate(false) and AtSync(0).
@@ -1572,7 +1573,7 @@ public:
       return;
     }
     switch (lbStage++) {
-      case 0:  // every move the balancer ordered waits; PE 0 has resumed the step
+      case 0:  // every move the balancer ordered waits; no PE has resumed the step (+LBNoSyncResume: PE 0 has)
         recvProxy.lbStay();
         break;
       case 1:  // every stay's resume message has run

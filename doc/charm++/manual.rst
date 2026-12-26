@@ -3784,11 +3784,17 @@ The detailed APIs of these two methods are described as follows:
    only in ``ResumeFromSync()`` is another case. Programs that need that
    order use *+LBNoSyncResume*, except at a step that carries a rescale
    request (``CkRescaleRequest``): such a step resumes every processor
-   together whatever the flag. A step held this way prints, after two
-   minutes (ten seconds with *+LBDebug*, or the seconds given with
-   *+LBStallReportDelay*), the elements on each processor whose ordered
-   moves have not left. Once migrations are
-   completed, the load balancer calls the virtual function
+   together whatever the flag. A step held this way prints a stall
+   report after two minutes (ten seconds with *+LBDebug*, or the seconds
+   given with *+LBStallReportDelay*). Under a CentralLB balancer or
+   TreeLB (GreedyLB, GreedyRefineLB, RefineLB, RotateLB and the other
+   strategies of TreeLB), each waiting processor lists the arrivals it
+   waits for and its elements whose ordered moves have not left, each
+   with the reason. Under DistributedLB or DiffusionLB, with
+   synchronized resume, each processor whose moves have not all been
+   acknowledged lists them by element id and destination, without a
+   reason. A balancer derived from HybridBaseLB prints none. Once
+   migrations are completed, the load balancer calls the virtual function
    ``ResumeFromSync()`` on each of the local array elements
    participating in the AtSync barrier. This function is usually
    overridden by the application to trigger the resumption of
@@ -4279,14 +4285,22 @@ Below are the descriptions about the compiler and runtime options:
         step ends once every migration it ordered has been acknowledged
         by the element's registration at its destination; a move still
         outstanding after two minutes (ten seconds with *+LBDebug*, or
-        *+LBStallReportDelay*) is reported by name.
+        *+LBStallReportDelay*) is reported by element id and
+        destination.
 
    -  | *+LBStallReportDelay* <seconds>
       | How long a load balancing step may wait for its migrations
-        before each waiting processor prints a stall report: the
-        arrivals it waits for and the elements whose ordered moves have
-        not left. Default 120 seconds, 10 with *+LBDebug*. The report
-        only prints.
+        before a stall report prints. Under a CentralLB balancer or
+        TreeLB (and its strategies, such as GreedyLB), each waiting
+        processor prints the arrivals it waits for and the elements
+        whose ordered moves have not left, with the reason for each.
+        Under DistributedLB or DiffusionLB with synchronized resume,
+        each processor whose moves have not all been acknowledged
+        prints them by element id and destination, without a reason,
+        and again every minute (10 seconds with *+LBDebug*) while they
+        remain. A balancer derived from HybridBaseLB prints none.
+        Default 120 seconds, 10 with *+LBDebug*. The report only
+        prints.
 
    -  | *+LBPeerDecision*
       | A centralized balancer sends each PE only the moves it is the

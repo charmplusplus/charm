@@ -344,7 +344,9 @@ synchronized resume no PE resumes until the step's moves have landed, so such
 a move never leaves. Under `+LBNoSyncResume` a source PE has usually resumed
 and cleared its report by then, so only the destination's outstanding
 arrivals are printed, not the held elements; DistributedLB and DiffusionLB
-then end the step on arrival counts and print no stall report.
+then end the step on arrival counts and print no stall report. HybridBaseLB
+opens no ledger and does not call `arrivalWaitBegin`, so it has neither
+report.
 
 ## Peer decision
 
