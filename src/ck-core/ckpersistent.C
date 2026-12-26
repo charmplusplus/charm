@@ -540,11 +540,10 @@ void sendData(const CkObjId& dest, CkDataMsg* m) {
   CkSendMsgArray(CkIndex_ArrayElement::ckPersistentData((CkMessage*)NULL), m, CkArrayID(g), dest.idx.asChild());
 }
 
-// An origin's put, signal or get by message through entry e: sent, and
-// counted in e->staged, which the origin reports at the target's detach.
-void sendStaged(CkTargetCache* e, const CkObjId& owner, CkDataMsg* m) {
+// An origin's put, signal or get by message, whose header stagedHdr made:
+// sent to the owner.
+void sendStaged(const CkObjId& owner, CkDataMsg* m) {
   sendData(owner, m);
-  e->staged++;
   pe().counts.msgSent++;
 }
 
@@ -1999,8 +1998,11 @@ struct CkTargetPath {
             call, what, p, dev, describe(t.owner, b, sizeof(b)));
   }
 #endif
-  // The message's header for a transfer through t.
-  static DataHdr msgHdr(CkTargetCache* e, const CkTarget& t, int32_t op, size_t offset, size_t bytes) {
+  // The message's header for a transfer through t by entry e, made at the
+  // call and counted there in e->staged, which the origin reports at the
+  // target's detach; the message may be sent later (sendStaged).
+  static DataHdr stagedHdr(CkTargetCache* e, const CkTarget& t, int32_t op, size_t offset, size_t bytes) {
+    e->staged++;
     DataHdr h;
     memset(&h, 0, sizeof(h));
     h.op = op;
@@ -2013,9 +2015,15 @@ struct CkTargetPath {
     h.origin = e->obj->self;
     return h;
   }
-  // A put by message: its source is free once copied into the message, so
-  // .local's counter gets its contribution and .done's callback is sent now,
-  // both from the scheduler, as a direct put's completion is.
+  // A put's source may be used again: .local's counter gets its
+  // contribution (localIssued was counted at the call), or .done's callback
+  // is sent, both from the scheduler, as a direct put's completion is.
+  static void putSourceDone(CkCounterImpl* local, const CkCallback* done) {
+    if (local != nullptr) CmiCounterContribute(local->conv, 1);
+    else if (done != nullptr && hasAction(*done)) CmiCounterContribute(doneCounter(*done), 1);
+  }
+  // A put by message: its source is free once copied into the message, so it
+  // completes at once (putSourceDone).
   static void putMsg(CkTargetCache* e, const CkTarget& t, const void* src, size_t bytes, size_t offset,
                      const CkPutOpts* opts) {
     msgStream(t, opts, "CkPut");
@@ -2028,13 +2036,10 @@ struct CkTargetPath {
       local = opts->local_->impl;
       checkLocal(local, "CkPut");
     }
-    sendStaged(e, t.owner, newDataMsg(msgHdr(e, t, OpPut, offset, bytes), src, bytes, "CkPut", prioOf(t)));
-    if (local != nullptr) {
-      local->localIssued++;  // as a direct put's: its destroy counts the completion
-      CmiCounterContribute(local->conv, 1);
-    } else if (opts != nullptr && hasAction(opts->done_)) {
-      CmiCounterContribute(doneCounter(opts->done_), 1);
-    }
+    if (local != nullptr) local->localIssued++;  // as a direct put's: its destroy counts the completion
+    const DataHdr h = stagedHdr(e, t, OpPut, offset, bytes);
+    sendStaged(t.owner, newDataMsg(h, src, bytes, "CkPut", prioOf(t)));
+    putSourceDone(local, opts != nullptr ? &opts->done_ : nullptr);
   }
   // A get by message: a request to the owner and a reply to this object
   // (handleGetReply); the object's migration is held until it comes (heldBy),
@@ -2059,11 +2064,11 @@ struct CkTargetPath {
       g.done = opts->done_;
     }
     CkPersistentObj* po = e->obj;
-    DataHdr h = msgHdr(e, t, OpGet, offset, bytes);
+    DataHdr h = stagedHdr(e, t, OpGet, offset, bytes);
     h.token = po->nextGet++;
     h.replyPe = CkMyPe();
     po->msgGets.emplace(h.token, g);
-    sendStaged(e, t.owner, newDataMsg(h, nullptr, 0, "CkGet"));
+    sendStaged(t.owner, newDataMsg(h, nullptr, 0, "CkGet"));
   }
   // The stream, or null; a stream or a device region needs device operations.
   static void* streamOf(const CkTarget& t, const CkPutOpts* opts, const char* call) {
@@ -2131,8 +2136,8 @@ void CkSignal(const CkTarget& t) {
 #if CMK_TRACE_ENABLED
     traceUserEvent(pe().evSignal);
 #endif
-    sendStaged(e, t.owner,
-               newDataMsg(CkTargetPath::msgHdr(e, t, OpSignal, 0, 0), nullptr, 0, "CkSignal", CkTargetPath::prioOf(t)));
+    const DataHdr h = CkTargetPath::stagedHdr(e, t, OpSignal, 0, 0);
+    sendStaged(t.owner, newDataMsg(h, nullptr, 0, "CkSignal", CkTargetPath::prioOf(t)));
     return;
   }
   if (e->state != CkTargetCache::Attached) prepare(e, t.owner, "CkSignal");
