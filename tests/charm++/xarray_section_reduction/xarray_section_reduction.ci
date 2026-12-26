@@ -19,6 +19,7 @@ mainmodule xarray_section_reduction {
   array [1D] Elem {
     entry Elem(int arrayNum);
     entry void work(WorkMsg *m);
+    entry void takeCopy(CProxySection_Elem s);
   };
 
   array [1D] Owner {

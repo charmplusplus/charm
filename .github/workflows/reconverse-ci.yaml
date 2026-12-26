@@ -112,6 +112,9 @@ env:
   # proxy is a readonly, used from PEs other than their home PE: each result
   # must reach the client set last; the sending PE records a multicast for
   # the load balancer (-lbrecord, formerly the test mcast_remote).
+  # section_proxycookie: members of two sections contribute with copies of
+  # their section proxy's cookie, with and without a multicast before, while
+  # they migrate; the home PE prints its warning once per section.
   # section_restart: a CkMulticast section across a disk checkpoint and
   # restart: delegated again it works; not delegated again it aborts.
   # delegation/1darray: a delegated readonly array proxy, used on every PE of a
@@ -194,6 +197,7 @@ env:
     tests/charm++/bcast_epoch_wrap
     tests/charm++/section_migrate
     tests/charm++/section_offhome
+    tests/charm++/section_proxycookie
     tests/charm++/section_restart
     tests/charm++/load_balancing/migrate_then_atsync
     tests/charm++/load_balancing/lbsweep

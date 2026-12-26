@@ -81,6 +81,7 @@ DIRS = \
   bcast_epoch_wrap \
   section_migrate \
   section_offhome \
+  section_proxycookie \
   section_restart \
   xarray_section_reduction \
   bcast_zcpup \
