@@ -12391,11 +12391,8 @@ for the targets the option covers. The program's calls do not change; only
 the transport does:
 
 - **Which targets.** A target goes by messages when its owner is an array
-  element and it names a counter alone or a region of host memory. In this
-  release an array element cannot own a region of device memory under the
-  option: creating one aborts (feature-combination cell M94); run without
-  the option, make the region host memory, or give it to a group or
-  nodegroup owner. The regions and counters of group, nodegroup and chare
+  element, whatever its region's memory ("Device regions" below). The
+  regions and counters of group, nodegroup and chare
   owners, which never migrate, stay direct (zero-copy), device regions
   included. Origins of any kind (array elements, group branches, chares)
   use the targets they hold as the target decides.
@@ -12425,10 +12422,33 @@ the transport does:
   for destroying an origin's whole array: once they have fired the array may
   be destroyed, and messages from it still in flight are dropped at the
   owner, wherever it has migrated.
-- **Streams.** A transfer through a target in message mode with
-  ``CkPutOpts::stream`` aborts (cell P35): give no stream. Its source (a
-  get's destination) is then host memory, as for a host region without a
-  stream; error-checking builds abort on device memory.
+- **Streams.** A transfer through a target of a host region in message mode
+  with ``CkPutOpts::stream`` aborts (cell P35): give no stream. Its source
+  (a get's destination) is then host memory, as for a host region without a
+  stream; error-checking builds abort on device memory. Through a device
+  region a stream works as in Device Memory below.
+- **Device regions** (cell M123). A put or get through a target of an
+  array element's region of device memory is a message too, and the copies
+  between host and device memory are made where the data is. A put waits
+  for the work queued on its stream (the default stream if none), and a
+  source in device memory is copied on that stream to host memory, before
+  the message is sent; its ``.local`` or ``.done`` then says that the source
+  may be reused. The owner's runtime system copies the put into the region
+  on a stream of its own, and counts it once the copy has completed, so a
+  kernel that the counter's action launches sees the bytes. A get's request
+  waits for its stream as a put does; the owner copies the piece out on its
+  stream, and a destination in device memory is copied in at the origin
+  before ``.local`` or ``.done``. Each of these copies delays a migration of
+  the element it belongs to until it has completed. The program's device
+  work on a region is complete when the element calls ``migrateMe``,
+  ``ckMigrate``, ``AtSync(0)`` or ``AtSyncStart(0)``, and an entry method
+  that runs before the migration finishes its device work on the region
+  before it returns, as at ``AtSync`` (Device Memory, Migration). An element
+  that owns a device region and that the balancer migrates at a step it did
+  not join (it did not call ``AtSync``) aborts (cell M122): join the step,
+  make the region host memory, or give the region to a group or nodegroup
+  owner. Each device put costs two copies between host and device memory
+  and two host copies, besides the message (the staged path's costs).
 - **Migration.** An array element owner, and an origin that holds no direct
   attachment, migrate at any time. A migration then waits (a hold) while the element has a counter
   action that has fired and not started, or is queued at the counter's
@@ -12585,6 +12605,9 @@ completes. Give such puts a counter. ``CkSignal`` writes no device memory.
        the stream and sends it in a message, and the owner's PE copies it
        into the region on a stream of the runtime system's; a get is a
        request, the owner's copy out of the region, and a reply
+   * - any, under ``+region_messages``, when the owner is an array element
+     - Charm++ messages to the owner element, staged through host memory at
+       both ends in the same way (Message Mode, "Device regions")
 
 ``+region_verbose`` prints each path once per process when it is first
 taken, and a process on the owner's host whose transfers go through the
@@ -12628,9 +12651,11 @@ network prints a notice saying why.
 with these additions:
 
 - Device work of the program that reads or writes a device region must be
-  complete when the element calls ``AtSync``, and an entry method or action
-  of the element that runs between its ``AtSync`` and its migration must
-  finish its device work on the region before it returns. The element's
+  complete when the element calls ``AtSync`` (under ``+region_messages``
+  also ``migrateMe``, ``ckMigrate``, ``AtSync(0)`` or ``AtSyncStart(0)``),
+  and an entry method or action of the element that runs between that call
+  and its migration must finish its device work on the region before it
+  returns. The element's
   ``ckAboutToMigrate`` and the ``pup`` that packs it start no device work on
   the region and leave none pending (no kernel, copy, ``CkPut`` or ``CkGet``
   into it): the runtime system copies the region's contents right after
