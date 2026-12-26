@@ -81,15 +81,6 @@ struct DoneSlot {
   CkCallback cb;
 };
 
-struct DetachCtx;
-
-// Message mode, the step's guarantee: a count report an origin on this PE
-// sent at its AtSync, until its acknowledgement (CkPersistentStepJoin).
-struct StepReport {
-  CkPersistentObj* po;  // the origin's record, kept while po->stepDue > 0
-  CkObjId owner;        // for the warning
-};
-
 struct PersistentPe {
   // the records of objects that are not array elements, by object
   std::unordered_map<CkObjId, CkPersistentObj*, ObjHash, ObjEq> objs;
@@ -114,13 +105,6 @@ struct PersistentPe {
   bool stepPollOn = false;               // stepHoldPoll is scheduled
   double stepPollMs = 0;                 // its next interval
   double stepWarned = -1e9;              // its last warning (none yet: the first comes kStepHoldFirst after the hold)
-  // Message mode, the step's guarantee: reports not yet acknowledged, by
-  // token, while which this PE's load-balancing barrier is held; the detach
-  // replies their origins hold until then; the wait's warning
-  std::unordered_map<uint64_t, StepReport> stepReports;
-  std::vector<DetachCtx> stepDeferred;
-  double stepReportSince = 0, stepReportWarned = 0;
-  bool stepReportWatchOn = false;
 };
 
 CkpvStaticDeclare(PersistentPe*, persistentPe);
@@ -312,8 +296,7 @@ void releaseHeld(CkPersistentObj* po);
 // A record that holds nothing more is freed: an array element's once its
 // location record is gone, another object's once it is empty.
 void maybeFree(CkPersistentObj* po) {
-  if (po->live != 0 || po->handles != 0 || po->pendingDetaches != 0 || po->copies != 0 || !po->teardowns.empty() ||
-      po->stepDue != 0)
+  if (po->live != 0 || po->handles != 0 || po->pendingDetaches != 0 || po->copies != 0 || !po->teardowns.empty())
     return;
   if (po->inTable) {
     if (!po->used.empty() || !po->origins.empty() || !po->msgGets.empty()) return;
@@ -374,11 +357,7 @@ CkTargetKey keyOf(const CkObjId& owner, uint32_t regionId, int32_t piece, uint32
 // - at an owner's step migration, a request for an origin object's counts of
 //   contributions, sent as a detach is, and its reply, sent as a detach's is
 //   (Step holds, contributions in flight); a cancel of the request, sent as
-//   the request is, when the migration is dropped without a pack;
-// - under +region_messages, an origin's count report at its blocking AtSync,
-//   sent to the owner element as a detach is, and its acknowledgement, an
-//   urgent Converse message to the origin's PE (the step's guarantee,
-//   CkPersistentStepJoin).
+//   the request is, when the migration is dropped without a pack.
 // A detach or update that finds its origin element deleted aborts at
 // the element's home (CkArray_IfNotThere_abortdeleted). No message goes to an
 // element of an array destroyed, or being destroyed, on the sending PE, and one
@@ -386,23 +365,21 @@ CkTargetKey keyOf(const CkObjId& owner, uint32_t regionId, int32_t piece, uint32
 // message for a group destroyed on its PE (_lookupGroupAndBufferIfNotThere, ck.C).
 enum CtlOp : int32_t {
   OpDetach = 1, OpDetachReply = 2, OpRelease = 4, OpDestroy = 5, OpUpdate = 8, OpUpdateAck = 9,
-  OpCountRequest = 10, OpCountReply = 11, OpCountCancel = 12, OpStepReport = 13, OpStepAck = 14
+  OpCountRequest = 10, OpCountReply = 11, OpCountCancel = 12
 };
 
 struct CtlHdr {
   int32_t op;
-  int32_t ownerPe;    // detach, update, count request, step report: where the reply or acknowledgement goes
+  int32_t ownerPe;    // detach, update, count request: where the reply or acknowledgement goes
   uint64_t token;     // detach and reply: the owner's destroy; update: the owner's new
                       // epoch; release: the record; count request and cancel: the
-                      // request's number; count reply: the owner's epoch; step
-                      // report and its acknowledgement: the report
-  CmiUInt8 ownerInc;  // update, acknowledgement, count request and reply, step report: the owner record
-  CkObjId dest;       // detach, update, count request, step report: the receiving object; replies,
+                      // request's number; count reply: the owner's epoch
+  CmiUInt8 ownerInc;  // update, acknowledgement, count request and reply: the owner record
+  CkObjId dest;       // detach, update, count request: the receiving object; replies,
                       // acknowledgement: the sender
-  CkObjId owner;      // detach, update, count request: the owner, with an element's index;
-                      // step report: the reporting origin
-  int32_t n;          // detach, count request: CkTargetKeys that follow; replies, step
-                      // report: CkTargetCounts; update: AccessItems
+  CkObjId owner;      // detach, update, count request: the owner, with an element's index
+  int32_t n;          // detach, count request: CkTargetKeys that follow; replies:
+                      // CkTargetCounts; update: AccessItems
   int32_t aux;        // release: 1 for a region, 2 for a counter; count request and cancel: the owner's epoch
   double t;           // update: the owner's CkWallTimer at its arrival (CHARM_PERSISTENT_STATS), else 0
 };
@@ -444,13 +421,10 @@ inline bool arrayGoneHere(const CkObjId& o) {
 
 // Message mode: the owner stops waiting for an origin of array mgr, destroyed
 // here; its messages still in flight are late wherever the owner is (dataLate).
-void checkStepAcks(CkPersistentObj* po);
-
 void noteOriginArrayGone(CkPersistentObj* po, int32_t mgr) {
   if (!g_messages) return;
   auto& g = po->goneOriginArrays;
   if (std::find(g.begin(), g.end(), mgr) == g.end()) g.push_back(mgr);
-  if (!po->stepAcks.empty()) checkStepAcks(po);  // that array's messages are dropped
 }
 
 // A message from an origin whose array is destroyed on this PE, or on a PE
@@ -664,7 +638,6 @@ void dropBalances(CkPersistentObj* po, Match match) {
       if (int64_t* o = stagedOwedOf(po, it->first)) *o += it->second;
     it = po->msgBal.erase(it);
   }
-  if (!po->stepAcks.empty()) checkStepAcks(po);
 }
 
 // A message for a region or counter that is not here, or whose Converse
@@ -750,7 +723,6 @@ void handleOwnerData(CkPersistentObj* po, const DataHdr* h) {
     }
   }
   stagedBalance(po, CkOriginRec{h->origin, h->regionId, h->piece, h->counterId}, 1);
-  if (!po->stepAcks.empty()) checkStepAcks(po);
   if (po->stepHeld) recheckStepHold(po);
 }
 
@@ -854,71 +826,6 @@ void applyCounts(CkPersistentObj* po, const CkObjId& from, const CkTargetCount* 
       it->second->expectedUncounted += c[i].issued;
     }
   }
-}
-
-/************************ message mode: the step's guarantee ************************/
-
-// doc/internals/persistent-family.md, Message mode, "The step's guarantee"
-// (Kale's decision Q205): at its blocking AtSync an origin reports to each
-// owner the messages it sent it since its last report (staged), and the
-// origin's PE does not join the load-balancing step until every owner has
-// acknowledged, once it has applied or answered them.
-
-void sendStepAck(int destPe, uint64_t token) {
-  CtlHdr a;
-  memset(&a, 0, sizeof(a));
-  a.op = OpStepAck;
-  a.token = token;
-  sendConverse(destPe, &a, sizeof(a));
-  pe().counts.stepAcksSent++;
-}
-
-// Messages of the origin that its reports (or a destroy's detach replies)
-// counted and that have not been applied here.
-bool originOwes(const CkPersistentObj* po, const CkObjId& origin) {
-  for (const auto& kv : po->msgBal)
-    if (kv.second < 0 && sameObj(kv.first.origin, origin)) return true;
-  return false;
-}
-
-// The acknowledgements owed whose origin owes nothing now, or whose array is
-// gone (its messages are dropped).
-void checkStepAcks(CkPersistentObj* po) {
-  auto& v = po->stepAcks;
-  for (size_t i = 0; i < v.size();) {
-    if (originOwes(po, v[i].origin) && !originArrayGone(po, v[i].origin)) {
-      i++;
-      continue;
-    }
-    sendStepAck(v[i].ackPe, v[i].token);
-    v[i] = v.back();
-    v.pop_back();
-  }
-}
-
-// The owner element is deleted: messages to it are dropped, so nothing is
-// waited for. A record packed by a migration has none (they travelled).
-void flushStepAcks(CkPersistentObj* po) {
-  if (po->moved) po->stepAcks.clear();
-  for (const CkStepAck& a : po->stepAcks) sendStepAck(a.ackPe, a.token);
-  po->stepAcks.clear();
-}
-
-// At the owner: an origin's report, applied as a count reply is (applyCounts:
-// a balance below zero is what was sent and has not arrived); the
-// acknowledgement goes once none of that origin's balances is negative. A
-// report for an earlier owner at the index (deleted), or from an origin whose
-// array is gone, is acknowledged at once.
-void handleStepReport(CkPersistentObj* po, const CtlHdr* h, const CkTargetCount* counts) {
-  const CkObjId& origin = h->owner;
-  if (po->self.inc != h->ownerInc || originArrayGone(po, origin)) {
-    sendStepAck(h->ownerPe, h->token);
-    return;
-  }
-  applyCounts(po, origin, counts, h->n);
-  if (originOwes(po, origin)) pe().counts.stepAcksWaited++;
-  po->stepAcks.push_back(CkStepAck{origin, h->ownerPe, 0, h->token});
-  checkStepAcks(po);
 }
 
 /****************************** owner: teardown ******************************/
@@ -1238,13 +1145,6 @@ struct DetachCtx {
 };
 
 void sendReply(const DetachCtx& c) {
-  // a destroy's reply after a step report not yet acknowledged waits for it,
-  // so that the owner applies the report first (CkPersistentStepJoin)
-  if (c.op == OpDetachReply && c.po->stepDue > 0) {
-    pe().stepDeferred.push_back(c);
-    pe().counts.detachesDeferred++;
-    return;
-  }
   sendCounts(c.op, c.ownerPe, c.token, c.ownerInc, c.po->self, c.counts);
   if (c.op == OpCountReply && CkPersistentCountReplyHookForTest) CkPersistentCountReplyHookForTest(c.po->self, c.owner);
   if (c.op == OpDetachReply && CkPersistentDetachReplyHookForTest) CkPersistentDetachReplyHookForTest(c.po->self, c.owner);
@@ -1530,9 +1430,6 @@ void dispatch(CkPersistentObj* po, const CtlHdr* h) {
     case OpCountCancel:
       handleCountCancel(po, h, reinterpret_cast<const CkTargetKey*>(h + 1));
       break;
-    case OpStepReport:
-      handleStepReport(po, h, reinterpret_cast<const CkTargetCount*>(h + 1));
-      break;
     default:
       CkAbort("ckpersistent: unknown control message %d for an object\n", h->op);
   }
@@ -1541,32 +1438,6 @@ void dispatch(CkPersistentObj* po, const CtlHdr* h) {
 
 void handleUpdateAck(const CtlHdr* h);
 void handleCountReply(const CtlHdr* h, const CkTargetCount* counts);
-
-// At the origin's PE: an owner's acknowledgement of a step report. The
-// origin's last one sends the detach replies it held; the PE's last one
-// releases its load-balancing barrier.
-void handleStepAck(uint64_t token) {
-  PersistentPe& p = pe();
-  auto it = p.stepReports.find(token);
-  if (it == p.stepReports.end()) return;
-  CkPersistentObj* po = it->second.po;
-  p.stepReports.erase(it);
-  p.counts.stepAcked++;
-  if (--po->stepDue == 0) {
-    std::vector<DetachCtx> held;
-    for (auto d = p.stepDeferred.begin(); d != p.stepDeferred.end();) {
-      if (d->po == po) {
-        held.push_back(std::move(*d));
-        d = p.stepDeferred.erase(d);
-      } else {
-        ++d;
-      }
-    }
-    for (const DetachCtx& c : held) sendReply(c);
-    maybeFree(po);
-  }
-  if (p.stepReports.empty()) CkSyncBarrier::object()->release();
-}
 
 void releaseRegion(CkRegionImpl* r);
 void releaseCounter(CkCounterImpl* c);
@@ -1583,7 +1454,6 @@ void ctlHandler(void* msg) {
     case OpDetachReply: handleReply(h, counts); break;
     case OpUpdateAck: handleUpdateAck(h); break;
     case OpCountReply: handleCountReply(h, counts); break;
-    case OpStepAck: handleStepAck(h->token); break;
     case OpRelease:
       if (h->aux == 1) releaseRegion((CkRegionImpl*)(uintptr_t)h->token);
       else releaseCounter((CkCounterImpl*)(uintptr_t)h->token);
@@ -3829,7 +3699,6 @@ void CkPersistentElementDestroyed(CkMigratable* elt) {
       dropStepHold(po);
       rec->noteMigrationRelease();
     }
-    flushStepAcks(po);
     po->rec = nullptr;
     po->next = nullptr;
     maybeFree(po);
@@ -3843,7 +3712,6 @@ void CkPersistentRecGone(CkLocRec* rec) {
   while (po != nullptr) {
     CkPersistentObj* next = po->next;
     if (po->stepHeld) dropStepHold(po);  // ~CkLocRec ends the deferral
-    flushStepAcks(po);
     po->rec = nullptr;
     po->next = nullptr;
     maybeFree(po);
@@ -4012,10 +3880,6 @@ namespace {
 // registered one aborts at the deletion).
 void ifDeleted(void* msg) {
   const CtlHdr* h = static_cast<const CtlHdr*>(static_cast<CkDataMsg*>(msg)->getData());
-  if (h->op == OpStepReport) {  // to a deleted owner, whose messages are dropped: nothing to wait for
-    sendStepAck(h->ownerPe, h->token);
-    return;
-  }
   const char* what = h->op == OpDetach ? "destroy" : h->op == OpUpdate ? "access update" : "count request";
   char b1[96], b2[96];
   CkAbort("ckpersistent: %s was deleted while it held a target of a live region or counter of %s, which it had not "
@@ -4060,9 +3924,6 @@ void pupOwnerSection(PUP::er& p, CkPersistentObj* po) {
       p | v;
     }
     p | po->goneOriginArrays;
-    uint32_t na = (uint32_t)po->stepAcks.size();
-    p | na;
-    if (na > 0) p((char*)po->stepAcks.data(), na * sizeof(CkStepAck));
     std::vector<uint32_t> rids, cids;
     for (const auto& kv : po->regions) rids.push_back(kv.first);
     for (const auto& kv : po->counters) cids.push_back(kv.first);
@@ -4085,10 +3946,6 @@ void pupOwnerSection(PUP::er& p, CkPersistentObj* po) {
     po->msgBal[r] = v;
   }
   p | po->goneOriginArrays;
-  uint32_t na = 0;
-  p | na;
-  po->stepAcks.resize(na);
-  if (na > 0) p((char*)po->stepAcks.data(), na * sizeof(CkStepAck));
   p | po->arrivingRegions;
   p | po->arrivingCounters;
   auto it = pe().byInc.find(po->self.inc);  // the incarnation newRecord gave it
@@ -4280,96 +4137,6 @@ void CkPersistentArrived(CkLocRec* rec) {
   if (h->waiting == 0) {
     h->report();
     delete h;
-  }
-}
-
-namespace {
-
-// A barrier held for reports is reported, naming an owner it waits for: first
-// after kStepHoldFirst seconds, then every kStepHoldEvery. It prints only.
-void stepReportWatch(void*, double) {
-  PersistentPe& p = pe();
-  p.stepReportWatchOn = !p.stepReports.empty();
-  if (!p.stepReportWatchOn) return;
-  const double now = CkWallTimer();
-  if (now - p.stepReportSince >= kStepHoldFirst && now - p.stepReportWarned >= kStepHoldEvery) {
-    p.stepReportWarned = now;
-    char b[96];
-    CkPrintf("[%d] Warning: %zu count report(s) that origins on this PE sent at their AtSync (+region_messages) have "
-             "waited %.0f s for their owners' acknowledgements, among them to %s; this PE does not join the "
-             "load-balancing step until they come. An owner acknowledges once the origin's messages sent before its "
-             "AtSync have reached it\n",
-             CkMyPe(), p.stepReports.size(), now - p.stepReportSince,
-             describe(p.stepReports.begin()->second.owner, b, sizeof(b)));
-    fflush(stdout);
-  }
-  CcdCallFnAfter(stepReportWatch, nullptr, 1000.0);
-}
-
-}  // namespace
-
-// The element joins a load-balancing step with a blocking AtSync (Message
-// mode, the step's guarantee, Kale's decision Q205): to each owner it sent
-// messages to since its last report it sends one count report, the staged
-// count of each such target, which restarts at 0 (a later destroy's detach
-// reply reports only what was sent after it). Until every report on this PE
-// is acknowledged, the PE's load-balancing barrier is held, so the balancer's
-// decision, and every PE's resume, comes after the owners have applied the
-// messages (a put or signal) or answered them (a get).
-void CkPersistentStepJoin(CkMigratable* elt) {
-  if (!g_messages) return;
-  CkLocRec* rec = elt->getCkLocRec();
-  if (rec == nullptr || rec->persistent == nullptr) return;
-  CkObjId me;
-  objIdOf(elt, me);
-  CkPersistentObj* po = recordOfArray(rec, me, false);
-  if (po == nullptr) return;
-  struct Group {
-    CkObjId owner;
-    std::vector<CkTargetCount> counts;
-  };
-  std::unordered_map<CmiUInt8, Group> byOwner;  // by the owner record's incarnation
-  for (auto& kv : po->used) {
-    CkTargetCache& e = kv.second;
-    if (e.staged == 0 || arrayGoneHere(e.owner)) continue;
-    Group& g = byOwner.emplace(e.key.ownerInc, Group{e.owner, {}}).first->second;
-    g.counts.push_back(CkTargetCount{e.key, 0, e.staged});
-    e.staged = 0;
-  }
-  PersistentPe& p = pe();
-  std::vector<char> buf;
-  for (auto& kv : byOwner) {
-    const uint64_t token = p.nextToken++;
-    if (p.stepReports.empty()) {
-      CkSyncBarrier::object()->hold();
-      p.counts.stepBarrierHolds++;
-      p.stepReportSince = CkWallTimer();
-      p.stepReportWarned = 0;
-      if (!p.stepReportWatchOn) {
-        p.stepReportWatchOn = true;
-        CcdCallFnAfter(stepReportWatch, nullptr, 1000.0);
-      }
-    }
-    p.stepReports.emplace(token, StepReport{po, kv.second.owner});
-    po->stepDue++;
-    p.counts.stepReports++;
-    CtlHdr h;
-    memset(&h, 0, sizeof(h));
-    h.op = OpStepReport;
-    h.ownerPe = CkMyPe();
-    h.token = token;
-    h.ownerInc = kv.first;
-    h.dest = kv.second.owner;
-    h.owner = po->self;
-    h.n = (int32_t)kv.second.counts.size();
-    buf.resize(sizeof(h) + kv.second.counts.size() * sizeof(CkTargetCount));
-    memcpy(buf.data(), &h, sizeof(h));
-    memcpy(buf.data() + sizeof(h), kv.second.counts.data(), kv.second.counts.size() * sizeof(CkTargetCount));
-    if (toSelf(po, h.dest))
-      handleStepReport(po, reinterpret_cast<const CtlHdr*>(buf.data()),
-                       reinterpret_cast<const CkTargetCount*>(buf.data() + sizeof(h)));
-    else
-      sendToObject(h.dest, buf.data(), buf.size());
   }
 }
 

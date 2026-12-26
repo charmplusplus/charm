@@ -50,7 +50,6 @@ private:
   std::vector<bool> rankNeedsKick;
 
   int atCount = 0;
-  int holds = 0;  // hold()
   int curEpoch = 0;
   int curKickEpoch = 0;
   bool on = false;
@@ -145,14 +144,6 @@ public:
   static void turnOnReceiver(LDBarrierReceiver r);
   static void turnOffReceiver(LDBarrierReceiver r);
   void atBarrier(LDBarrierClient c);
-  // While held, the barrier does not fire on this PE: the persistent family
-  // holds it until the count reports its origins sent at their AtSync have
-  // been acknowledged (ckpersistent.C, CkPersistentStepJoin).
-  void hold() { holds++; }
-  void release()
-  {
-    if (--holds == 0) checkBarrier();
-  }
   void turnOn()
   {
     on = true;

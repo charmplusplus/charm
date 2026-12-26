@@ -2146,7 +2146,6 @@ void CkMigratable::metaLBCallLB()
     lbStepPending = true;
     lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
     if (_lb_args.lbAsync()) lbSetMeasurementClosed(true);
-    if (lbJoinWaited && myRec->persistent != nullptr) CkPersistentStepJoin(this);
   }
   myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
 }
@@ -2457,8 +2456,6 @@ void CkMigratable::lbJoinStep(int waitForMigration)
   can_reset = true;
   lbStepPending = true;
   lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
-  // regions in message mode: the messages it sent are applied before the step
-  if (waitForMigration && myRec->persistent != nullptr) CkPersistentStepJoin(this);
   // Last: if this completes the PE's barrier and no balancer has anything to
   // do, the step can finish inside this call (ResumeFromSyncHelper).
   myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);

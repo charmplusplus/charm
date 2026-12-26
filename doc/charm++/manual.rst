@@ -12425,27 +12425,12 @@ the transport does:
   is sent, and the step rules above for owners whose targets other objects
   hold (resume together, ``ReadyMigrate(false)`` between ``AtSync`` and
   ``ResumeFromSync``, no destroy before ``ResumeFromSync``) do not apply to
-  such an owner.
-- **Load-balancing steps.** At a step that every element joins with a
-  blocking ``AtSync`` (not ``AtSync(0)``, ``AtSyncStart(0)`` or
-  ``+LBAsync``), the guarantee is the same as without the option: every put
-  and signal an element issued before its ``AtSync`` (with
-  ``AtSyncStart(1)`` and ``AtSyncWait()``, before ``AtSyncStart``), counted or not, has
-  been applied at the owner before the owner's ``ResumeFromSync``, and a get
-  it issued before its ``AtSync`` reads the owner's data from before the
-  step, never what the owner writes in its ``ResumeFromSync``. At its
-  ``AtSync`` each element sends each owner it sent messages to since its
-  last step one message with their number, and its PE joins the step only
-  once every such owner has applied them and answered: about two control
-  messages per pair of elements that communicated, per step, and nothing
-  for pairs that did not. As without the option, an element uses no target
-  between its ``AtSync`` and its ``ResumeFromSync`` (a put sent meanwhile
-  can let the step go on before an earlier put has landed; this is not
-  checked). A get's reply reaches an element that migrates at the step
-  before its migration; one that does not migrate learns that its
-  destination is written from ``.local`` or ``.done``. The guarantee needs
-  a balancer whose decision waits for every PE (every balancer in Charm++
-  except a ``TreeLB`` step that balances only within subtrees).
+  such an owner. Nor does the step's wait for the puts issued before
+  ``AtSync``: they follow the owner and may land after its migration, and an
+  uncounted one even after its ``ResumeFromSync``; likewise a get issued
+  before ``AtSync`` completes before its origin's ``ResumeFromSync`` but may
+  read what the owner wrote in its own ``ResumeFromSync`` (each PE resumes on
+  its own). A program that must know that a put has landed uses a counter.
 - **Deleting an owner.** A put or signal that reaches an owner element after
   its deletion is dropped (deleting an owner is legal); its region's destroy
   does not wait for it. A get that reaches a deleted owner aborts, naming the

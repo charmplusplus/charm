@@ -113,22 +113,6 @@
  * note made where CkPersistentArrayGone ended the teardown's wait. Checked as
  * array_gone_migrated.
  *
- * step_report (+p2, run with +balancer RotateLB and +randomized_msgq):
- * SOwner[0] (PE 0, not migratable, no AtSync) owns a region R of one piece
- * whose target without a counter SOrigin[1] (PE 1) holds, and spins in
- * hold() until SOrigin[1] has put once, called AtSync (which sends SOwner[0]
- * its count report of 1, the step's guarantee) and sent SOwner[0] tear(),
- * which sends itself 200 entry methods and destroys R. So the put, the
- * report and tear() wait on PE 0 together, and under +randomized_msgq PE 0
- * runs them in any order: R's detach can reach SOrigin[1] after its report,
- * and SOrigin[1]'s detach reply (a count of 0 since the report) can reach PE
- * 0 before the report and the put. The reply therefore waits for the
- * report's acknowledgement, which the owner sends after applying the put.
- * Checked: R's destroy completes, the put is applied (none dropped), one
- * report was sent and acknowledged; the runs whose reply waited are counted.
- * Without the wait the destroy completes at the reply and the put aborts
- * ("which is destroyed (+region_messages)") in some runs.
- *
  * A watchdog on PE 0 aborts any mode that has not finished after 60 s.
  */
 #include "region_msgdestroy.decl.h"
@@ -151,13 +135,11 @@ enum {
   ArrayGoneMigrated,
   DetachGoneMigrated,
   TeardownGoneMigrated,
-  StepReport,
   NModes
 };
 static const char* const modeNames[NModes] = {"counter_first",          "region_first",          "lost_count",
                                               "late_report",            "counter_first_migrated", "origins_gone_migrated",
-                                              "array_gone_migrated",    "detach_gone_migrated",   "teardown_gone_migrated",
-                                              "step_report"};
+                                              "array_gone_migrated",    "detach_gone_migrated",   "teardown_gone_migrated"};
 static bool goneModes() {
   return mode == ArrayGoneMigrated || mode == DetachGoneMigrated || mode == TeardownGoneMigrated;
 }
@@ -167,7 +149,6 @@ static std::atomic<int> putsIssued{0}, yReplied{0}, regionGone{0};
 static std::atomic<int> taken{0}, tearSpins{0};  // counter_first, region_first, goneModes: the handshake
 static std::atomic<int> doneFired{0}, goneEarly{0}, leftMid{0};  // goneModes
 static const int G_PUTS = 4;  // goneModes: GOrigin[1]'s puts
-static std::atomic<int> sTaken{0}, holdSpins{0}, sentTear{0};  // step_report: the handshake
 
 static void watchdog(void*, double) {
   CkAbort("region_msgdestroy %s: FAIL: not finished after 60 s\n", modeNames[mode]);
@@ -183,7 +164,7 @@ static void spinUntil(const std::atomic<int>& flag, int n, const char* what) {
 
 static void detachReplied(const CkObjId&, const CkObjId&) { yReplied.store(1, std::memory_order_release); }
 
-enum { kApplied, kDropped, kToDestroying, kUnasked, kReports, kAcked, kDeferred, kN };
+enum { kApplied, kDropped, kToDestroying, kUnasked, kN };
 
 class Main : public CBase_Main {
   int pes = 2;
@@ -202,7 +183,7 @@ class Main : public CBase_Main {
     if (mode < 0)
       CkAbort("region_msgdestroy: give counter_first, region_first, counter_first_migrated, "
               "origins_gone_migrated, lost_count, late_report, array_gone_migrated, "
-              "detach_gone_migrated, teardown_gone_migrated or step_report\n");
+              "detach_gone_migrated or teardown_gone_migrated\n");
     if (!CkPersistentMessageMode()) CkAbort("region_msgdestroy: run it with +region_messages\n");
     mainProxy = thisProxy;
     if (goneModes()) {
@@ -229,13 +210,6 @@ class Main : public CBase_Main {
       a[1].insert(1);
       a.doneInserting();
       CProxy_GOwner o = CProxy_GOwner::ckNew();
-      o[0].insert(a.ckGetArrayID(), 0);
-      o.doneInserting();
-    } else if (mode == StepReport) {
-      CProxy_SOrigin a = CProxy_SOrigin::ckNew();
-      a[1].insert(1);
-      a.doneInserting();
-      CProxy_SOwner o = CProxy_SOwner::ckNew();
       o[0].insert(a.ckGetArrayID(), 0);
       o.doneInserting();
     } else if (mode == LateReport) {
@@ -279,11 +253,6 @@ class Main : public CBase_Main {
     CProxy_Y(yArray)[2].go();
   }
   void done() { CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy)); }
-  // step_report: R's destroy callback and SOrigin[1]'s ResumeFromSync
-  int stepParts = 0;
-  void stepPart() {
-    if (++stepParts == 2) done();
-  }
   void quiet() { tally.report(); }
   void counted(CkReductionMsg* msg) {
     const uint64_t* v = (const uint64_t*)msg->getData();
@@ -291,12 +260,7 @@ class Main : public CBase_Main {
              "reports %llu\n",
              (unsigned long long)v[kApplied], (unsigned long long)v[kToDestroying], (unsigned long long)v[kDropped],
              (unsigned long long)v[kUnasked]);
-    if (mode == StepReport) {
-      CkPrintf("region_msgdestroy: step reports %llu, acknowledged %llu, detach replies that waited for one %llu\n",
-               (unsigned long long)v[kReports], (unsigned long long)v[kAcked], (unsigned long long)v[kDeferred]);
-      if (v[kReports] != 1 || v[kAcked] != 1) CkAbort("region_msgdestroy: FAIL: step report counts\n");
-    }
-    const uint64_t applied = mode == LostCount ? 6 : goneModes() ? 0 : mode == StepReport ? 1 : 2;
+    const uint64_t applied = mode == LostCount ? 6 : goneModes() ? 0 : 2;
     const uint64_t dropped = goneModes() ? G_PUTS : 0;
     if (v[kApplied] != applied || v[kDropped] != dropped) CkAbort("region_msgdestroy: FAIL: message counts\n");
     if (mode == LateReport && v[kUnasked] != 1)
@@ -314,8 +278,7 @@ class Tally : public CBase_Tally {
   Tally() {}
   void report() {
     const CkPersistentMigrationCounts& c = CkPersistentMigrationCountsHere();
-    uint64_t v[kN] = {c.msgApplied, c.msgDropped,   c.msgToDestroying, c.countsUnasked,
-                      c.stepReports, c.stepAcked, c.detachesDeferred};
+    uint64_t v[kN] = {c.msgApplied, c.msgDropped, c.msgToDestroying, c.countsUnasked};
     contribute(sizeof(v), v, CkReduction::sum_ulong_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
   // detach_gone_migrated, teardown_gone_migrated: the array's destruction
@@ -684,65 +647,6 @@ class GOrigin : public CBase_GOrigin {
   void putDone() {
     if (++done == G_PUTS) doneFired.store(1, std::memory_order_release);
   }
-};
-
-/* step_report */
-
-class SOwner : public CBase_SOwner {
-  CkRegion reg;
-  int fillers = 0;
-
- public:
-  SOwner(CkArrayID a) {
-    setMigratable(false);
-    reg = CkRegion::alloc(W_INTS * sizeof(int));
-    reg.addPiece(0, W_INTS * sizeof(int));
-    CProxy_SOrigin o(a);
-    o[1].take(reg.target(0, CkOrigin(o[1])), thisProxy.ckGetArrayID());
-    thisProxy[thisIndex].hold();
-  }
-  // the put, the report and tear() queue on PE 0 behind this: sent again
-  // until SOrigin[1] has the target, which then waits for this spin
-  void hold() {
-    if (sTaken.load(std::memory_order_acquire) == 0) {
-      thisProxy[thisIndex].hold();
-      return;
-    }
-    holdSpins.store(1, std::memory_order_release);
-    spinUntil(sentTear, 1, "SOrigin[1]'s tear()");
-  }
-  SOwner(CkMigrateMessage*) {}
-  void pup(PUP::er& p) override {
-    p | reg;
-    p | fillers;
-  }
-  void tear() {
-    for (int k = 0; k < 200; k++) thisProxy[thisIndex].filler();
-    reg.destroy(CkCallback(CkIndex_SOwner::destroyed(), thisProxy[thisIndex]));
-  }
-  void filler() { fillers++; }
-  void destroyed() { mainProxy.stepPart(); }
-};
-
-class SOrigin : public CBase_SOrigin {
-  CkTarget t;
-
- public:
-  SOrigin() { usesAtSync = true; }
-  SOrigin(CkMigrateMessage*) {}
-  void pup(PUP::er& p) override { p | t; }
-  void take(CkTarget tg, CkArrayID w) {
-    t = tg;
-    sTaken.store(1, std::memory_order_release);
-    spinUntil(holdSpins, 1, "SOwner[0]'s hold()");
-    int buf[W_INTS];
-    for (int k = 0; k < W_INTS; k++) buf[k] = k;
-    CkPut(t, buf, sizeof(buf));
-    AtSync();
-    CProxy_SOwner(w)[0].tear();  // after the report
-    sentTear.store(1, std::memory_order_release);
-  }
-  void ResumeFromSync() override { mainProxy.stepPart(); }
 };
 
 #include "region_msgdestroy.def.h"

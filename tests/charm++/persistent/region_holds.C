@@ -117,16 +117,15 @@
  * from an entry method it sends itself after the put at that priority: the
  * round has fired then, and its action is queued. In halo no owner asks for
  * counts (checked: none) and no halo hold exists, since the puts and gets
- * follow the owner. The step's guarantee holds instead (Message mode, Kale's
- * decision Q205): at its AtSync each element reports to its owner the
- * messages it sent, and its PE joins the step only once the owner has
- * applied them (a put) or answered them (a get) and acknowledged. So
- * halo -nocounter finds the round's put in the owner's piece at the owner's
- * ResumeFromSync, and -get reads the owner's bytes of the round, never the
- * next round's, which the owner writes in its ResumeFromSync (the element's
- * migration also waits for its get's reply: a hold, holdGets). Checked: every
- * report was acknowledged, and with an element migrated at least one was
- * sent.
+ * follow the owner. halo -nocounter without -get is skipped: nothing tells
+ * the owner that an uncounted put issued before AtSync has landed by its
+ * ResumeFromSync, where it checks the piece. With -get the element's
+ * migration waits for its get's reply (a hold, holdGets, printed), so the get
+ * completes before its ResumeFromSync, but the owner may answer it after its
+ * own ResumeFromSync has refilled the piece (each PE resumes on its own): the
+ * element accepts the owner's bytes of the round or of the next round (the
+ * runs that read the next round's are printed), and anything else, an
+ * untouched buffer included, fails.
  */
 #include "region_holds.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
@@ -167,6 +166,11 @@ static const size_t B = 4096;
 static inline unsigned char pat(int p, int r, size_t k) { return (unsigned char)(p * 37 + r * 11 + k * 7 + 1); }
 static void fill(char* b, size_t n, int p, int r) {
   for (size_t k = 0; k < n; k++) b[k] = (char)pat(p, r, k);
+}
+static bool matches(const char* b, size_t n, int p, int r) {
+  for (size_t k = 0; k < n; k++)
+    if ((unsigned char)b[k] != pat(p, r, k)) return false;
+  return true;
 }
 static void check(const char* b, size_t n, int p, int r, const char* what) {
   for (size_t k = 0; k < n; k++)
@@ -234,6 +238,13 @@ public:
     if (getMode && nElts > kMaxGetElts) CkAbort("region_holds: -get takes at most %d elements\n", kMaxGetElts);
     CkPrintf("region_holds: %s: %d elements, %d rounds, %d PEs, %d processes\n", modeNames[mode], nElts, rounds, P,
              CkNumNodes());
+    if (mode == HALO && noCounter && !getMode && CkPersistentMessageMode()) {
+      CkPrintf("region_holds: halo -nocounter skipped under +region_messages: a put without a counter issued before "
+               "AtSync follows the owner and may land after its ResumeFromSync, where the owner checks it (the step "
+               "does not order them; open question Q205)\n");
+      CkExit();
+      return;
+    }
     mainProxy = thisProxy;
     helpers = CProxy_Helper::ckNew();
     own = CProxy_Own::ckNew();
@@ -296,13 +307,10 @@ public:
       if (c[5] != 0 || c[6] != 0 || c[8] != 0)
         CkAbort("region_holds: halo: %llu count requests, %llu replies, %llu exact packs under +region_messages\n",
                 c[5], c[6], c[8]);
-      // the step's guarantee: each origin reported its messages at its AtSync
-      CkPrintf("region_holds: halo: %llu step reports, %llu acknowledged (%llu waited for messages on their way), "
-               "%llu barrier holds; %llu migrations held for a get's reply\n",
-               c[13], c[14], c[15], c[16], c[12]);
-      if (c[13] != c[14])
-        CkAbort("region_holds: halo: %llu step reports, %llu acknowledged\n", c[13], c[14]);
-      if (moves > 0 && c[13] == 0) CkAbort("region_holds: halo: no step report under +region_messages\n");
+      if (getMode)
+        CkPrintf("region_holds: halo -get: %llu migrations held for a get's reply, %llu gets read the next round's "
+                 "bytes\n",
+                 c[12], c[13]);
     } else if (mode == HALO) {
       // every element owns a region fed by other elements, whose origins are
       // asked also in one process (there every contribution has landed when
@@ -351,6 +359,7 @@ class Helper : public CBase_Helper {
 public:
   int resumedRound = 0;  // queued: an element of this PE resumed in this round
   unsigned long long getsInFlight = 0;  // halo -get: requests here that met a get in flight
+  unsigned long long getsNext = 0;      // halo -get, +region_messages: gets that read the next round's bytes
   Helper() {
     if (getMode) CkPersistentCountRequestHookForTest = requestHook;
   }
@@ -393,11 +402,10 @@ public:
   }
   void count() {
     const CkPersistentMigrationCounts& k = CkPersistentMigrationCountsHere();
-    unsigned long long v[17] = {k.holdTransfers, k.holdQueued,    k.holdPending,     k.holdsReleased,
+    unsigned long long v[14] = {k.holdTransfers, k.holdQueued,    k.holdPending,     k.holdsReleased,
                                 k.holdCounts,    k.countRequests, k.countsReported,  k.repliesDeferred,
                                 k.packsExact,    k.packsOver,     getsInFlight,      k.holdGets + k.holdDestroys,
-                                k.holdGets,      k.stepReports,   k.stepAcked,       k.stepAcksWaited,
-                                k.stepBarrierHolds};
+                                k.holdGets,      getsNext};
     contribute(sizeof(v), v, CkReduction::sum_ulong_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
 };
@@ -634,7 +642,12 @@ public:
     resumed = round;
     if (mode == HALO && noCounter) {  // every reported put has landed before the migration
       if (getMode) {
-        check(gbuf.data(), bigBytes, haloPat(haloOwner(0), 0), round, "the get");
+        // +region_messages: the owner may have answered after its own ResumeFromSync
+        const int p = haloPat(haloOwner(0), 0);
+        if (CkPersistentMessageMode() && matches(gbuf.data(), bigBytes, p, round + 1))
+          helpers.ckLocalBranch()->getsNext++;
+        else
+          check(gbuf.data(), bigBytes, p, round, "the get");
         fill(buf.data(), bigBytes, haloPat(thisIndex, 0), round + 1);  // read in the next round
       } else {
         checkHalo(round);

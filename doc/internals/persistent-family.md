@@ -332,8 +332,6 @@ increments `armed` and calls `CmiCounterRearm`.
 | `OpCountReply` | origin object's PE to the owner's PE | urgent Converse | `CtlHdr` (request token, owner incarnation, origin id) and a `CkTargetCount` per key |
 | `OpRelease` | the PE where a `CkRegion` or `CkCounter` handle was destroyed, to the owner's PE | urgent Converse | the record's address |
 | `OpDestroy` | another PE of a nodegroup's node, to the owner's PE | urgent Converse | the record's address and the packed callback |
-| `OpStepReport` | under `+region_messages`, an origin element's PE at its blocking `AtSync`, to each owner element it sent messages to since its last report (Message mode, the step's guarantee) | as `OpDetach`; to itself, handled at once | `CtlHdr` (report token, origin PE, owner incarnation, owner and origin ids) and a `CkTargetCount` per key (`staged`) |
-| `OpStepAck` | owner's PE to the origin's PE | urgent Converse | `CtlHdr` (report token) |
 
 `sendToElement` sends nothing to an element of an array that is destroyed
 on the sending PE, or being destroyed there (`CkArrayGoneHere`, `ckarray.C`:
@@ -1495,9 +1493,7 @@ Neither needs an acknowledgement from the owner.
 transfers in `staged` (puts, signals and gets), apart from `issued`; both go
 into the detach reply (`CkTargetCount::staged`), travel with the origin
 (`CkPersistentPupElement`) and go into the count reply of an origin deleted
-with its array; `staged` also goes into the origin's step report at a
-blocking `AtSync`, which sets it to 0 (The step's guarantee, below). The
-owner keeps a balance per origin object and target
+with its array. The owner keeps a balance per origin object and target
 (`msgBal`, keyed as the origin records, `CkOriginRec`): each message applied
 adds one (a get counts where its key does), each report subtracts its count
 (`applyCounts`, which now takes the reporting origin). The part of a balance
@@ -1598,115 +1594,18 @@ destroy such regions before the migration or together with the counter).
 A stream of new gets, or of rounds whose actions keep firing, delays the
 migration until it pauses, as for the post API's hold (M60).
 
-**The step's guarantee (Kale's decision Q205, 2026-12-25).** At a load-balancing
-step that every element joins with a blocking `AtSync` (cell M4; not the
-asynchronous steps of M24 and M40), message mode keeps the direct mode's
-guarantee: every put and signal an origin element issued before its
-`AtSync` has been applied at the owner before the owner's
-`ResumeFromSync`, and a get it issued before its `AtSync` is answered with
-the owner's data from before the step (the owner cannot have resumed and
-rewritten the piece first). A `msgOwner` asks no counts, and the owner
-cannot know which origins have messages on their way to it (they hold no
-attachment, and an origin's first message may still be in flight; its
-origin records name every object it made a target for, so a request from
-the owner would go to every such object at every step, with or without
-traffic). So the origin, which knows what it sent, reports it:
-
-1. `CkMigratable::lbJoinStep` (for a join with `waitForMigration`) and
-   `metaLBCallLB` (for an element its blocking `AtSyncStart` stopped) call
-   `CkPersistentStepJoin` before `AtLocalBarrier`. For each owner the
-   element sent messages to since its last report, it sends one
-   `OpStepReport` with the `staged` count of each such target (puts,
-   signals and get requests), and sets each to 0, so that a later destroy's
-   detach reply reports only what was sent after the report. Targets with
-   no messages send nothing, and an element with none sends no report. With
-   the split form (`AtSyncStart(1)`, then `AtSyncWait()`) the report goes
-   at `AtSyncStart` and covers what was sent before it; what the element
-   sends until its `AtSyncWait` is not waited for. The
-   report is a control message to the owner element, which the location
-   manager forwards wherever the owner is; to the element itself it is
-   handled at once (its own messages are queued as any).
-2. The owner applies the report as a count reply (`handleStepReport`,
-   `applyCounts`): the origin's balance of each target (`msgBal`) drops by
-   the reported count, and the part below zero is what was sent and has not
-   arrived. It acknowledges (`OpStepAck`, to the origin's PE) once none of
-   that origin's balances is negative (`checkStepAcks`, rechecked as each
-   message from it is applied in `handleOwnerData`, as balances are dropped
-   with a destroyed region or counter, `dropBalances`, and when the origin's
-   array is gone, `noteOriginArrayGone`); an acknowledgement waiting is in
-   `CkPersistentObj::stepAcks`, which travels with the owner
-   (`pupOwnerSection`). A report for an earlier owner at the index (the
-   owner record's incarnation differs), from an origin whose array is gone,
-   or reaching a deleted owner at its home (the control `ifDeleted` hook),
-   is acknowledged at once: messages to that owner are dropped. An owner
-   deleted with acknowledgements owed sends them at its deletion
-   (`flushStepAcks`).
-3. Until every report sent from a PE has been acknowledged
-   (`PersistentPe::stepReports`), that PE's load-balancing barrier is held
-   (`CkSyncBarrier::hold`, released by the last `OpStepAck` in
-   `handleStepAck`): the PE does not join the step. The balancer's decision
-   needs every PE's statistics (`CentralLB`, `TreeLB` at its root,
-   `DistributedLB`'s first reduction, `DiffusionLB`'s OR through its
-   process roots), and every PE resumes after the decision, so the owners
-   have applied (or answered) every reported message before any
-   `ResumeFromSync`. With one PE, no decision is made, and the hold of the
-   PE's own barrier is what orders them. A warning names an owner a held
-   barrier waits for after 5 s, then every 10 s (`stepReportWatch`); it
-   decides nothing.
-
-A balance that becomes positive (messages the origin sent after its
-resume, reaching the owner before its own resume) stays, and is matched by
-the origin's next report; neither side resets anything at the step. The
-resume reaches the PEs at different times and messages between one pair of
-objects are not ordered, so a reset at the step would count a later
-message against an earlier report. The comparison is exact because the
-origin, stopped by its blocking `AtSync`, sends nothing through its targets
-until its `ResumeFromSync` (the program's rule, as without the option); a
-message sent meanwhile is not in the report and can make the owner
-acknowledge before an earlier one has arrived (rule-unchecked).
-
-**A step report and a destroy.** A report already applied when the owner
-destroys a target leaves the target's balance negative until its messages
-arrive, and `stagedOwed` adds that part for the destroy too: the destroy
-waits for those messages as for any reported in its detach replies, as it
-must. The other order needs a rule: a detach handled at the origin after its
-report gets the count since the report, and if that reply reached the owner
-before the report, the destroy would not wait for the report's messages,
-which would then find the region destroyed (`dataLate`). So an origin with a
-report not yet acknowledged (`CkPersistentObj::stepDue`) holds its detach
-replies (`sendReply`, `PersistentPe::stepDeferred`) until the last
-acknowledgement, which comes after the owner applied the report; the
-record is kept until then (`maybeFree`). Test: `region_msgdestroy
-step_report` (`+randomized_msgq`, RotateLB: the owner destroys the region
-while the origin's put, its report and the destroy's call wait on the
-owner's PE together; the reply waits in about half the runs; without the
-wait the put aborts in `dataLate` in some runs). An origin that migrates (by
-`migrateMe` or `ckMigrate`) between its `AtSync` and the acknowledgement of
-its reports leaves that wait on its old PE, and a detach at its new PE
-replies at once; no supported program does this (it is stopped by its
-`AtSync`, cell M4), and nothing checks it.
-
-Cost: about two control messages per origin-owner pair that had traffic
-since the last step, per step (the report and its acknowledgement), and
-one round trip plus the delivery of the messages still on their way before
-the PE's statistics go to the balancer; nothing for pairs without traffic
-and nothing without the option. Gets: the report makes the owner answer
-before the step; the reply reaches the origin before its migration (the
-Gets hold), but an origin that does not migrate may run its
-`ResumeFromSync` before the reply arrives, as a direct get may: `.local` or
-`.done` says when the destination is written. Not covered: a `TreeLB` step
-that balances only within subtrees and `HybridBaseLB` (a decision that does
-not wait for every PE: an owner in another subtree can resume first), and
-steps without a balancer, which make no decision.
-
-Tests (each fails without the barrier's hold: see the pull request):
-`region_holds halo -nocounter` under `+region_messages` (the owner checks
-the round's put in its `ResumeFromSync`, while RotateLB migrates every
-owner and origin at each step) and `halo -nocounter -get` (the element
-checks that its get read exactly the round's bytes, not the next round's,
-which the owner writes in its `ResumeFromSync`), plain, `-deferred` and
-with `+randomized_msgq`; each checks that every report was acknowledged and
-that one was sent.
+At a step a `msgOwner` asks no counts, so its migration does not wait for
+the puts its origins issued before their `AtSync`: they follow it, and an
+uncounted one can land after its `ResumeFromSync` (the manual says so). The
+same holds for a get's request: the origin's Gets hold keeps the origin
+until the reply, but no step resumes on every PE together for a `msgOwner`,
+so the owner's PE can resume, and the owner rewrite the piece in its
+`ResumeFromSync`, before the request reaches it. `region_holds halo
+-nocounter -get` therefore accepts, under the option, the owner's bytes of
+the round or of the next round (anything else fails) and prints how many
+gets read the next round's (11 and 13 of 30 runs did, plain and with
+`+randomized_msgq`). Whether a step should order these (a count request carrying
+`staged`) is Kale's open question Q205.
 
 **Known limits of the home's decision.** A message for a deleted owner is
 dropped only where the element's home knows of the death
@@ -1718,9 +1617,7 @@ or signal silently or wait forever:
   deleted element's death, and `CkArray::sendToPe` holds the message in
   `bufferedIDMsgs` until the job ends. A put or signal is neither dropped nor
   counted (its memory is kept); a get neither aborts nor completes, and its
-  origin's Gets hold never ends; an origin's step report is never
-  acknowledged, so its PE never joins the next load-balancing step (the
-  barrier's warning names the owner).
+  origin's Gets hold never ends.
 - An owner deleted and re-created at the same index on a PE other than the
   home, with a message reaching the home before the home learns the new
   element's location: the id is still in `homeDeadIds`, so the message for
@@ -1757,7 +1654,6 @@ stages.
 | an origin's access update detaching its old handle (`takeAccess`) | nothing: `CmiDetachTarget` with no callback; Converse counts its notice | |
 | a step hold (`raiseStepHold`) | 1 | 1 in `dropStepHold`, at its release or where the element goes |
 | a count request and its reply (`requestCounts`) | as a detach and its reply: an array message, or a Converse control message | the same |
-| a step report and its acknowledgement (Message mode, `CkPersistentStepJoin`) | as a detach and its reply | the same; the load-balancing barrier held meanwhile counts nothing: the report, the messages it waits for and the acknowledgement are each counted |
 | the resume message of a deferred migration (`MigrateResumeMsg`, after the last migration hold, `CkChannel`'s, a step hold or a post transfer's, is released) | 1 when `noteMigrationRelease` posts it | 1 in `_migrateResumeHandler`, also when the element is gone |
 | a destroy waiting for reported transfers to land (`landWaitPoll`) | counted by the destroy's own 1 | |
 | transfers and rounds | by Converse through `CmiRegionSetQdHook(qdHook)`, installed in `CkPersistentInit` before any contribution | the same |
@@ -2008,8 +1904,7 @@ and under 13 ns between processes on Anvil.
   before `ckJustMigrated` (`persistentArrived`), and the held arrival's
   report (`CkLocRec::reportHeldArrival`, `CkHeldArrival::report`, also in
   `~CkLocRec`); the blocking join (`CkMigratable::lbJoinWaited`,
-  `ckmigratable.h`), and `CkPersistentStepJoin` in `lbJoinStep` and
-  `metaLBCallLB` (Message mode, the step's guarantee);
+  `ckmigratable.h`);
   `CkPersistentRecGone` in `~CkLocRec`; the migration hold that `CkChannel`,
   the step holds and the post API use (`noteMigrationHold`, `noteMigrationRelease`,
   `MigrateResumeMsg`, counted for quiescence detection); `CkLocMgr::homeNoteDeath`, which calls
@@ -2020,9 +1915,6 @@ and under 13 ns between processes on Anvil.
   `syncResumeSteps`; `BaseLB.h`, `CentralLB.h`, `CentralLB.C`, `TreeLB.h`,
   `TreeLB.ci`, `TreeLB.C`, `DistributedLB.C`, `DistBaseLB.C`,
   `HybridBaseLB.C`).
-- `src/ck-core/cksyncbarrier.h`, `cksyncbarrier.C`: `CkSyncBarrier::hold`
-  and `release`, which keep the PE's load-balancing barrier from firing
-  while step reports wait for their acknowledgements.
 - `src/ck-core/envelope.h`: the `isExpedited` attribute bit.
 - `src/ck-core/ckarray.ci`, `ckarray.h`, `ckarray.C`:
   `ArrayElement::ckPersistentControl`, the expedited option recorded in

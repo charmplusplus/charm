@@ -431,11 +431,6 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* 
 // Whether this PE has an owner whose targets other objects hold: its balancer
 // then resumes the step on every PE together (LBManager::stepSyncBit).
 bool CkPersistentStepNeedsSync();
-// CkMigratable::lbJoinStep and metaLBCallLB, before an element joins a
-// load-balancing step with a blocking AtSync: under +region_messages, its
-// count reports to the owners it sent messages to, and this PE's barrier is
-// held until they are acknowledged (the step's guarantee, Message mode).
-void CkPersistentStepJoin(CkMigratable* elt);
 // The number of regions and counters not yet destroyed, of attachments
 // (targets) held and of destroys in progress, of the objects on this PE; a
 // rescale request is refused while it is not 0 on some PE.

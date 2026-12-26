@@ -33,15 +33,7 @@ checkpoint, like the barrier epoch).
 balancer is listening or no step is due, `Blocked` when MetaBalancer stops the
 element, and otherwise joins: `lbJoinStep` sets `AsyncMigrate`/`ReadyMigrate`,
 records sizes, closes the window, sets `lbStepPending`, and calls
-`LBManager::AtLocalBarrier` last. Just before that, for a join with
-`waitForMigration` (and in `metaLBCallLB` for an element stopped by a
-blocking `AtSyncStart`), an element with persistent-family records calls
-`CkPersistentStepJoin`: under `+region_messages` it reports to each owner
-the messages it sent, and its PE's barrier is held (`CkSyncBarrier::hold`,
-a count that `checkBarrier` reads) until the owners acknowledge, so the PE
-joins the step only once they have applied them
-([persistent-family.md](persistent-family.md), Message mode, "The step's
-guarantee"). `AtSync()` calls `lbStart(wait, false)` then
+`LBManager::AtLocalBarrier` last. `AtSync()` calls `lbStart(wait, false)` then
 `AtSyncWait()`; only the split form aborts when called with a step pending, so
 an `AtSync()` repeated before a resume joins the next step, as it always did.
 
