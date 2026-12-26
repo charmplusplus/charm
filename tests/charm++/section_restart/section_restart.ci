@@ -17,6 +17,7 @@ mainmodule section_restart {
     entry Elem();
     entry void work(WorkMsg *m);
     entry void contributeNow();
+    entry void contributeWithCopy(CProxySection_Elem s);
   };
   group [migratable] Sender {
     entry Sender();
