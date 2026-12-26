@@ -239,6 +239,11 @@ ifneq ($(RUN_PROCS),)
 	$(call aborts,2,-pollnested,$(NESTED))
 	$(call lbpasses,2,$(LB),$(LB_PASSED),$(LB_DEFAULT))
 	$(call lbpasses,3,$(LB),$(LB_PASSED),$(LB_DEFAULT))
+	# Per-PE resume, with two steps without a request after each final reply
+	# (-gap 2): those resume each PE on its own, the steps that carry a
+	# request every PE together, and no step counts as resumed together
+	# (LBManager::syncResumeSteps() is 0 on every PE).
+	$(call lbpasses,2,$(LB) -gap 2 +LBNoSyncResume,$(LB_PASSED),$(LB_DEFAULT))
 	$(call lbpasses,2,$(LB) -withhold,$(LB_WITHHOLD),$(LB_POSTPONED))
 	$(call lbpasses,3,$(LB) -withhold,$(LB_WITHHOLD),$(LB_POSTPONED))
 	$(call lbpasses,2,$(LB) -withhold -holdsteps 3 +rescale_max_postponements 3 -expectrefused,$(LB_PASSED),$(LB_KBOUND); at step [0-9]*: reduction rounds: 1 open)
