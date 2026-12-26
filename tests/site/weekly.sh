@@ -97,7 +97,9 @@ case "${1:-}" in
     # Runs of the one-process shape get 24 cores per process: some tests run
     # +p23, and the affinity check wants a core per PE. No -N1, because a
     # few of these tests start 6 processes (144 cores; a node has 128).
-    SITE=anvil NODES=2 PROCS=2 LAUNCHER_ARGS_SINGLE="-c24" CHARM_BUILD=$PWD/reconverse-linux-x86_64 \
+    # -m pack fills one node before the other, so the tests whose 2 or 3
+    # processes must share a host (persistent's +ipc runs) get one.
+    SITE=anvil NODES=2 PROCS=2 LAUNCHER_ARGS_SINGLE="-m pack -c24" CHARM_BUILD=$PWD/reconverse-linux-x86_64 \
       tests/reconverse-site-run.sh 2>&1 | tee site-run.out
     ;;
 
