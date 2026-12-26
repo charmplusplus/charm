@@ -3,8 +3,10 @@
  * (CkPersistentUseMockDeviceForTest: device memory is host memory on two
  * devices, and a copy lands one scheduler iteration after it is issued). In a
  * CUDA or HIP build the native operations are installed instead, and the test
- * prints "skipped" and exits; so it does under +region_messages, which
- * refuses device regions of array elements (M94, until stage S1b).
+ * prints "skipped" and exits. Under +region_messages (make test-messages) the
+ * transfers through the elements' regions are messages, copied into and out
+ * of the device regions at the owner (Message mode, "Device regions"); with
+ * expect=, which names one of Converse's paths, it prints "skipped".
  *
  * Element i of E is on PE i; with -elems N there are N elements, elements 0
  * and 1 on PE 0 and element i >= 2 on PE i - 1 (modulo the PEs), so counts
@@ -72,7 +74,9 @@
  *   - a branch of G puts round k+1 as soon as the protocol allows: when the
  *     owner's count request reaches it (CkPersistentCountReplyHookForTest,
  *     which checks that the target is not ready) it calls whenReady, and
- *     puts once the owner's access update has come. It writes only the first
+ *     puts once the owner's access update has come. Under +region_messages
+ *     there is no count request: the owner sends each branch stepPut right
+ *     after its AtSync, and the puts follow it to the new PE. It writes only the first
  *     half of its piece; the second half keeps round k, which reaches the new
  *     PE only through the copy at the unpack. The action of round k+1 checks
  *     every byte: first halves round k+1, second halves round k;
@@ -84,7 +88,8 @@
  *   - the elements' gets of round k+1 read B's round k at its new PE.
  * Element 1 also owns D, from CkRegion::alloc on its PE's device, whose only
  * origin is element 1 itself: it puts each round into D (a piece without a
- * counter). At each step it calls writeD right after its AtSync, in the
+ * counter; not under +region_messages, where its .done does not say that the
+ * put has landed, so a put could land after writeD). At each step it calls writeD right after its AtSync, in the
  * same entry method: writeD overwrites all of D through the device
  * operations, with a copy it waits for, after the AtSync and before the
  * migration, as an entry method that runs after AtSync finishes its device
@@ -206,9 +211,9 @@ public:
     CkExit();
     return;
 #endif
-    if (CkPersistentMessageMode()) {  // make test-messages
-      CkPrintf("region_device: skipped: under +region_messages an array element's device region is refused at its "
-               "creation (M94, until stage S1b)\n");
+    if (CkPersistentMessageMode() && expectPath != ANY) {  // make test-messages
+      CkPrintf("region_device: skipped: expect= names a path of Converse's; under +region_messages the transfers "
+               "through an array element's regions are messages\n");
       CkExit();
       return;
     }
@@ -622,7 +627,9 @@ public:
           if (r % 2) os.stream(&strm);
           CkPut(tS, srcS, SS, os.done(cb(CkIndex_E::putDone())));
         }
-        if (regD.valid()) {  // landed once done (within its process)
+        // landed once done (within its process); under +region_messages .done
+        // says only that the source may be reused, so D gets writeD's bytes only
+        if (regD.valid() && !CkPersistentMessageMode()) {
           fill(srcD.data(), SD, 3, r, thisIndex);
           pending++;
           dRound = r;
@@ -647,6 +654,9 @@ public:
       originReady = ownerReady = false;
       dWritten = false;
       AtSync();
+      // under +region_messages, C's round k+1 (the first halves) at once: no
+      // count request, and the puts follow the owner
+      if (thisIndex == 0 && live && CkPersistentMessageMode()) gProxy.stepPut();
       // after the AtSync and before the migration, which departs only once
       // this entry method has returned
       if (regD.valid()) writeD();
@@ -712,6 +722,12 @@ public:
   }
   void putReady() {
     if (!t.ready()) CkAbort("region_device: C's target is not ready on PE %d after whenReady\n", CkMyPe());
+    put();
+  }
+  // under +region_messages, at the owner's AtSync
+  void stepPut() {
+    round++;
+    half = true;
     put();
   }
   void putDone() {

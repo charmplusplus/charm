@@ -127,19 +127,21 @@
  *   atsync_async    element 0, with its region live, joins with
  *                   AtSyncStart(0) and AtSyncWait(), element 1 with AtSync()
  *   migrate_owner_device  (run with +region_messages, mock device
- *                   operations) element 0 makes a region of device memory
- *                   (CkRegion::alloc), which aborts at once: under the option
- *                   an array element owns no device region (M94, until stage
- *                   S1b); the migrateMe(1) after it is not reached
+ *                   operations) as migrate_owner under the option, with
+ *                   element 0's region of device memory (CkRegion::alloc):
+ *                   element 0 migrates with migrateMe(1), then element 1 puts
+ *                   into the region at its new PE, and the action checks the
+ *                   bytes there. Does not abort (cell P3 under the option;
+ *                   without it, migrate_owner's abort)
  *   migrate_origin_group  (for +region_messages) element 0 puts through a
  *                   target of a region Helper's branch on PE 0 owns (direct,
  *                   an attachment), then calls migrateMe(1): the refusal says
  *                   the option does not cover direct attachments
  *   migrate_origin_group_device  (for +region_messages, mock device
  *                   operations) the same with a region of device memory
- *                   (CkRegion::alloc): a group branch may own one under the
- *                   option (M94 refuses array elements only), and the
- *                   refusal is the direct attachment's, not M94's
+ *                   (CkRegion::alloc): a group branch's device region stays
+ *                   direct under the option, and the refusal is the direct
+ *                   attachment's
  * partly_filled under +region_messages: the owner's puts to itself are
  * messages, so it calls AtSync once the first has been handled, and checks
  * the round once the second has.
@@ -289,8 +291,10 @@ static bool goneMode(int m) { return m >= HELD_ORIGIN_GONE && m <= DEFERRED_NEVE
 static bool passMode(int m) { return m == DESTROY_RESUMED || m == DELETE_JUSTMIGRATED || m == PARTLY_FILLED; }
 // +region_messages: the migrations outside a step that message mode allows
 static bool msgPassMode(int m) {
-  return CkPersistentMessageMode() && (m == MIGRATE_OWNER || m == MIGRATE_ORIGIN);
+  return CkPersistentMessageMode() && (m == MIGRATE_OWNER || m == MIGRATE_ORIGIN || m == MIGRATE_OWNER_DEVICE);
 }
+// element 0, the owner, migrates (its region of host memory, or of device memory)
+static bool ownerMode(int m) { return m == MIGRATE_OWNER || m == MIGRATE_OWNER_DEVICE; }
 static inline int lastPe() { return CkNumPes() - 1; }
 static const size_t B = 1000;
 static const size_t BIG = 1u << 20;
@@ -625,8 +629,9 @@ public:
     }
     if (migrationMode(mode) && thisIndex < 2) mainProxy.done();
     if (msgPassMode(mode)) {
-      if (mode == MIGRATE_OWNER && thisIndex == 0) thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
-      if ((mode == MIGRATE_OWNER) == (thisIndex == 0)) mainProxy.done();
+      if (ownerMode(mode) && thisIndex == 0)
+        thisProxy[1].takeTarget((mode == MIGRATE_OWNER_DEVICE ? dreg : reg).target(0, ctr, thisProxy[1]));
+      if (ownerMode(mode) == (thisIndex == 0)) mainProxy.done();
     }
   }
   void ResumeFromSync() {
@@ -773,9 +778,9 @@ public:
         migrateMe(1);
         break;
       case MIGRATE_OWNER_DEVICE:
-        dreg = CkRegion::alloc(B, CkMem::Device, 0);  // aborts under +region_messages (M94)
+        dreg = CkRegion::alloc(B, CkMem::Device, 0);
         dreg.addPiece(0, B);
-        migrateMe(1);
+        migrateMe(1);  // without +region_messages: aborts (P3)
         break;
       case MIGRATE_ORIGIN_GROUP:
       case MIGRATE_ORIGIN_GROUP_DEVICE:
@@ -840,7 +845,7 @@ public:
 
   void takeTarget(CkTarget t) {
     tgt = t;
-    if (msgPassMode(mode) && mode == MIGRATE_OWNER) {
+    if (msgPassMode(mode) && ownerMode(mode)) {
       if (putWaiting) msgPut();
       return;
     }
@@ -928,9 +933,11 @@ public:
   void action(CkDataMsg* m) {
     delete m;
     if (msgPassMode(mode)) {  // element 0: element 1's put, by message
+      // mock device memory is host memory
+      char* d = mode == MIGRATE_OWNER_DEVICE ? (char*)dreg.data() : buf.data();
       for (size_t k = 0; k < B; k++)
-        if (buf[k] != 1) CkAbort("region_errors: %s: byte %zu is %d on PE %d\n", modeNames[mode], k, buf[k], CkMyPe());
-      std::fill(buf.begin(), buf.begin() + B, 0);
+        if (d[k] != 1) CkAbort("region_errors: %s: byte %zu is %d on PE %d\n", modeNames[mode], k, d[k], CkMyPe());
+      std::fill(d, d + B, 0);
       ctr.rearm(1);
       mainProxy.done();
       return;

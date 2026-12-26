@@ -8,6 +8,11 @@ mainmodule region_async {
   readonly int lbAsync;
   readonly int prio;
   readonly int delKind;
+  readonly int device;
+  readonly int gateKind;
+  readonly CProxy_X xProxy;
+
+  initnode void useMockDevice(void);
 
   mainchare Main {
     entry Main(CkArgMsg *m);
@@ -17,6 +22,9 @@ mainmodule region_async {
     entry void quiet();
     entry void deletedDone();
     entry void destroyOrigins(CkArrayID o);
+    entry void gateEvent();
+    entry void gateQuiet();
+    entry [reductiontarget] void gateCounted(CkReductionMsg *m);
   };
 
   group Tally {
@@ -26,6 +34,10 @@ mainmodule region_async {
     entry void reinsert(CkArrayID d, CkArrayID o);
     entry void spinGet();
     entry void watchGone(CkArrayID o);
+    entry void gateReport();
+    entry void deleteOwner();
+    entry void afterReply();
+    entry void openGate();
   };
 
   array [1D] E {
@@ -47,6 +59,16 @@ mainmodule region_async {
     entry D(CkArrayID o, int fresh);
     entry void got(CkDataMsg *m);
     entry void check();
+  };
+
+  // -gate: X[0] owns a device region whose origin is X[1].
+  array [1D] X {
+    entry X();
+    entry void takeTarget(CkTarget t);
+    entry void migrateNow();
+    entry void landed(CkDataMsg *m);
+    entry void srcDone(CkDataMsg *m);
+    entry void gotDone();
   };
 
   array [1D] O {

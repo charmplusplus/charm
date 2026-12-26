@@ -165,6 +165,7 @@ SIZE_MSG = bytes do not fit in one message under +region_messages \[combo M121\]
 REINSERT_GET_MSG = deleted, and a new element made at its index, before the get reached it (+region_messages) \[combo M120\]
 GROUP_DIRECT_MSG = does not cover it: it holds attachments of direct targets
 MSG_DEVICE_PTR_MSG = with a host region, device memory needs a stream, and under +region_messages
+UNJOINED_DEVICE_MSG = which owns a region of device memory, at a load-balancing step it did not join .* \[combo M122\]
 NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
 NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 ORIGIN_MSG = a target can be used only by the origin object it was made for
@@ -172,7 +173,6 @@ CHARE_MSG = name a chare origin by the chare's own thisProxy
 NG_PE_MSG = the owner, nodegroup
 NG_ORIGIN_MSG = a nodegroup cannot be a target's origin
 DELETED_MSG = which holds targets of live regions or counters of
-DEVICE_MSG_MSG = a region of device memory owned by an array element .* under +region_messages \[combo M94\]
 DELETED_HOME_MSG = was deleted while it held a target of a live region or counter
 ARRIVING_MSG = has not reached its ResumeFromSync. An owner destroys no region or counter
 READY_OFF_MSG = ReadyMigrate(false) called by an element of array [0-9]* element (0) between its AtSync and its ResumeFromSync
@@ -309,12 +309,18 @@ endif
 #                             its messages in flight while the owner migrates
 #   region_sdag priority, region_async -reinsert with +region_messages:
 #                             puts at their action's priority, a put to a
-#                             re-inserted owner; the refusals of M120 (a get
-#                             that cannot be answered) and M94 (a device
-#                             region of an array element), and its companion
-#                             (a group's device region is not refused); a
-#                             device source or destination through a host
-#                             region (error-checking builds)
+#                             re-inserted owner; the refusal of M120 (a get
+#                             that cannot be answered); a device source or
+#                             destination through a host region
+#                             (error-checking builds)
+#   region_errors migrate_owner_device, region_async -device and -gate
+#                             owner/origin/get/delete, region_bound
+#                             bound_owner_absent_device: device regions of
+#                             array elements under +region_messages, an owner
+#                             of one migrating mid-round, each hold on its
+#                             device copies (the test gate), and the refusal
+#                             of M122; and a group's device region staying
+#                             direct (migrate_origin_group_device)
 #   region_device -simple -live   a simple-form device region
 #                             (CkRegion(buf, bytes, CkMem::Device, dev, cb)),
 #                             puts with and without a stream, its owner
@@ -374,8 +380,14 @@ endif
 	$(call expect_abort,region_async,-reinsert-get,$(REINSERT_GET_MSG),+region_messages)
 	$(call expect_abort,region_async,-gone-get,whose array is destroyed where the get is issued (+region_messages) \[combo M120\],+region_messages)
 ifeq ($(GPU_BUILD),)
-	$(call expect_abort,region_errors,migrate_owner_device,$(DEVICE_MSG_MSG),$(MSGOPT))
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 migrate_owner_device $(MSGOPT) )
 	$(call expect_abort,region_errors,migrate_origin_group_device,$(GROUP_DIRECT_MSG),$(MSGOPT))
+	$(call run, ./region_async +p4 -device +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate owner +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate origin +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate get +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate delete +region_messages )
+	$(call expect_abort,region_bound,bound_owner_absent_device,$(UNJOINED_DEVICE_MSG),$(STEP) $(MSGOPT))
 	$(call expect_abort,region_errors,msg_device_src,$(MSG_DEVICE_PTR_MSG),$(MSGOPT))
 	$(call expect_abort,region_errors,msg_device_dst,$(MSG_DEVICE_PTR_MSG),$(MSGOPT))
 endif
@@ -552,6 +564,12 @@ test-full: test-pr
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 late_report +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -delete-origin-get +region_messages )
+ifeq ($(GPU_BUILD),)
+	$(call run, ./region_async +p2 -device +region_messages )
+	$(call run, ./region_async +p4 -n 3 -r 9 -device +region_messages )
+	$(call run, ./region_async +p4 -prio -device +randomized_msgq +region_messages )
+	$(call run, ./region_async +p4 -lbasync -device +LBAsync +balancer RotateLB +region_messages )
+endif
 	$(call expect_abort,region_errors,msg_too_big,$(SIZE_MSG),+region_messages)
 	$(call expect_abort,region_errors,msg_too_big_get,$(SIZE_MSG),+region_messages)
 ifneq ($(MULTI_PROCS),)
@@ -563,10 +581,18 @@ ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_async +p4 -prio -delete +region_messages )
 	TESTRUN_PROCS=3 $(call run, ./region_async +p3 -n 4 +region_messages )
 	TESTRUN_PROCS=2 $(call run, ./region_async +p4 -lbasync +LBAsync +balancer RotateLB +region_messages )
+ifeq ($(GPU_BUILD),)
+	TESTRUN_PROCS=3 $(call run, ./region_async +p3 -n 4 -device +region_messages )
+	TESTRUN_PROCS=2 $(call run, ./region_async +p4 -lbasync -device +LBAsync +balancer RotateLB +region_messages )
+endif
 	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -live procs=2 $(STEP) )
 	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -simple -live procs=2 $(STEP) )
 	TESTRUN_PROCS=3 $(call run, ./region_device +p3 -elems 3 -live procs=3 $(STEP) )
+ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=3 $(call run, ./region_device +p6 -elems 5 -step procs=3 expect=network $(STEP) )
+else
+	TESTRUN_PROCS=3 $(call run, ./region_device +p6 -elems 5 -step procs=3 $(STEP) )
+endif
 	$(call device_path,ipc,+ipc,copies through a CUDA or HIP IPC mapping)
 	$(call device_path,network,,travels as a put with signal into device memory)
 	$(call device_path,staged,+nordma,is staged through host memory)
@@ -581,11 +607,10 @@ endif
 	$(call expect_abort,region_errors,destroyed_use,is destroyed)
 ifeq ($(GPU_BUILD),)
 	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build \[combo P34\])
-ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device.*\[combo P36\]: map and balance,$(STEP))
 	$(call expect_abort,region_errors,device_inflight,2 of its transfers are in flight when it is packed,$(STEP))
-else
-	@echo "region_errors device_no_device, device_inflight, device_noreg skipped under +region_messages: an array element's device region is refused at its creation (M94)"
+ifneq ($(MSGMODE),)
+	@echo "region_errors device_noreg skipped under +region_messages: an array element's device regions are reached by messages, and no device memory is registered with the network for them"
 endif
 ifneq ($(MULTI_PROCS),)
 	$(call expect_abort2,region_errors,stream_host_remote,a stream with a host region of another process.*\[combo P35\]; give no stream)
