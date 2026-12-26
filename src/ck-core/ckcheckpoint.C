@@ -20,6 +20,7 @@ using std::ostringstream;
 #include "charm++.h"
 #include "ck.h"
 #include "ckcheckpoint.h"
+#include "cksingleton.h"
 #include "cksyncbarrier.h"
 #include "memory-isomalloc.h"
 #include "CkCheckpoint.decl.h"
@@ -79,16 +80,7 @@ bool _restarted = false;
 int _oldNumPes = 0;
 bool _chareRestored = false;
 
-#ifndef CMK_CHARE_USE_PTR
 
-CkpvExtern(std::vector<void *>, chare_objs);
-CkpvExtern(std::vector<int>, chare_types);
-CkpvExtern(std::vector<VidBlock *>, vidblocks);
-CkpvExtern(int, currentChareIdx);
-
-#endif
-
-void CkCreateLocalChare(int epIdx, envelope *env);
 
 // helper class to get number of array elements
 class ElementCounter : public CkLocIterator {
@@ -425,18 +417,16 @@ void CkCheckpointMgr::Checkpoint(const char *dirname, CkCallback cb, bool _reque
     success &= checkpointOne(dirname, cb, requestStatus);
   }
 
-#ifndef CMK_CHARE_USE_PTR
   // only create chare checkpoint file if this PE actually has data
-  if (CkpvAccess(chare_objs).size() > 0 || CkpvAccess(vidblocks).size() > 0)
+  if (CkSingletonEntries() > 0)
   {
-    // save plain singleton chares into Chares.dat
+    // save singleton chares into Chares.dat
     FILE* fChares = openCheckpointFile(dirname, "Chares", "wb", CkMyPe());
     PUP::toDisk pChares(fChares, PUP::er::IS_CHECKPOINT);
     CkPupChareData(pChares);
     if (pChares.checkError()) success = false;
     if (CmiFclose(fChares) != 0) success = false;
   }
-#endif
 
   // save groups into Groups.dat
   // content of the file: numGroups, GroupInfo[numGroups], _groupTable(PUP'ed),
@@ -537,16 +527,7 @@ void CkPupMainChareData(PUP::er &p, CkArgMsg *args)
 				obj = CkAllocateChare(chareIdx);
 				_mainTable[i]->setObj(obj);
 				//void *m = CkAllocSysMsg();
-#ifndef CMK_CHARE_USE_PTR
-				// Chare::Chare takes its slot from currentChareIdx, which the
-				// last restored singleton chare left set.
-				int callingChareIdx = CkpvAccess(currentChareIdx);
-				CkpvAccess(currentChareIdx) = -1;
-#endif
 				CkInvokeEP(obj, entryMigCtor, args);
-#ifndef CMK_CHARE_USE_PTR
-				CkpvAccess(currentChareIdx) = callingChareIdx;
-#endif
 			}
 			else 
 			 	obj = (Chare *)_mainTable[i]->getObj();
@@ -562,97 +543,6 @@ void CkPupMainChareData(PUP::er &p, CkArgMsg *args)
 		bdcastRO();
 
 }
-
-#ifndef CMK_CHARE_USE_PTR
-
-// handle plain non-migratable chare
-void CkPupChareData(PUP::er &p)
-{
-  int i, n = 0;
-  if (!p.isUnpacking()) n = CkpvAccess(chare_objs).size();
-  p|n;
-  for (i=0; i<n; i++) {
-        int chare_type = 0;
-	if (!p.isUnpacking()) {
-		chare_type = CkpvAccess(chare_types)[i];
-	}
-	p | chare_type;
-	bool pup_flag = true;
-	if (!p.isUnpacking()) {
-	  if(CkpvAccess(chare_objs)[i] == NULL){
-	    pup_flag = false;
-	  }
-	}
-	p|pup_flag;
-	// A chare's id holds its slot i in chare_objs, so on unpack every slot,
-	// present or not, must land at index i: CkCreateLocalChare appends the
-	// restored chare, and a chare deleted before the checkpoint is appended
-	// as an empty slot.
-	if (p.isUnpacking() && CkpvAccess(chare_objs).size() != (size_t)i)
-	  CkAbort("Restart: chare slot %d of PE %d would land at index %zu: a chare "
-	          "was created on this PE while its singleton chares were being "
-	          "restored (for example by a singleton chare's migration constructor "
-	          "or pup) [combo P51]. Create it after the restart callback.\n",
-	          i, CkMyPe(), CkpvAccess(chare_objs).size());
-	if(pup_flag)
-	{
-	  if (p.isUnpacking()) {
-		  int migCtor = _chareTable[chare_type]->migCtor;
-		  if(migCtor==-1) {
-			  CkAbort("Chare %s needs a migration constructor and PUP'er routine for restart.\n", _chareTable[chare_type]->name);
-		  }
-		  void *m = CkAllocSysMsg();
-		  envelope* env = UsrToEnv((CkMessage *)m);
-		  CkCreateLocalChare(migCtor, env);
-		  CkFreeSysMsg(m);
-	  }
-	  Chare *obj = (Chare*)CkpvAccess(chare_objs)[i];
-	  obj->virtual_pup(p);
-	}
-	else if (p.isUnpacking())
-	{
-	  CkpvAccess(chare_objs).push_back(NULL);
-	  CkpvAccess(chare_types).push_back(chare_type);
-	}
-  }
-
-  if (!p.isUnpacking()) n = CkpvAccess(vidblocks).size();
-  p|n;
-  for (i=0; i<n; i++) {
-	VidBlock *v;
-	bool pup_flag = true;
-	if (!p.isUnpacking()) {
-	  if(CkpvAccess(vidblocks)[i]==NULL)
-	  {
-	    pup_flag = false;
-	  }
-	}
-	p|pup_flag;
-	// A virtual id holds its index i in vidblocks, so as for chare_objs every
-	// entry lands at index i on unpack, a deleted chare's as an empty entry.
-	if (p.isUnpacking()) {
-	  if (CkpvAccess(vidblocks).size() != (size_t)i)
-	    CkAbort("Restart: virtual id %d of PE %d would land at index %zu: a chare "
-	            "was created on this PE while its singleton chares were being "
-	            "restored (for example by a singleton chare's migration "
-	            "constructor or pup) [combo P51]. Create it after the restart "
-	            "callback.\n",
-	            i, CkMyPe(), CkpvAccess(vidblocks).size());
-	  CkpvAccess(vidblocks).push_back(pup_flag ? new VidBlock() : NULL);
-	}
-	if(pup_flag)
-	{
-	  v = CkpvAccess(vidblocks)[i];
-	  v->pup(p);
-	}
-  }
-}
-#else
-void CkPupChareData(PUP::er &p)
-{
-   // not implemented
-}
-#endif
 
 typedef void GroupCreationFn(CkGroupID groupID, int constructorIdx, envelope *env);
 
@@ -834,6 +724,9 @@ void CkPupProcessorData(PUP::er &p)
 }
 
 // called only on pe 0
+// At the end of the RO file, before CkSingletonKeysUsed(); absent in older checkpoints.
+static const CmiUInt8 SINGLETON_KEYS_MARK = 0x5359454b474e4953ull;  // "SINGKEYS"
+
 static bool checkpointOne(const char* dirname, CkCallback& cb, bool requestStatus){
 	CmiAssert(CkMyPe()==0);
 	
@@ -848,6 +741,8 @@ static bool checkpointOne(const char* dirname, CkCallback& cb, bool requestStatu
 	pRO|cb;
 	CkPupROData(pRO);
 	pRO|requestStatus;
+	CmiUInt8 singletonKeys[2] = {SINGLETON_KEYS_MARK, CkSingletonKeysUsed()};
+	PUParray(pRO, singletonKeys, 2);
 
 	if(pRO.checkError())
 	{
@@ -957,13 +852,21 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
 	if (CmiMyRank() == 0) CkPupROData(pRO);
 	bool requestStatus = false;
 	pRO|requestStatus;
+	if (CkpvAccess(_singletons).nextSerial != 1)
+	  CkAbort("Restart: singleton chares were created on PE %d before its singleton chares "
+	          "were restored [combo P51]. Create chares after the restart callback.\n", CkMyPe());
+	// Chares created from here on get keys that the checkpointed run did not use.
+	if (CmiMyRank() == 0) {
+	  CmiUInt8 keys[2] = {0, 0};
+	  const bool found = fread(keys, sizeof(CmiUInt8), 2, fRO) == 2 && keys[0] == SINGLETON_KEYS_MARK;
+	  CkSingletonRekey(found ? keys[1] : 0);
+	}
 	CmiFclose(fRO);
 	DEBCHK("[%d]CkRestartMain: readonlys restored\n",CkMyPe());
         _oldNumPes = _numPes;
 
 	CmiNodeBarrier();
 
-#ifndef CMK_CHARE_USE_PTR
         // restore chares only when number of pes is the same
         if (CkNumPes() == _numPes)
         {
@@ -975,24 +878,15 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
           if (fChares)
           {
             PUP::fromDisk pChares(fChares, PUP::er::IS_CHECKPOINT);
-            // Restored chares and virtual ids keep their indices, so both
-            // tables must still be empty.
-            if (!CkpvAccess(chare_objs).empty() || !CkpvAccess(vidblocks).empty())
-              CkAbort("Restart: PE %d has %zu singleton chares and %zu virtual ids "
-                      "created before its singleton chares were restored "
-                      "[combo P51]. Create chares after the restart callback.\n",
-                      CkMyPe(),
-                      CkpvAccess(chare_objs).size(), CkpvAccess(vidblocks).size());
             CkPupChareData(pChares);
             CmiFclose(fChares);
             _chareRestored = true;
           }
         }
-#endif
 
         // Restore mainchares on PE 0, after the singleton chares: a mainchare's
-        // migration constructor may create a singleton chare (ChaNGa's does), and
-        // its virtual id must take the index after the restored ones.
+        // migration constructor may create a singleton chare or use a restored one
+        // (ChaNGa's does the first).
         if (CkMyPe() == 0)
         {
           FILE* fMain = openCheckpointFile(dirname, "MainChares", "rb");

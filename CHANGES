@@ -1,6 +1,27 @@
 This file describes the most significant changes. For more detail, use
 'git log' on a clone of the charm repository.
 ================================================================================
+What's new on the branch 'next' (after Charm++ 9.0)
+================================================================================
+
+- Singleton chares (chares created with ckNew) have permanent 64-bit ids, as
+  array elements do. The id is in the CkChareID's objPtr and is never reused;
+  onPE is a hint of where the chare is. Code that compares two CkChareIDs
+  must compare objPtr. A PE's tables of singleton chares follow the number of
+  live chares: before, every creation left entries that were never freed. A
+  message to a deleted chare aborts and names its id. Two CkCallbacks to
+  different singleton chares on one PE no longer compare equal.
+
+- A restart on the checkpoint's number of PEs restores singleton chares under
+  their ids, and the chares it creates always get other ids (#4474). A
+  singleton chare's migration constructor may now create singleton chares.
+
+- Incompatible: a checkpoint with singleton chares written by an earlier
+  version cannot be restarted; the restart stops with a message. The member
+  Chare::chareIdx is gone: remove "chareIdx = -1" workarounds from array
+  elements' constructors. The macro CMK_CHARE_USE_PTR is gone.
+
+================================================================================
 What's new in Charm++ 9.0.0-beta2
 ================================================================================
 

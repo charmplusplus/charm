@@ -401,7 +401,7 @@ void CpdPupMessage(PUP::er &p, void *msg)
   } else if (envType == BocInitMsg || envType == NodeBocInitMsg) {
     int groupID = env->getGroupNum().idx;
     PUPn(groupID);
-  } else if (envType == NewVChareMsg || envType == ForVidMsg || envType == FillVidMsg) {
+  } else if (envType == NewVChareMsg || envType == FillVidMsg) {
     p.comment("ptr");
     void *ptr = env->getVidPtr();
     pup_pointer(&p, &ptr);
@@ -988,8 +988,8 @@ void CpdRemoveAllBreakPoints ()
 int CpdIsCharmDebugMessage(void *msg) {
   envelope *env = (envelope*)msg;
   // Later should use "isDebug" value, but for now just bypass all intrinsic EPs
-  return CmiGetHandler(msg) != _charmHandlerIdx || env->getMsgtype() == ForVidMsg ||
-         env->getMsgtype() == FillVidMsg || _entryTable[env->getEpIdx()]->inCharm;
+  return CmiGetHandler(msg) != _charmHandlerIdx || env->getMsgtype() == FillVidMsg ||
+         env->getMsgtype() == DeleteVidMsg || _entryTable[env->getEpIdx()]->inCharm;
 }
 
 

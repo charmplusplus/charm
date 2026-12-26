@@ -10041,8 +10041,7 @@ referred to. The only caveat to this is when the application is
 restarted on a different number of processors than it was checkpointed
 on, in which case non-location invariant chares have special behavior:
 singleton chares are not created or restored at all (a message sent
-to one aborts, unless a chare created after the restart has reused
-its id: charm#4474) and
+to one aborts) and
 group/nodegroup chares are created per PE/node, but each
 group/nodegroup element is restored from the checkpoint corresponding
 to the element originally on PE/node 0. This does not effect
@@ -10051,12 +10050,10 @@ mainchares, which are always restarted on PE 0.
 A mainchare's migration constructor runs after the singleton chares of
 PE 0 have been restored and before the groups are. It may create
 singleton chares (``CProxy_Foo::ckNew``); their constructors run after
-the restart has completed, and when the restart uses the checkpoint's
-number of PEs they get ids distinct from those of the restored ones. It
-must not create groups, nodegroups or chare arrays: create those in the
-restart callback. A singleton chare's own migration constructor or PUP
-routine must not create chares at all; the restart aborts if one does
-(create it after the restart callback instead).
+the restart has completed, and they get ids distinct from those of the
+restored ones. The same holds for a singleton chare's own migration
+constructor. Neither may create groups, nodegroups or chare arrays:
+create those in the restart callback.
 
 The checkpoint must be recorded at a synchronization point in the
 application, to ensure a consistent state upon restart. One easy way to

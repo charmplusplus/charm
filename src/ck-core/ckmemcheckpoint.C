@@ -704,10 +704,8 @@ static inline void _handleProcData(PUP::er &p)
     // save mainchares 
     if(CkMyPe()==0) CkPupMainChareData(p, (CkArgMsg*)NULL);
 	
-#ifndef CMK_CHARE_USE_PTR
-    // save non-migratable chare
+    // save singleton chares
     CkPupChareData(p);
-#endif
 
     // save groups into Groups.dat
     //std::vector<GroupInfo> groupMetadata = CkPupGroupMetadata(p);

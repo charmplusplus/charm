@@ -136,10 +136,10 @@ namespace ck {
        These structures store the type-specific message information.
     */
     union u_type {
-      struct s_chare {  // NewChareMsg, NewVChareMsg, ForChareMsg, ForVidMsg, FillVidMsg
-        void *ptr;      ///< object pointer
-        UInt forAnyPe;  ///< Used only by newChare
-        int  bype;      ///< created by this pe
+      struct s_chare {  // NewChareMsg, NewVChareMsg, ForChareMsg, FillVidMsg, DeleteVidMsg
+        void *ptr;      ///< object pointer, or a singleton chare's id (cksingleton.h)
+        UInt forAnyPe;  ///< New*: any PE may take it. ForChareMsg: forwarded by the chare's home
+        int  bype;      ///< New*: created by this pe. FillVidMsg: the PE the chare is on
       } chare;
       struct s_group {         // NodeBocInitMsg, BocInitMsg, ForNodeBocMsg, ForBocMsg, ArrayBcastMsg, ArrayBcastFwdMsg
         CkGroupID g;           ///< GroupID
@@ -356,12 +356,19 @@ public:
       type.chare.forAnyPe = f; 
     }
     void*  getVidPtr(void) const {
-      CkAssert(getMsgtype()==NewVChareMsg || getMsgtype()==ForVidMsg
+      CkAssert(getMsgtype()==NewVChareMsg
           || getMsgtype()==FillVidMsg ||  getMsgtype()==DeleteVidMsg);
       return type.chare.ptr;
     }
+    bool   isHomeForwarded(void) const { CkAssert(getMsgtype()==ForChareMsg); return type.chare.forAnyPe; }
+    void   setHomeForwarded(bool f) { CkAssert(getMsgtype()==ForChareMsg); type.chare.forAnyPe = f; }
+    int    getNoticePe(void) const { CkAssert(getMsgtype()==FillVidMsg); return type.chare.bype; }
+    void   setNoticePe(int pe) {
+      CkAssert(getMsgtype()==FillVidMsg || getMsgtype()==DeleteVidMsg);
+      type.chare.bype = pe;
+    }
     void   setVidPtr(void *p) {
-      CkAssert(getMsgtype()==NewVChareMsg || getMsgtype()==ForVidMsg
+      CkAssert(getMsgtype()==NewVChareMsg
           || getMsgtype()==FillVidMsg ||  getMsgtype()==DeleteVidMsg);
       type.chare.ptr = p;
     }

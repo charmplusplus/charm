@@ -18,6 +18,7 @@
 #include "envelope.h"
 #include "queueing.h"
 #include "ckobjQ.h"
+#include "cksingleton.h"
 #include "conv-lists.h"
 
 CkpvDeclare(TokenPool*, _tokenPool);
@@ -108,7 +109,6 @@ Chare * CkFindObjectPtr(envelope *env)
     case ArrayEltInitMsg:
     case NewChareMsg:
     case NewVChareMsg:
-    case ForVidMsg:
     case FillVidMsg:
       break;
     case ForArrayEltMsg:
@@ -117,6 +117,7 @@ Chare * CkFindObjectPtr(envelope *env)
     case ForChareMsg : {
       // FIXME, chare calls CldEnqueue  which bypass the object queue
       obj = (Chare*)env->getObjPtr();
+      if (const CmiUInt8 id = CkSingletonId(obj)) obj = CkSingletonLocal(id);
       break;
     }
     case ForBocMsg : {

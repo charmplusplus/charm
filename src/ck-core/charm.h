@@ -238,6 +238,9 @@ These routines are implemented in ck.C.
 */
 /*@{*/
 
+// A singleton chare: objPtr is its object id and onPE a hint of where it is;
+// negative, -(pe+1), in the handle ckNew returns, where pe is the id's home
+// (cksingleton.h). A main chare or a group branch: its PE and address.
 typedef struct {
   int   onPE;
   void* objPtr;
@@ -296,13 +299,13 @@ extern void CkCreateLocalNodeGroup(CkGroupID groupID, int constructorIdx, envelo
  ***/
 typedef enum {
   NewChareMsg          =1,               // Singleton chare creation message
-  NewVChareMsg         =2,               // Singleton virtual chare creation message
+  NewVChareMsg         =2,               // Singleton chare creation message with the id its sender reserved
   BocInitMsg           =3,               // Group creation message
   ForChareMsg          =4,               // Singleton chare entry method message (non creation)
   ForBocMsg            =5,               // Group entry method message (non creation)
-  ForVidMsg            =6,               // Singleton virtual chare entry method message (non creation)
-  FillVidMsg           =7,               // Message sent to fill a VidBlock on a virtual chare PE
-  DeleteVidMsg         =8,               // Message sent to delete a VidBlock on a virtual chare PE
+  ForVidMsg            =6,               // Not used (was: through the creator's VidBlock); keeps the numbering
+  FillVidMsg           =7,               // Where a singleton chare is, to or from its home
+  DeleteVidMsg         =8,               // A singleton chare was deleted, to its home
   RODataMsg            =9,               // Readonly Data Message (for user declared readonly variables)
   ROMsgMsg             =10,              // Readonly message Message (for user declared readonly messages)
   ROPeerCompletionMsg  =11,              // Message to signal completion of RO Data transfer using Zcpy API

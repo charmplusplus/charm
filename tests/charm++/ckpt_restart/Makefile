@@ -120,22 +120,17 @@ test-plain-main: ckpt_plain_main
 	fi
 	-rm -rf plain_main.log abort-plain-main.out
 
-# Singleton (plain) chares deleted before a checkpoint: the restart on the same
-# PE count must keep the surviving chares at their slots and their virtual ids
-# (the ids ckNew returns) at theirs (it crashed on the first deleted chare
-# before the fix). A message to a deleted chare (by its own id, or through its
-# virtual id from PE 0 or from PE 1), and a message to a singleton chare after a
-# restart on a different PE count (which does not restore singleton chares),
-# must abort with the runtime's message, which for a deleted chare names the id
-# kind and index the lookup failed on (slot 2 for the own id, virtual id 2 for
-# the virtual id). A singleton chare whose migration constructor creates a
-# chare while the others are restored must abort with the virtual id check
-# (ckNew appends the virtual id at once; the chare comes from a queued
-# message, so the chare slot check is not reached). The abort runs use one
-# process: an abort in one process of an lcrun job may leave the other running.
-SINGLETON_DELETED_MSG = 2 on PE 0, which no longer exists
+# Singleton (plain) chares, some deleted before a checkpoint: the restart on the
+# same PE count must restore the surviving chares under their ids, and give the
+# chares it creates other ids (also one created by a chare's migration
+# constructor while the others are restored, and after a second restart). A
+# message to a deleted chare (by its own handle, or by the one ckNew returned,
+# from PE 0 or from PE 1), and a message to a singleton chare after a restart on
+# a different PE count (which does not restore singleton chares), must abort
+# with the runtime's message. The abort runs use one process: an abort in one
+# process of an lcrun job may leave the other running.
+SINGLETON_DELETED_MSG = id 0:3, home PE 0, which no longer exists
 SINGLETON_PES_MSG = singleton chares are not restored by a restart on a different number of PEs
-SINGLETON_NESTED_MSG = virtual id .* was created on this PE while its singleton chares were being restored .*\[combo P51\]
 # $(1): arguments of a run that must abort; $(2): text its output must contain.
 define singleton_abort
 	@TESTRUN_PROCS=1 $(call run, ./ckpt_singleton $(1) ) > abort-singleton.out 2>&1; rc=$$?; \
@@ -148,17 +143,20 @@ define singleton_abort
 	fi
 endef
 test-singleton: ckpt_singleton
-	-rm -rf singleton.log
+	-rm -rf singleton.log singleton2.log
 	$(call run, ./ckpt_singleton +p2 )
 	-sync
 	$(call run, ./ckpt_singleton +p2 +restart singleton.log )
-	$(call singleton_abort,+p2 +restart singleton.log -send-deleted,slot $(SINGLETON_DELETED_MSG))
-	$(call singleton_abort,+p2 +restart singleton.log -send-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
-	$(call singleton_abort,+p2 +restart singleton.log -relay-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
-	$(call singleton_abort,+p2 +restart singleton.log -nested,$(SINGLETON_NESTED_MSG))
+	$(call run, ./ckpt_singleton +p2 +restart singleton.log -nested )
+	$(call run, ./ckpt_singleton +p2 +restart singleton.log -again )
+	-sync
+	$(call run, ./ckpt_singleton +p2 +restart singleton2.log )
+	$(call singleton_abort,+p2 +restart singleton.log -send-deleted,$(SINGLETON_DELETED_MSG))
+	$(call singleton_abort,+p2 +restart singleton.log -send-deleted-new,$(SINGLETON_DELETED_MSG))
+	$(call singleton_abort,+p2 +restart singleton.log -relay-deleted-new,$(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log,$(SINGLETON_PES_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log -own-ids,$(SINGLETON_PES_MSG))
-	-rm -rf singleton.log abort-singleton.out
+	-rm -rf singleton.log singleton2.log abort-singleton.out
 
 # Checkpoint on $(P) PEs, restart on $(P) and $(P)/2 PEs; then on $(P)/2, restart on $(P).
 testp: all
@@ -210,4 +208,4 @@ smptest:
 clean:
 	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton charmrun ref.chk \
 	  abort-plain-main.out abort-singleton.out distlb-restart.out
-	rm -rf log/ plain_main.log singleton.log
+	rm -rf log/ plain_main.log singleton.log singleton2.log

@@ -1706,7 +1706,7 @@ CkOrigin::CkOrigin(const CProxyElement_NodeGroup& p) {
 CkOrigin::CkOrigin(const CProxy_Chare& p) {
   const CkChareID& c = p.ckGetChareID();
   if (c.onPE < 0)
-    CkAbort("CkOrigin: this chare proxy names a virtual chare id (the proxy ckNew returns, or the CkChareID "
+    CkAbort("CkOrigin: this chare proxy does not say which PE the chare is on (it is the proxy ckNew returns, or the CkChareID "
             "ckNew fills in); name a chare origin by the chare's own thisProxy, which the chare sends to the "
             "owner\n");
   memset(&id, 0, sizeof(id));

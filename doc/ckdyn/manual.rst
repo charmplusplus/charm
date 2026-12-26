@@ -953,7 +953,7 @@ method with a NULL view.
 
 **Singleton chares.** ``CkDynCreateChare(idx, on_pe, ctor, &out)`` creates
 one chare on ``on_pe``, or, with ``CKDYN_PE_ANY``, where the seed balancer
-places it. ``out`` receives a virtual chare id usable at once.
+places it. ``out`` receives the chare's id, usable at once.
 
 **Groups and constrained groups.** ``CkDynCreateGroup`` returns the group id;
 a branch is constructed on every PE. To construct branches only on a list of

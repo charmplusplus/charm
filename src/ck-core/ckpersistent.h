@@ -166,8 +166,8 @@ struct CkObjId {
 // The one object that may use a target: an array element proxy (thisProxy[i]),
 // a group element proxy (proxy[pe]) or a chare's proxy. A chare is named by
 // its own thisProxy, which the chare sends to the owner: the proxy ckNew
-// returns, and the CkChareID that ckNew with a CkChareID* fills in, name a
-// virtual id, which aborts here. Nodegroup origins are not supported in phase
+// returns, and the CkChareID that ckNew with a CkChareID* fills in, do not
+// say which PE the chare is on, and abort here. Nodegroup origins are not supported in phase
 // 4: a target made for one aborts.
 class CkOrigin {
 public:
