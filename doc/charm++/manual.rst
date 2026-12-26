@@ -8506,13 +8506,23 @@ cookie, ``sectProxy.ckGetSectionInfo()``, which a section that only
 reduces and never receives a multicast has to do. Such a reduction is
 not combined along the spanning tree: every member sends its
 contribution to the section's home PE, which receives one message per
-member, and prints a warning once per section. Calling
-``CkGetSectionInfo()`` in an entry method that receives a section
-multicast gives tree reductions. All members of one reduction must use
-the same kind of cookie; mixing the two can stall the reduction. A copy
-counts the contributions made with it, starting at 0, so it must be
-taken before the section's first reduction: a copy taken after
-reductions have completed is refused (the contribution aborts).
+member, and prints a warning once per section. A large section, or one
+with frequent reductions, gets tree reductions instead by sending one
+section multicast and calling ``CkGetSectionInfo()`` in the entry method
+that receives it. All members of one reduction must use the same kind of
+cookie; mixing the two can stall the reduction. A copy counts the
+contributions made with it, starting at 0, so each member stores its own
+copy (for example a member variable assigned from
+``sectProxy.ckGetSectionInfo()`` once), takes it before the section's
+first reduction, and contributes only with it, never through a shared
+proxy such as a readonly section proxy or one held by a group
+(``ckGetSectionInfo()`` returns a reference to the proxy's cookie).
+Sharing one copy, or taking a new copy later, stalls or double-counts a
+reduction; a copy taken after reductions have completed is refused (the
+contribution aborts). A copy cannot be used for a contribution split
+into fragments (``fragSize``), or for a section over several arrays or
+groups, whose proxy's cookie names only the first sub-section; both
+abort.
 
 Similar to array reductions, to use section-based reductions, a
 reduction client CkCallback object must be created. You may pass the
@@ -8747,9 +8757,11 @@ reductions do not complete for members that have seen both. A readonly
 copy cannot be replaced, so do not send through a readonly section proxy
 after a restart. A multicast through an empty proxy aborts, and so does a
 contribution from a member that has not received a multicast since the
-restart. A multicast message that was buffered when the checkpoint was
-taken (by an SDAG ``when``, for example) carries a cookie of the old run:
-do not pass it to ``CkGetSectionInfo`` after the restart.
+restart; in a section that only reduces, a member takes a new copy of the
+delegated-again proxy's cookie instead. A multicast message that was
+buffered when the checkpoint was taken (by an SDAG ``when``, for example)
+carries a cookie of the old run: do not pass it to ``CkGetSectionInfo``
+after the restart.
 
 .. _inheritance:
 

@@ -14,11 +14,18 @@
 //              without waiting for a result (default 1)
 //   -late      modes 0 and 1: round 2 contributes with new copies of the proxy
 //              cookie, taken after round 1 completed; the home PE must abort
+//   -mcastevery  mode 1: a multicast to each section before every round, not
+//              only the first; a member aborts if one reaches it without the
+//              tree (SimpleSend), which a contribution made with a copy must
+//              not cause
+//   -frag      modes 0 and 1: contribute in fragments of one int (fragSize);
+//              the home PE must abort
 //
 // Section s (0 or 1) has the elements i with i % 3 == s. Each contribution
-// is {1, s + 1, g}, g counting the member's contributions from 1, so every
-// result must name its section, have every member's contribution, and be a
-// reduction of this round that was not delivered before.
+// is {1, s + 1, g, g * g}, g counting the member's contributions from 1, so
+// every result must name its section, have every member's contribution
+// exactly once, and be a reduction of this round that was not delivered
+// before. Every member checks the number of multicasts it has received.
 #include <vector>
 #include "section_proxycookie.decl.h"
 #include "ckmulticast.h"
@@ -26,6 +33,8 @@
 CProxy_Main mainProxy;
 int mode;
 int burst;
+bool mcastEvery;
+bool frag;
 
 struct WorkMsg : public CkMcastBaseMsg, public CMessage_WorkMsg {};
 
@@ -42,13 +51,19 @@ public:
   Main(CkArgMsg *m) {
     mode = 0;
     burst = 1;
+    mcastEvery = false;
+    frag = false;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-mode") && i + 1 < m->argc) mode = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-rounds") && i + 1 < m->argc) rounds = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-burst") && i + 1 < m->argc) burst = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-migrate")) migrate = true;
       else if (!strcmp(m->argv[i], "-late")) late = true;
+      else if (!strcmp(m->argv[i], "-mcastevery")) mcastEvery = true;
+      else if (!strcmp(m->argv[i], "-frag")) frag = true;
+      else CkAbort("section_proxycookie: unknown argument %s", m->argv[i]);
     }
+    if (mcastEvery && mode != 1) CkAbort("section_proxycookie: -mcastevery needs -mode 1");
     delete m;
     mainProxy = thisProxy;
     arr = CProxy_Elem::ckNew(N);
@@ -60,29 +75,32 @@ public:
       seen[s].assign(rounds * burst + 1, false);
     }
     CkPrintf("section_proxycookie: mode %d, sections of %d and %d of %d elements, %d PEs, "
-             "%d rounds of %d%s\n", mode, nMembers[0], nMembers[1], N, CkNumPes(), rounds,
-             burst, migrate ? ", migrating" : "");
-    if (mode == 0) {
-      arr.take(sec[0], sec[1]);
-    } else {
-      sec[0].prime(new WorkMsg);
-      sec[1].prime(new WorkMsg);
-      CkStartQD(CkCallback(CkIndex_Main::primed(), thisProxy));
-    }
+             "%d rounds of %d%s%s%s\n", mode, nMembers[0], nMembers[1], N, CkNumPes(), rounds,
+             burst, migrate ? ", migrating" : "", mcastEvery ? ", multicast every round" : "",
+             frag ? ", in fragments" : "");
+    if (mode == 0) arr.take(sec[0], sec[1]);
+    else multicast();
+  }
+  // One multicast to each section; the round starts when they are delivered
+  void multicast() {
+    sec[0].prime(new WorkMsg);
+    sec[1].prime(new WorkMsg);
+    CkStartQD(CkCallback(CkIndex_Main::primed(), thisProxy));
   }
   void primed() {
     CkPrintf("multicasts delivered\n");
-    arr.take(sec[0], sec[1]);
+    if (round == 0) arr.take(sec[0], sec[1]);
+    else arr.again();
   }
   void result(CkReductionMsg *m) {
-    if (m->getSize() != 3 * (int)sizeof(int)) CkAbort("result of %d bytes", m->getSize());
+    if (m->getSize() != 4 * (int)sizeof(int)) CkAbort("result of %d bytes", m->getSize());
     int *v = (int *)m->getData();
     int n = v[0];
     int s = n > 0 ? v[1] / n - 1 : -1;
     int g = n > 0 ? v[2] / n : 0;
     if (s < 0 || s > 1 || n != nMembers[s] || v[1] != n * (s + 1) || v[2] != n * g ||
-        g <= round * burst || g > (round + 1) * burst || seen[s][g])
-      CkAbort("round %d: wrong result {%d, %d, %d}", round + 1, v[0], v[1], v[2]);
+        v[3] != n * g * g || g <= round * burst || g > (round + 1) * burst || seen[s][g])
+      CkAbort("round %d: wrong result {%d, %d, %d, %d}", round + 1, v[0], v[1], v[2], v[3]);
     seen[s][g] = true;
     delete m;
     if (++got < 2 * burst) return;
@@ -98,29 +116,49 @@ public:
       arr.move();
       CkStartQD(CkCallback(CkIndex_Main::moved(), thisProxy));
     } else {
-      arr.again();
+      moved();
     }
   }
-  void moved() { arr.again(); }
+  void moved() {
+    if (mcastEvery) multicast();
+    else arr.again();
+  }
 };
 
 class Elem : public CBase_Elem {
   CkSectionInfo cookie;  // empty until take(), or prime() in mode 2
   int sec;               // the section this element is in, or -1
   int g = 0;             // contributions made
+  int rounds = 0;        // rounds started
+  int mcasts = 0;        // multicasts received
   void contributeBurst() {
+    // Multicasts received before round rounds + 1: one per round with
+    // -mcastevery, else one in modes 1 and 2, none in mode 0
+    int want = mcastEvery ? rounds + 1 : (mode == 0 ? 0 : 1);
+    if (mcasts != want)
+      CkAbort("element %d, round %d: %d multicasts received, expected %d", thisIndex,
+              rounds + 1, mcasts, want);
+    rounds++;
     CkCallback cb(CkIndex_Main::result(NULL), mainProxy);
     for (int k = 0; k < burst; k++) {
-      int v[3] = {1, sec + 1, ++g};
+      ++g;
+      int v[4] = {1, sec + 1, g, g * g};
       // cookie is passed by reference: contribute advances its reduction number
-      CProxySection_Elem::contribute(sizeof(v), v, CkReduction::sum_int, cookie, cb);
+      CProxySection_Elem::contribute(sizeof(v), v, CkReduction::sum_int, cookie, cb, -1,
+                                     frag ? (int)sizeof(int) : -1);
     }
   }
 public:
   Elem() : sec(thisIndex % STRIDE < 2 ? thisIndex % STRIDE : -1) {}
   Elem(CkMigrateMessage *m) : CBase_Elem(m) {}
-  void pup(PUP::er &p) { p | cookie; p | sec; p | g; }
+  void pup(PUP::er &p) { p | cookie; p | sec; p | g; p | rounds; p | mcasts; }
   void prime(WorkMsg *m) {
+    // A multicast reaches a member without the tree (SimpleSend) only after
+    // the root has seen members move, which contributions made with a copy
+    // of the proxy cookie must not report
+    if (mode != 2 && m->gpe() == -1)
+      CkAbort("element %d on PE %d: a multicast arrived by SimpleSend", thisIndex, CkMyPe());
+    mcasts++;
     if (mode == 2) CkGetSectionInfo(cookie, m);
     delete m;
   }

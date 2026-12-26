@@ -2,6 +2,8 @@ mainmodule section_proxycookie {
   readonly CProxy_Main mainProxy;
   readonly int mode;
   readonly int burst;
+  readonly bool mcastEvery;
+  readonly bool frag;
 
   message WorkMsg;
 

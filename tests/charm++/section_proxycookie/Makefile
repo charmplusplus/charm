@@ -25,14 +25,16 @@ define check
 	@rm -f section_proxycookie.out
 endef
 
-# A copy of the proxy cookie taken after a reduction completed must abort with
-# LATE. One process: an abort in one process of an lcrun job may leave the
-# other running.
+# $(1): the arguments of a run that must abort with message $(2). One process:
+# an abort in one process of an lcrun job may leave the other running.
+# LATE: a copy of the proxy cookie taken after a reduction completed.
+# FRAG: a contribution in fragments made with a copy.
 LATE = a copy of the section proxy's cookie counts 0 reductions, but the section has completed 1
-define expect_late
+FRAG = a section contribution split into fragments (fragSize) cannot use a copy of the section proxy's cookie
+define expect_abort
 	@TESTRUN_PROCS=1 $(call run, ./section_proxycookie $(1) ) > section_proxycookie.out 2>&1; rc=$$?; \
 	if [ $$rc -eq 0 ]; then cat section_proxycookie.out; echo "section_proxycookie $(1): expected a nonzero exit"; exit 1; \
-	elif ! grep -F "$(LATE)" section_proxycookie.out > /dev/null; then cat section_proxycookie.out; echo "section_proxycookie $(1): abort message missing"; exit 1; \
+	elif ! grep -F "$(2)" section_proxycookie.out > /dev/null; then cat section_proxycookie.out; echo "section_proxycookie $(1): abort message missing"; exit 1; \
 	else echo "section_proxycookie $(1) aborted as expected (exit $$rc)"; fi
 	@rm -f section_proxycookie.out
 endef
@@ -50,6 +52,8 @@ test: section_proxycookie
 	$(call check,+p4 -mode 0 -migrate,2)
 	$(call check,+p4 -mode 1,2)
 	$(call check,+p4 -mode 1 -migrate,2)
+	$(call check,+p4 -mode 1 -mcastevery,2)
+	$(call check,+p4 -mode 1 -mcastevery -migrate -burst 2,2)
 	$(call check,+p4 -mode 0 -burst 4 -rounds 3,2)
 	$(call check,+p4 -mode 1 -burst 4 -rounds 3 -migrate,2)
 	$(call check,+p4 -mode 0 -burst 4 -migrate +randomized_msgq +randomized_seed 1,2)
@@ -60,8 +64,11 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(call check,+p4 -mode 0 -migrate,2,$(RUN_PROCS))
 	$(call check,+p4 -mode 1,2,$(RUN_PROCS))
 	$(call check,+p4 -mode 1 -migrate,2,$(RUN_PROCS))
+	$(call check,+p4 -mode 1 -mcastevery,2,$(RUN_PROCS))
+	$(call check,+p4 -mode 1 -mcastevery -migrate -burst 2,2,$(RUN_PROCS))
 	$(call check,+p4 -mode 0 -burst 4 -rounds 3 -migrate,2,$(RUN_PROCS))
-	$(call expect_late,+p4 -mode 1 -late)
+	$(call expect_abort,+p4 -mode 1 -late,$(LATE))
+	$(call expect_abort,+p4 -mode 0 -frag,$(FRAG))
 endif
 
 smptest: section_proxycookie
