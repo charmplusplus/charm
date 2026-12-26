@@ -1472,20 +1472,23 @@ there (the origin was deleted, which drops its gets) drops the reply,
 counted. A message whose region or
 counter is gone, or whose Converse destroy has begun, is dropped if its
 origin's array is destroyed on this PE (the destroy stopped waiting for it,
-`CkPersistentArrayGone`), or if the owner stopped waiting for that array's
-origins on an earlier PE, and aborts otherwise. Under `+region_messages` an
-origin's transfer has completed once its `.local` or `.done` has fired, so
-the program may destroy the origin's array while its messages are in flight,
-and the owner may migrate to a PE that the array's destruction has not yet
-reached. The owner record therefore keeps the ids of the origin arrays it
-stopped waiting for (`goneOriginArrays`, filled where
-`CkPersistentArrayGone` erases the array's origin records or ends a
-teardown's wait for its elements, and where `sendDetaches` skips an origin
-whose array is gone; packed with the owner next to `msgBal`; never pruned),
-and `dataLate` drops a message from such an array wherever the owner is
-(`originArrayGone`; tests `region_msgdestroy array_gone_migrated`,
-`detach_gone_migrated` and `teardown_gone_migrated`, one per site, in
-two processes). A late message from an origin of a live array still aborts.
+`CkPersistentArrayGone`), or if the owner stopped waiting for a destroyed
+array's origins on an earlier PE, and aborts otherwise. Under
+`+region_messages` an origin's transfer has completed once its `.local` or
+`.done` has fired, so the program may destroy the origin's array while its
+messages are in flight, and the owner may migrate to a PE that the array's
+destruction has not yet reached. The owner record therefore keeps one flag,
+`originsGone`, set where `CkPersistentArrayGone` erases an array's origin
+records or ends a teardown's wait for its elements, and where `sendDetaches`
+skips an origin whose array is gone (`noteOriginsGone`; packed with the
+owner next to `msgBal`), and `dataLate` drops a late message from any
+origin once it is set, wherever the owner is (tests `region_msgdestroy
+array_gone_migrated`, `detach_gone_migrated` and `teardown_gone_migrated`,
+one per site, in two processes). It keeps no array ids, so after one origin
+array is destroyed a late message of a live array's origin is dropped too,
+not reported: a weaker diagnostic of a runtime defect (the destroy's wait per
+origin, `msgBal`, is what keeps such messages from being late). Before any
+origin array is destroyed, a late message still aborts.
 
 **Completions.** `.local` and `.done` mean that the source (a get's
 destination) may be used again. A put's source is copied into the message,

@@ -419,20 +419,11 @@ inline bool arrayGoneHere(const CkObjId& o) {
   return CkArrayGoneHere(CkArrayID(g));
 }
 
-// Message mode: the owner stops waiting for an origin of array mgr, destroyed
-// here; its messages still in flight are late wherever the owner is (dataLate).
-void noteOriginArrayGone(CkPersistentObj* po, int32_t mgr) {
-  if (!g_messages) return;
-  auto& g = po->goneOriginArrays;
-  if (std::find(g.begin(), g.end(), mgr) == g.end()) g.push_back(mgr);
-}
-
-// A message from an origin whose array is destroyed on this PE, or on a PE
-// where the owner stopped waiting for that array's origins (goneOriginArrays).
-bool originArrayGone(const CkPersistentObj* po, const CkObjId& o) {
-  if (arrayGoneHere(o)) return true;
-  const auto& g = po->goneOriginArrays;
-  return o.kind == CkObjId::ArrayElement && std::find(g.begin(), g.end(), o.mgr) != g.end();
+// Message mode: the owner stops waiting for the origins of an array destroyed
+// here; their messages still in flight are late wherever the owner is
+// (dataLate).
+void noteOriginsGone(CkPersistentObj* po) {
+  if (g_messages) po->originsGone = true;
 }
 
 // An expedited array message to an element's ckPersistentControl. A detach or
@@ -652,11 +643,12 @@ void dropBalances(CkPersistentObj* po, Match match) {
 }
 
 // A message for a region or counter that is not here, or whose Converse
-// destroy has begun: one from an origin whose array was destroyed, here or
-// where the owner stopped waiting for it (originArrayGone), which no destroy
-// waits for, is dropped; any other is a runtime error.
+// destroy has begun: one from an origin whose array is destroyed here, or
+// from any origin once the owner stopped waiting for a destroyed array's
+// origins (originsGone, which keeps no array ids), is dropped; any other is a
+// runtime error.
 void dataLate(const CkPersistentObj* po, const DataHdr* h, const char* what, uint32_t id) {
-  if (originArrayGone(po, h->origin)) {
+  if (arrayGoneHere(h->origin) || po->originsGone) {
     pe().counts.msgDropped++;
     return;
   }
@@ -785,7 +777,7 @@ OriginSet sendDetaches(CkPersistentObj* po, uint64_t token, int ownerPe, Match m
       if (!arrayGoneHere(it->origin))
         byObj[it->origin].push_back(keyOf(po->self, it->regionId, it->piece, it->counterId));
       else if (it->origin.kind == CkObjId::ArrayElement)
-        noteOriginArrayGone(po, it->origin.mgr);
+        noteOriginsGone(po);
       it = o.erase(it);
     } else {
       ++it;
@@ -3830,7 +3822,7 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
 // comes from its elements (CkPersistentElementDeleted detached their handles),
 // so destroys and arrivals of owners here stop waiting for them, and owners
 // forget the targets they made for them (and note the array, for its late
-// messages: noteOriginArrayGone). An owner waiting for an element's count
+// messages: noteOriginsGone). An owner waiting for an element's count
 // reply aborts.
 void CkPersistentArrayGone(CkArrayID aid) {
   if (g_exited.load(std::memory_order_relaxed)) return;
@@ -3853,7 +3845,7 @@ void CkPersistentArrayGone(CkArrayID aid) {
         ++it;
       }
     }
-    if (erased) noteOriginArrayGone(po, mgr);
+    if (erased) noteOriginsGone(po);
     // M120: a get through a target of that array whose region's destroy has not
     // reached the origin (an entry not ended) may be lost; one whose destroy
     // did was waited for by that destroy, and its reply is on its way
@@ -3888,7 +3880,7 @@ void CkPersistentArrayGone(CkArrayID aid) {
     for (auto it = w.begin(); it != w.end();) {
       if (inArray(*it)) {
         it = w.erase(it);
-        noteOriginArrayGone(kv.second.owner, mgr);
+        noteOriginsGone(kv.second.owner);
       } else {
         ++it;
       }
@@ -3948,7 +3940,7 @@ void pupOwnerSection(PUP::er& p, CkPersistentObj* po) {
       p((char*)&r, sizeof(r));
       p | v;
     }
-    p | po->goneOriginArrays;
+    p | po->originsGone;
     std::vector<uint32_t> rids, cids;
     for (const auto& kv : po->regions) rids.push_back(kv.first);
     for (const auto& kv : po->counters) cids.push_back(kv.first);
@@ -3970,7 +3962,7 @@ void pupOwnerSection(PUP::er& p, CkPersistentObj* po) {
     p | v;
     po->msgBal[r] = v;
   }
-  p | po->goneOriginArrays;
+  p | po->originsGone;
   p | po->arrivingRegions;
   p | po->arrivingCounters;
   auto it = pe().byInc.find(po->self.inc);  // the incarnation newRecord gave it
