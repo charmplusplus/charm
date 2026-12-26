@@ -563,9 +563,20 @@ void sendDataConverse(int destPe, const DataHdr& h, const void* data, size_t n) 
 void recheckStepHold(CkPersistentObj* po);
 CmiCounter doneCounter(const CkCallback& cb);
 
+// At the origin, once a get's destination holds its bytes: the get leaves
+// msgGets, and .local's counter or .done's callback completes, from the
+// scheduler as a direct get's completion does.
+void getComplete(CkPersistentObj* po, decltype(CkPersistentObj::msgGets)::iterator it) {
+  const CkMsgGet g = it->second;
+  po->msgGets.erase(it);
+  if (g.local != nullptr) CmiCounterContribute(g.local->conv, 1);
+  else if (g.done.type != CkCallback::ignore && g.done.type != CkCallback::invalid)
+    CmiCounterContribute(doneCounter(g.done), 1);
+  if (po->stepHeld) recheckStepHold(po);  // a get held its migration
+}
+
 // At the origin: a get's reply, to the record it names by incarnation. The
-// destination is written, then .local's counter or .done's callback
-// completes, from the scheduler as a direct get's completion does.
+// destination is written, then the get completes (getComplete).
 void handleGetReply(CkPersistentObj* po, const DataHdr* h) {
   // none: the origin was deleted, and its gets with it (CkPersistentElementDeleted)
   if (po == nullptr || po->msgGets.count(h->token) == 0) {
@@ -573,15 +584,11 @@ void handleGetReply(CkPersistentObj* po, const DataHdr* h) {
     return;
   }
   auto it = po->msgGets.find(h->token);
-  CkMsgGet g = it->second;
-  po->msgGets.erase(it);
+  const CkMsgGet& g = it->second;
   CkAssert(h->bytes == g.bytes);  // the reply's header is a copy of the request's
   if (g.bytes > 0) memcpy(g.dst, h + 1, g.bytes);
   pe().counts.msgReplies++;
-  if (g.local != nullptr) CmiCounterContribute(g.local->conv, 1);
-  else if (g.done.type != CkCallback::ignore && g.done.type != CkCallback::invalid)
-    CmiCounterContribute(doneCounter(g.done), 1);
-  if (po->stepHeld) recheckStepHold(po);  // a get held its migration
+  getComplete(po, it);
 }
 
 // The owed count of a target's key: its counter's, or its region's for a

@@ -1498,8 +1498,9 @@ destination) may be used again. A put's source is copied into the message,
 so `putMsg` completes it at once with `CmiCounterContribute` on the `.local`
 counter (`localIssued` counted as for a direct put) or on a pooled `.done`
 counter (`doneCounter`): the action or callback runs from the scheduler, as
-a direct in-process put's does. A get's completes in `handleGetReply`.
-Neither needs an acknowledgement from the owner.
+a direct in-process put's does (`putSourceDone`). A get's completes in
+`getComplete`, which `handleGetReply` calls once the reply's bytes are in its
+destination. Neither needs an acknowledgement from the owner.
 
 **Counts** (hazard 1 of the survey). Each origin entry counts its message
 transfers in `staged` (puts, signals and gets), apart from `issued`; both go
