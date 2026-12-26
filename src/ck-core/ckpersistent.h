@@ -113,13 +113,16 @@
  * array there is allowed, and its destroys wait for every origin in another
  * array to have the new access.
  *
- * Under +region_messages the targets of an array element's host regions and
- * counters go as messages to the owner element (the manual's "Message Mode";
- * doc/internals/persistent-family.md, Message mode). Such an owner (one with
- * no device region), and an origin that holds no attachment, migrate at any
- * time (migrateMe, ckMigrate, +LBAsync, AtSync by one element); the
- * migration waits while a counter action is pending or queued, a get waits
- * for its reply, or (outside a step) a destroy is in progress. The step rules
+ * Under +region_messages the targets of an array element's regions (host or
+ * device memory) and counters go as messages to the owner element (the
+ * manual's "Message Mode"; doc/internals/persistent-family.md, Message mode).
+ * Such an owner, and an origin that holds no attachment, migrate at any time
+ * (migrateMe, ckMigrate, +LBAsync, AtSync by one element), except an owner of
+ * a device region that the balancer moves at a step it did not join (M122);
+ * the migration waits while a counter action is pending or queued, a get
+ * waits for its reply (and its copy into device memory), a copy between host
+ * and device memory of one of its transfers is in flight, or (outside a
+ * step) a destroy is in progress. The step rules
  * above for owners whose targets other objects hold do not apply to them.
  * An origin's targets travel with it and attach again at their first use; the
  * counts of its transfers travel too, so the owners' destroys wait for the

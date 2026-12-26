@@ -966,9 +966,9 @@ void landWaitPoll(void* arg, double) {
     if (w->r)
       CkPrintf("ckpersistent: PE %d: a destroy of a region of %s still waits after 30 s for the transfers its "
                "origins reported to land (puts without a counter: %" PRIu64 " of %" PRIu64 "; by message: %" PRId64
-               " not yet applied)\n",
+               " not yet applied; device copies of messages in flight: %d)\n",
                CkMyPe(), describe(w->r->owner, b, sizeof(b)), (uint64_t)CmiRegionLandedUncounted(w->r->conv),
-               w->r->expectedUncounted, w->r->stagedOwed);
+               w->r->expectedUncounted, w->r->stagedOwed, w->r->msgCopies);
     else
       CkPrintf("ckpersistent: PE %d: a destroy of a counter of %s still waits after 30 s for the contributions "
                "its origins reported, and the completions of transfers that named it in .local, to land (%" PRId64
@@ -3308,7 +3308,8 @@ StepHold stepHoldCause(const CkPersistentObj* po, char* buf, size_t n) {
   }
   const StepHold k = ownerHoldCause(po, buf, n);
   if (k != StepHold::None || po->msgGets.empty()) return k;
-  snprintf(buf, n, "%zu of its gets by message have not had their replies", po->msgGets.size());
+  snprintf(buf, n, "%zu of its gets by message have not completed (their replies, or the replies' copies into "
+           "device memory)", po->msgGets.size());
   return StepHold::Gets;
 }
 

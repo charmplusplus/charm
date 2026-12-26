@@ -12410,14 +12410,18 @@ the transport does:
   handled before ordinary messages, as its action is.
 - **Gets.** ``CkGet`` sends a request to the owner element, which answers
   with the piece's bytes; the reply is written into ``dst`` on the origin's
-  PE. The origin does not migrate until the reply has arrived, since ``dst``
-  is its memory: its migration waits (a hold, as at a step).
+  PE. The origin does not migrate until the reply has arrived (and, for a
+  destination in device memory, been copied there), since ``dst`` is its
+  memory: its migration waits (a hold, as at a step).
 - **Completions.** ``.local(counter)`` and ``.done(cb)`` keep their meaning:
-  the source of a put (the destination of a get) may be used again. A put's
-  source is copied into the message by ``CkPut``, so its ``.local`` counter
-  is lowered, and ``.done``'s callback sent, at once, from the scheduler (not
-  inside ``CkPut``), as for a direct put within a process; a get's at its
-  reply. Neither says that the data has landed at the owner; the owner's
+  the source of a put (the destination of a get) may be used again. Through
+  a host region a put's source is copied into the message by ``CkPut``, so
+  its ``.local`` counter is lowered, and ``.done``'s callback sent, at once,
+  from the scheduler (not inside ``CkPut``), as for a direct put within a
+  process; through a device region the source is read only once the work
+  queued on the put's stream has completed ("Device regions" below), and
+  they follow that read. A get's complete at its reply (for a destination in
+  device memory, once the reply has been copied there). Neither says that the data has landed at the owner; the owner's
   counter says that, as before. They are what "completed" means in the rule
   for destroying an origin's whole array: once they have fired the array may
   be destroyed, and messages from it still in flight are dropped at the
@@ -12433,7 +12437,12 @@ the transport does:
   for the work queued on its stream (the default stream if none), and a
   source in device memory is copied on that stream to host memory, before
   the message is sent; its ``.local`` or ``.done`` then says that the source
-  may be reused. The owner's runtime system copies the put into the region
+  may be reused. The wait ends at the PE's next scheduler pass at the
+  earliest, so it also covers work queued on the stream after the ``CkPut``
+  until then: give the puts a stream of their own (ordered after the
+  producer with an event), not the stream of a computation, or the message
+  waits for the computation. A 0-byte put or get with a stream waits for
+  it too. The owner's runtime system copies the put into the region
   on a stream of its own, and counts it once the copy has completed, so a
   kernel that the counter's action launches sees the bytes. A get's request
   waits for its stream as a put does; the owner copies the piece out on its
