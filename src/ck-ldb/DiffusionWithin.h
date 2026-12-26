@@ -24,7 +24,8 @@
 //
 // Fixed objects are placed first. The movable ones follow by decreasing load:
 // first every one that fits on its current rank under the cap, then the rest,
-// each on the least loaded rank (the one with fewer objects on a tie).
+// each on the least loaded rank, or on its current rank when that one is
+// among the least loaded (doc/internals/diffusion-lb.md, "Within a process").
 inline std::vector<int> diffusionWithinAllocate(const std::vector<double>& load,
                                                 const std::vector<int>& current,
                                                 const std::vector<char>& movable, int pes,
@@ -59,18 +60,37 @@ inline std::vector<int> diffusionWithinAllocate(const std::vector<double>& load,
   for (int i : order)
     if (valid(current[i]) && rankLoad[current[i]] + load[i] <= cap) place(i, current[i]);
 
-  // The least loaded rank, the one with fewer objects on a tie, then the
-  // lower rank: a min-heap of (load, count, rank).
-  typedef std::tuple<double, int, int> Slot;
+  // pending[r]: objects on rank r not placed yet.
+  std::vector<int> pending(pes, 0);
+  for (int i : order)
+    if (rank[i] < 0 && valid(current[i])) pending[current[i]]++;
+
+  // The least loaded rank, then the one with fewer objects placed or pending
+  // on it, then the lower rank: a min-heap of (load, count, rank, version).
+  // Each change to a rank pushes a new entry with the next version of that
+  // rank; an entry with an older version is stale and skipped.
+  typedef std::tuple<double, int, int, int> Slot;
+  std::vector<int> version(pes, 0);
   std::priority_queue<Slot, std::vector<Slot>, std::greater<Slot>> least;
-  for (int r = 0; r < pes; r++) least.push(Slot(rankLoad[r], rankCount[r], r));
+  auto push = [&](int r) {
+    least.push(Slot(rankLoad[r], rankCount[r] + pending[r], r, ++version[r]));
+  };
+  for (int r = 0; r < pes; r++) push(r);
   for (int i : order)
   {
     if (rank[i] >= 0) continue;
-    const int best = std::get<2>(least.top());
-    least.pop();
+    while (std::get<3>(least.top()) != version[std::get<2>(least.top())]) least.pop();
+    const int c = current[i];
+    int best = std::get<2>(least.top());
+    if (valid(c))
+    {
+      pending[c]--;
+      // A move would not lower the larger of the two ranks' loads.
+      if (rankLoad[c] <= rankLoad[best]) best = c;
+    }
     place(i, best);
-    least.push(Slot(rankLoad[best], rankCount[best], best));
+    push(best);
+    if (valid(c) && c != best) push(c);
   }
   return rank;
 }
