@@ -3833,12 +3833,29 @@ void CkLocMgr::deferInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIn
                " larger tranches (initial tranche: %" PRIu64 " ids).\n",
                CkMyPe(), thisgroup.idx, l.expandFactor, initialTrancheSize(l));
   }
-  DeferredInsertion d;
-  d.mgr = mgr->ckGetGroupID();
-  d.msg = msg;
-  d.idx = idx;
-  for (int i = 0; i < CK_ARRAYLISTENER_MAXLEN; ++i) d.listenerData[i] = listenerData[i];
-  deferredInsertions.push_back(d);
+  deferredInsertions.emplace_back(mgr->ckGetGroupID(), msg, idx, listenerData);
+}
+
+void CkLocMgr::holdInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIndex& idx,
+                             const int listenerData[CK_ARRAYLISTENER_MAXLEN],
+                             CmiUInt8 siblingId)
+{
+  heldInsertions[siblingId].emplace_back(mgr->ckGetGroupID(), msg, idx, listenerData);
+}
+
+void CkLocMgr::releaseHeldInsertions(CmiUInt8 id)
+{
+  auto it = heldInsertions.find(id);
+  if (it == heldInsertions.end()) return;
+  std::vector<DeferredInsertion> work = std::move(it->second);
+  heldInsertions.erase(it);
+  for (DeferredInsertion& d : work)
+  {
+    if (CkLocalBranch(d.mgr) == nullptr)
+      CkFreeMsg(d.msg);  // the array was destroyed meanwhile
+    else
+      CProxy_CkArray(d.mgr)[CkMyPe()].retryInsertion(d.msg, d.idx, d.listenerData);
+  }
 }
 
 void CkLocMgr::resumeDeferredInsertions()
@@ -5611,11 +5628,18 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
 
   insertID(idx, msg->id);
 
+  if (elementNrec(msg->id) != nullptr)
+    CkAbort("Array element %s arrived on PE %d after an element of an array bound to its"
+            " array was inserted there. Do not insert a bound element while the other"
+            " elements of its index may be moving between processes.",
+            idx2str(idx), CkMyPe());
+
   // Create a record for this element. The record tells the balancer of an
   // arrival it holds its barrier for; an asynchronous one is reported below,
   // once the element has registered.
   CkLocRec* rec = createLocal(idx, true, msg->ignoreArrival || msg->asyncArrival || msg->persistentArrival,
                               false /* home told on departure */, msg->epoch, msg->life);
+  releaseHeldInsertions(msg->id);  // queued: they run after this landing
 #if CMK_LBDB_ON
   // Reported once the owner's origins have acknowledged their access updates
   // (CkPersistentArrived), with the move ledger's ack below.

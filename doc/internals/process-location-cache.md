@@ -544,8 +544,11 @@ what it holds to where the table points now, or to the home
 Bound arrays: a record can stand on a PE without this array's element. A message
 held there for that element follows the record when it leaves, and goes to the home
 when it dies. An insertion that reaches the destination of a sibling's move before
-the landing is tried again later (`CkArray::retryInsertion`), since a second record
-would be replaced by the landing's.
+the landing waits for it (`CkLocMgr::holdInsertion`), since a second record would be
+replaced by the landing's. That covers moves within a process, which the shared table
+shows. After a move between processes the destination cannot tell, and the landing
+aborts if an insertion made a record there first (until 12-2026 it deleted that
+record, which the inserted element still used).
 
 The
 state bit is reserved in the value word, and the device-payload split of

@@ -1231,8 +1231,8 @@ bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
       locMgr->isRemote(siblingId) && locMgr->isHereOrLanding(siblingId))
   {
     // The sibling is on its way here: a record made now would be replaced by the
-    // landing's. Try again after the messages queued here.
-    thisProxy[CkMyPe()].retryInsertion(m, idx, listenerData);
+    // landing's. The landing sends retryInsertion.
+    locMgr->holdInsertion(this, m, idx, listenerData, siblingId);
     return false;
   }
 

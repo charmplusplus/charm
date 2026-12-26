@@ -792,7 +792,7 @@ public:
                      int listenerData[CK_ARRAYLISTENER_MAXLEN], bool homeApproved = false);
   void insertElement(CkMarshalledMessage&&, const CkArrayIndex& idx,
                      int listenerData[CK_ARRAYLISTENER_MAXLEN]);
-  /// insertElement again, for an insertion that met its sibling's landing
+  /// insertElement again, sent by the landing of a sibling that the insertion waited for
   void retryInsertion(CkMarshalledMessage&&, const CkArrayIndex& idx,
                      int listenerData[CK_ARRAYLISTENER_MAXLEN]);
 

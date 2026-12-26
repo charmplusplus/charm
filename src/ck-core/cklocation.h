@@ -9,6 +9,7 @@ array proxies, or the details of element creation (see ckarray.h).
 #ifndef __CKLOCATION_H
 #define __CKLOCATION_H
 
+#include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
 #include <atomic>
@@ -681,8 +682,15 @@ private:
     CkArrayMessage* msg;
     CkArrayIndex idx;
     int listenerData[CK_ARRAYLISTENER_MAXLEN];
+    DeferredInsertion(CkGroupID g, CkArrayMessage* m, const CkArrayIndex& i, const int* data)
+        : mgr(g), msg(m), idx(i)
+    {
+      std::copy_n(data, CK_ARRAYLISTENER_MAXLEN, listenerData);
+    }
   };
   std::vector<DeferredInsertion> deferredInsertions;  // this PE's, waiting for a tranche
+  // Insertions of bound elements waiting for a sibling to land here, by id
+  std::unordered_map<CmiUInt8, std::vector<DeferredInsertion>> heldInsertions;
 
   // Bind idx -> id in the process's index table (stored as the full id, which is
   // never 0: an element id alone can be). True if the index was bound to an older
@@ -1062,6 +1070,9 @@ public:
   // Hold an insertion until this process has a tranche again (see mintUnique).
   void deferInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIndex& idx,
                       const int listenerData[CK_ARRAYLISTENER_MAXLEN]);
+  void holdInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIndex& idx,
+                     const int listenerData[CK_ARRAYLISTENER_MAXLEN], CmiUInt8 siblingId);
+  void releaseHeldInsertions(CmiUInt8 id);  // the sibling has landed
   void dummyAtSync(void);
 
   /// return a list of migratables in this local record
