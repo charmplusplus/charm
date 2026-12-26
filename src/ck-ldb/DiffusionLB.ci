@@ -10,7 +10,7 @@ module DiffusionLB
   {
     entry void DiffusionLB(const CkLBOptions&);
 
-    entry[expedited] void ReceiveStats(int pe, double walltime, int syncBit,
+    entry[expedited] void ReceiveStats(int pe, double walltime,
                                        std::vector<LDObjData> objs, std::vector<LDCommData> comm);
     // First step only: each root's neighbour candidates to PE 0, and PE 0's
     // graph to each root, with 1 in bridged for an edge not from communication.
@@ -19,12 +19,12 @@ module DiffusionLB
     entry[expedited] void ReceiveGraph(std::vector<int> nbors, std::vector<int> bridged);
 
     // The collectives of the roots over the binary tree of processes (process
-    // k's root is the parent of those of 2k+1 and 2k+2): the step's totals and
-    // sync bit up, the dimension, the mean and the bit down; each round's
-    // largest change and level up, and back down.
+    // k's root is the parent of those of 2k+1 and 2k+2): the step's totals up,
+    // the dimension and mean down; each round's largest change and level up,
+    // and back down.
     entry[expedited] void stepUp(int stp, double sumHost, double maxHost, double sumDev,
-                                 double maxDev, int peCount, int procs, double period, int syncBit);
-    entry[expedited] void stepDown(int stp, int device, double globalAvg, int syncBit);
+                                 double maxDev, int peCount, int procs, double period);
+    entry[expedited] void stepDown(int stp, int device, double globalAvg);
     entry[expedited] void roundUp(int itr, double change, double level);
     entry[expedited] void roundDown(int itr, double change, double level);
 
@@ -38,8 +38,7 @@ module DiffusionLB
     entry[expedited] void ReceiveTokens(int fromProc, std::vector<DiffusionToken> tokens);
     entry[expedited] void ReceivePlacements(int fromProc,
                                             std::vector<DiffusionPlacement> placements);
-    entry[expedited] void ReceiveOrders(std::vector<DiffusionPlacement> moves, int arrivals,
-                                        int syncBit);
+    entry[expedited] void ReceiveOrders(std::vector<DiffusionPlacement> moves, int arrivals);
 
     // A root's step after its statistics: the step's totals over the tree, at
     // the first step the graph, then the rounds or, with one process, the
@@ -49,7 +48,7 @@ module DiffusionLB
       for (tempItr = 0; tempItr < treeChildren(); tempItr++)
       {
         when stepUp[stepNo](int stp, double sH, double mH, double sD, double mD, int peCount,
-                            int procs, double per, int syncBit) serial
+                            int procs, double per) serial
         {
           dimCrit.sumHost += sH;
           dimCrit.maxHost = std::max(dimCrit.maxHost, mH);
@@ -58,7 +57,6 @@ module DiffusionLB
           dimCrit.pes += peCount;
           dimCrit.gpus += procs;
           dimCrit.period = std::max(dimCrit.period, per);
-          rootSync |= syncBit;
         }
       }
       if (myProc == 0)
@@ -71,11 +69,11 @@ module DiffusionLB
         {
           thisProxy[rootOf((myProc - 1) / 2)].stepUp(
               stepNo, dimCrit.sumHost, dimCrit.maxHost, dimCrit.sumDev, dimCrit.maxDev,
-              dimCrit.pes, dimCrit.gpus, dimCrit.period, rootSync);
+              dimCrit.pes, dimCrit.gpus, dimCrit.period);
         }
-        when stepDown[stepNo](int stp, int device, double avg, int syncBit) serial
+        when stepDown[stepNo](int stp, int device, double avg) serial
         {
-          applyStepVerdict(device, avg, syncBit);
+          applyStepVerdict(device, avg);
         }
       }
       if (!graphCached)
