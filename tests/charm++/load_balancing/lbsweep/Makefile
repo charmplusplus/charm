@@ -376,7 +376,9 @@ test: lbsweep sync_resume_check
 	# default tree balances step 0 within each process). CentralLB with the
 	# single trigger (mode 4) and with every element calling AtSync; TreeLB;
 	# DiffusionLB, whose step ends on DistBaseLB's move ledger by default and
-	# on arrival counts under +LBNoSyncResume.
+	# on arrival counts under +LBNoSyncResume. DistributedLB cannot use -hold:
+	# it starts its own CkStartQD in the step, and one detection runs every
+	# pending callback (qd.C), the test's too.
 	$(call run, ./sync_resume_check +p4 -mode 4 -steps 3 -expectsync 3 -hold 0 +balancer GreedyCentralLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer GreedyCentralLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer GreedyCentralLB)

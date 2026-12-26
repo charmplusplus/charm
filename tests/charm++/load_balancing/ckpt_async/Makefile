@@ -71,8 +71,10 @@ test: all
 	$(call run, $(RUN) A ckptF4 +p4 +balancer DiffusionLB )
 	-sync
 	$(call restart_by,+p4 +balancer DiffusionLB -move8 +restart ckptF4,DiffusionLB)
-	# Under +LBNoSyncResume a DistBaseLB step ends on arrival counts, which a
-	# restart resets (DistBaseLB::initLB, from pup).
+	# Under +LBNoSyncResume a DistBaseLB step ends on arrival counts instead of
+	# the move ledger: a restarted DiffusionLB step must still end there and
+	# move an element. (LoadBalance zeroes the counts at every step, so this
+	# row does not check initLB's reset.)
 	$(call run, $(RUN) A ckptFn4 +p4 +LBNoSyncResume +balancer DiffusionLB )
 	-sync
 	$(call restart_by,+p4 +LBNoSyncResume +balancer DiffusionLB -move8 +restart ckptFn4,DiffusionLB)
