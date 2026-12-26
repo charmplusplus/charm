@@ -1,0 +1,92 @@
+mainmodule region_msgdestroy {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Tally tally;
+  readonly int mode;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void moved();
+    entry void originGone();
+    entry void done();
+    entry void quiet();
+    entry [reductiontarget] void counted(CkReductionMsg *m);
+  };
+
+  group Tally {
+    entry Tally();
+    entry void report();
+    entry void killArray(CkArrayID a);
+  };
+
+  // counter_first, region_first, counter_first_migrated,
+  // origins_gone_migrated: P[0] on PE 0 owns the region and counter (and
+  // migrates to PE 2 in the last two), Q[1] on PE 1 puts.
+  array [1D] P {
+    entry P(CkArrayID q);
+    entry void migrate();
+    entry void tear();
+    entry void fired(CkDataMsg *m);
+    entry void regionDestroyed();
+    entry void counterDestroyed();
+  };
+
+  array [1D] Q {
+    entry Q();
+    entry void take(CkTarget a, CkTarget b);
+    entry void go();
+  };
+
+  // lost_count: W[0] owns the region (PE 0, then PE 1); X[3] (PE 3) and Y[2]
+  // (PE 2) put.
+  array [1D] W {
+    entry W(CkArrayID x, CkArrayID y);
+    entry void xDone();
+    entry void tear();
+    entry void destroyed();
+  };
+
+  array [1D] X {
+    entry X();
+    entry void take(CkTarget t, CkArrayID w);
+  };
+
+  array [1D] Y {
+    entry Y();
+    entry void take(CkTarget t);
+    entry void go();
+  };
+
+  // late_report: LOwner[0] (PE 0) owns the region and counter, LOrigin[1]
+  // (PE 1) puts.
+  array [1D] LOwner {
+    entry LOwner(CkArrayID a);
+    entry void fired(CkDataMsg *m);
+    entry void tear();
+    entry void regionDone();
+    entry void counterDestroy();
+    entry void counterDone();
+  };
+
+  array [1D] LOrigin {
+    entry LOrigin();
+    entry void take(CkTarget t);
+  };
+
+  // array_gone_migrated, detach_gone_migrated, teardown_gone_migrated:
+  // GOwner[0] (PE 0) owns regions R1 (its target for GOrigin[1], PE 1) and
+  // R2, and migrates to the last PE (another process); in the other two
+  // modes through PE 2.
+  array [1D] GOwner {
+    entry GOwner(CkArrayID a);
+    entry void tear();
+    entry void r1Destroyed();
+    entry void waitDrops();
+    entry void r2Destroyed();
+  };
+
+  array [1D] GOrigin {
+    entry GOrigin();
+    entry void take(CkTarget t);
+    entry void putDone();
+  };
+};

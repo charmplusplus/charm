@@ -367,6 +367,11 @@ jobs:
       - name: test (single process)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_VA_RANDOMIZATION=1 .github/ci/run-tests.sh test 1p
+      # Every region test again with +region_messages (the manual's "Message
+      # Mode"); the pull request tier runs a few lines of it inside make test.
+      - name: tests/charm++/persistent in message mode (single process)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
+        run: TESTRUN_VA_RANDOMIZATION=1 timeout 1200 make -C tests/charm++/persistent test-messages CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
       # Every example in examples/charm++ (the directories its Makefile lists),
       # in one process here and, in the full tier, in two in the next job
       # (#4161).
@@ -454,6 +459,9 @@ jobs:
       - name: test (2 processes, lcrun)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_PROCS=2 TESTRUN_VA_RANDOMIZATION=1 .github/ci/run-tests.sh test 2p
+      - name: tests/charm++/persistent in message mode (2 processes, lcrun)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
+        run: TESTRUN_PROCS=2 TESTRUN_VA_RANDOMIZATION=1 timeout 1200 make -C tests/charm++/persistent test-messages CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
       # sshrun, the launcher for machines without a batch system, started
       # for real over ssh to this machine. The host files have no final
       # newline and bootstrap variables are left exported: sshrun must use

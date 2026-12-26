@@ -365,6 +365,8 @@ void ArrayElement::ckJustRestored(void)
 
 void ArrayElement::ckPersistentControl(CkMessage* m) { CkPersistentControl(this, m); }
 
+void ArrayElement::ckPersistentData(CkMessage* m) { CkPersistentData(this, m); }
+
 void ArrayElement::ckDeviceChannelControl(CkMessage* m)
 {
 #if CMK_GPU
@@ -2193,7 +2195,11 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
       return;
     }
     CkArrayIndex idx;
-    if (locMgr->homeKnowsDeleted(id) && locMgr->recoverIndex(id, idx)) abortDeleted(msg, idx);
+    if (locMgr->homeKnowsDeleted(id) && locMgr->recoverIndex(id, idx))
+    {
+      abortDeleted(msg, idx);
+      return;
+    }
   }
 
   // Hashed kind, an id this PE knows as dead or rebound (retiredIds): re-address to
@@ -2271,11 +2277,18 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
 }
 
 // The element's home has processed its death and knows of no later element of
-// its index: the entry method's own message (CkRegisterIfDeleted), else this one.
+// its index: the entry method's hook (CkRegisterIfDeleted) sees the message
+// and may abort with its own text; when it returns, the message is dropped.
+// With no hook, this aborts.
 void CkArray::abortDeleted(CkArrayMessage* msg, const CkArrayIndex& idx)
 {
   const int ep = msg->array_ep();
-  if (CkIfDeletedFn fn = _entryTable[ep]->ifDeleted) fn(msg);
+  if (CkIfDeletedFn fn = _entryTable[ep]->ifDeleted)
+  {
+    fn(msg);
+    CkFreeMsg(msg);
+    return;
+  }
   CkAbort("A message for element %s of chare array %d (entry method %s) reached the element's home, PE %d, "
           "which knows the element was deleted; the message was sent with CkArray_IfNotThere_abortdeleted\n",
           idx2str(idx), ((CkGroupID)thisgroup).idx, _entryTable[ep]->name, CkMyPe());
@@ -2283,14 +2296,25 @@ void CkArray::abortDeleted(CkArrayMessage* msg, const CkArrayIndex& idx)
 
 void CkArray::abortDeletedHeld(CmiUInt8 id, const CkArrayIndex& idx)
 {
+  auto drain = [&idx, this](std::vector<CkArrayMessage*>& held) {
+    std::vector<CkArrayMessage*> keep;
+    for (CkArrayMessage* msg : held)
+      if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted) abortDeleted(msg, idx);
+      else keep.push_back(msg);
+    held.swap(keep);
+  };
   auto byId = bufferedIDMsgs.find(id);
   if (byId != bufferedIDMsgs.end())
-    for (CkArrayMessage* msg : byId->second)
-      if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted) abortDeleted(msg, idx);
+  {
+    drain(byId->second);
+    if (byId->second.empty()) bufferedIDMsgs.erase(byId);
+  }
   auto byIdx = bufferedIndexMsgs.find(idx);
   if (byIdx != bufferedIndexMsgs.end())
-    for (CkArrayMessage* msg : byIdx->second)
-      if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted) abortDeleted(msg, idx);
+  {
+    drain(byIdx->second);
+    if (byIdx->second.empty()) bufferedIndexMsgs.erase(byIdx);
+  }
 }
 
 // Handle a message to an unknown destination. If we at least know the ID, we have the
@@ -2316,7 +2340,11 @@ void CkArray::handleUnknown(CkArrayMessage* msg, const CkArrayIndex& idx,
     if (CkMyPe() == home && (hasID || locMgr->lookupID(idx, id)))
     {
       if (hasID) id = msg->array_element_id();
-      if (locMgr->homeKnowsDeleted(id)) abortDeleted(msg, idx);
+      if (locMgr->homeKnowsDeleted(id))
+      {
+        abortDeleted(msg, idx);
+        return;
+      }
     }
     bufferForLocation(msg, idx);
   }

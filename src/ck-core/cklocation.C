@@ -5130,7 +5130,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   // regions, counters and attachments migrate only at a blocking AtSync step
   std::vector<int> absent;
   const bool atSyncStep = rec->persistent != nullptr && migratesAtSyncStep(rec, toPe, absent);
-  if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec, atSyncStep, absent.data(), (int)absent.size());
+  if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec, atSyncStep, toPe, absent.data(), (int)absent.size());
 
 #if CMK_GPU
   // Device channels this element receives on: their senders are told the
@@ -5234,7 +5234,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     if (CkMigratable* el = m.second->getEltFromArrMgr(id)) CkPostPackElement(el);
   // an owner's regions and counters leave their Converse objects, the
   // element's attachments are detached; the records go in the pack
-  const bool persistentArrival = rec->persistent != nullptr && CkPersistentPack(rec, atSyncStep);
+  const bool persistentArrival = rec->persistent != nullptr && CkPersistentPack(rec, atSyncStep, toPe, (int)absent.size());
 #if CMK_MEM_CHECKPOINT
   CkMemCheckPTNoteMigration();  // a rollback is refused after a migration
 #endif

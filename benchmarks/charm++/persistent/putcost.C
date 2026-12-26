@@ -2,7 +2,7 @@
  * details 11.4): CkPut through a CkTarget against CmiPut through a Converse
  * attachment, on the same path, interleaved.
  *
- * Usage: putcost [-n N] [-reps R] [-bytes B] [-origin PE]
+ * Usage: putcost [-n N] [-reps R] [-bytes B] [-origin PE] [-array]
  *
  * The owner is the branch of group Bench on PE 0, the origin the branch on
  * PE -origin (default the last PE: in another process when there are two).
@@ -23,8 +23,14 @@
  * Between processes a put of at most +put_message_max_bytes travels as a
  * message, a larger one as a put with signal (CmiRegionPutMessageMaxBytes);
  * run with +put_message_max_bytes 0 and with a large value to compare the two.
+ *
+ * With -array the CkRegion and CkCounter belong to element 0 of an array on
+ * PE 0 instead of the group's branch (the Converse region stays the
+ * branch's): run with +region_messages, CkPut then goes as a Charm++ message
+ * to the element (Message mode), and the difference is that mode's cost.
  */
 #include "putcost.decl.h"
+#include "ckpersistent-impl.h"  // CkPersistentMessageMode
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -35,20 +41,21 @@
 class Main : public CBase_Main {
  public:
   Main(CkArgMsg* m) {
-    int n = 1000, reps = 10, bytes = 8, origin = CkNumPes() - 1;
+    int n = 1000, reps = 10, bytes = 8, origin = CkNumPes() - 1, arr = 0;
     for (int i = 1; i < m->argc; i++) {
       const char* a = m->argv[i];
       if (!strcmp(a, "-n") && i + 1 < m->argc) n = atoi(m->argv[++i]);
       else if (!strcmp(a, "-reps") && i + 1 < m->argc) reps = atoi(m->argv[++i]);
       else if (!strcmp(a, "-bytes") && i + 1 < m->argc) bytes = atoi(m->argv[++i]);
       else if (!strcmp(a, "-origin") && i + 1 < m->argc) origin = atoi(m->argv[++i]);
+      else if (!strcmp(a, "-array")) arr = 1;
       else CkAbort("putcost: unknown argument %s\n", a);
     }
     delete m;
     if (n < 1 || reps < 1 || bytes < 1 || origin < 0 || origin >= CkNumPes())
       CkAbort("putcost: -n, -reps, -bytes or -origin out of range\n");
     mainProxy = thisProxy;
-    CProxy_Bench b = CProxy_Bench::ckNew(n, reps, bytes, origin);
+    CProxy_Bench b = CProxy_Bench::ckNew(n, reps, bytes, origin, arr);
     b[0].setup();
   }
   void done() { CkExit(); }
@@ -60,7 +67,8 @@ static double median(std::vector<double> v) {
 }
 
 class Bench : public CBase_Bench {
-  int n, reps, bytes, originPe;
+  int n, reps, bytes, originPe, arrayOwner;
+  CProxy_Own own;  // -array
   // owner
   std::vector<char> ckbuf, cbuf;
   CkRegion reg;
@@ -119,8 +127,9 @@ class Bench : public CBase_Bench {
         lo[k][w] = *std::min_element(v.begin(), v.end());
         hi[k][w] = *std::max_element(v.begin(), v.end());
       }
-    CkPrintf("putcost: owner PE 0, origin PE %d (%s), %d-byte puts as %s, %d per block, %d repeats\n", CkMyPe(), loc,
-             bytes, way, n, reps);
+    if (arrayOwner && CkPersistentMessageMode()) way = "charm_message";
+    CkPrintf("putcost: owner PE 0 (%s), origin PE %d (%s), %d-byte puts as %s, %d per block, %d repeats\n",
+             arrayOwner ? "array element" : "group branch", CkMyPe(), loc, bytes, way, n, reps);
     const char* names[2] = {"CkPut ", "CmiPut"};
     for (int k = 0; k < 2; k++)
       CkPrintf("putcost: %s issue ns/put median %.1f (min %.1f, max %.1f); block ns/put median %.1f (min %.1f, max "
@@ -137,19 +146,26 @@ class Bench : public CBase_Bench {
   }
 
  public:
-  Bench(int n_, int reps_, int bytes_, int originPe_) : n(n_), reps(reps_), bytes(bytes_), originPe(originPe_) {}
+  Bench(int n_, int reps_, int bytes_, int originPe_, int arr_)
+      : n(n_), reps(reps_), bytes(bytes_), originPe(originPe_), arrayOwner(arr_) {}
 
   // owner (PE 0)
   void setup() {
-    ckbuf.assign((size_t)bytes, 0);
     cbuf.assign((size_t)bytes, 0);
-    reg = CkRegion(ckbuf.data(), ckbuf.size());
-    reg.addPiece(0, (size_t)bytes);
-    ctr = CkCounter(n, CkCallback(CkIndex_Bench::ckFired(NULL), thisProxy[CkMyPe()]), CkCounter::AutoRearm);
     creg = CmiRegionCreate(cbuf.data(), cbuf.size(), CMI_MEM_HOST, 0, 0);
     CmiRegionAddPiece(creg, 0, (size_t)bytes, nullptr, 0);
     cctr = CmiCounterCreate(n, CmiCounterActionFn(convFired, this), CMI_COUNTER_AUTO_REARM);
     CmiTarget ct = CmiTargetMake(creg, 0, cctr);
+    if (arrayOwner) {  // Own[0] makes the target and sends it
+      own = CProxy_Own::ckNew();
+      own[0].insert(thisProxy, n, bytes, originPe, (int)sizeof(ct), (char*)&ct, CkMyPe());
+      own.doneInserting();
+      return;
+    }
+    ckbuf.assign((size_t)bytes, 0);
+    reg = CkRegion(ckbuf.data(), ckbuf.size());
+    reg.addPiece(0, (size_t)bytes);
+    ctr = CkCounter(n, CkCallback(CkIndex_Bench::ckFired(NULL), thisProxy[CkMyPe()]), CkCounter::AutoRearm);
     thisProxy[originPe].take(reg.target(0, ctr, thisProxy[originPe]), (int)sizeof(ct), (char*)&ct);
   }
   void ckFired(CkDataMsg* m) {
@@ -159,8 +175,12 @@ class Bench : public CBase_Bench {
   // after the origin's detach notice: the four destroys
   void finish() {
     CkCallback cb(CkIndex_Bench::destroyed(), thisProxy[CkMyPe()]);
-    reg.destroy(cb);
-    ctr.destroy(cb);
+    if (arrayOwner) {
+      own[0].finish();
+    } else {
+      reg.destroy(cb);
+      ctr.destroy(cb);
+    }
     CmiRegionDestroy(creg, 0, convDestroyed, this);
     CmiCounterDestroy(cctr, 0, convDestroyed, this);
   }
@@ -200,6 +220,33 @@ class Bench : public CBase_Bench {
       }
     }
     runBlock();
+  }
+};
+
+class Own : public CBase_Own {
+  CProxy_Bench b;
+  int originPe;
+  std::vector<char> buf;
+  CkRegion reg;
+  CkCounter ctr;
+
+ public:
+  Own(CProxy_Bench b_, int n, int bytes, int originPe_, int len, char* ct) : b(b_), originPe(originPe_) {
+    buf.assign((size_t)bytes, 0);
+    reg = CkRegion(buf.data(), buf.size());
+    reg.addPiece(0, (size_t)bytes);
+    ctr = CkCounter(n, CkCallback(CkIndex_Own::ckFired(NULL), thisProxy[thisIndex]), CkCounter::AutoRearm);
+    b[originPe].take(reg.target(0, ctr, CkOrigin(b[originPe])), len, ct);
+  }
+  Own(CkMigrateMessage*) {}
+  void ckFired(CkDataMsg* m) {
+    delete m;
+    b[originPe].blockDone(0);
+  }
+  void finish() {
+    CkCallback cb(CkIndex_Bench::destroyed(), b[0]);
+    reg.destroy(cb);
+    ctr.destroy(cb);
   }
 };
 

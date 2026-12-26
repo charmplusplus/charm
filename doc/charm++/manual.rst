@@ -12089,7 +12089,10 @@ or after a reduction that decides to stop.
   destroy it while any of their owners can be between its ``AtSync`` and
   ``ResumeFromSync``, or before their last transfers have completed; normally destroy it at the
   end of a phase, after the reduction that ends it, or destroy those regions
-  and counters first. Then each element's targets are detached as the destruction
+  and counters first. Under ``+region_messages`` ("Message Mode" below) a
+  transfer has completed once its ``.local`` or ``.done`` has fired; its
+  message may still be on its way, and the owner drops it, wherever the
+  owner has migrated. Then each element's targets are detached as the destruction
   reaches its PE, the owners' destroys and arrivals stop waiting for the
   array's elements once the destruction reaches the owner's PE, and the
   elements that own regions and counters destroy them in their destructors
@@ -12108,7 +12111,8 @@ Migration, Load Balancing and Checkpoints
 **Migration happens at load-balancing steps.** An element's load-balancing
 step is the interval from its ``AtSync()`` call to the ``ResumeFromSync()``
 the runtime system calls on it; the balancer migrates elements only in this
-interval. An array element that owns
+interval (under ``+region_messages`` most elements migrate at any time: see
+"Message Mode" below). An array element that owns
 regions or counters not yet destroyed, or that has used a target (and so holds
 access to an owner's memory), migrates only in a load-balancing step that it
 joined with a blocking ``AtSync()`` (``AtSyncStart(1)`` followed by
@@ -12156,6 +12160,24 @@ naming the element and what it waits for. Under ``DistributedLB``, which
 decides only once quiescence is detected, work in progress delays that
 decision instead (a partly filled round keeps quiescence from being
 detected), so no migration is delayed and no warning is printed.
+
+**What a program may rely on at ``ResumeFromSync``.** The waits above are
+what the runtime system does so that a migration loses no data: they apply
+to an element that migrates, and a program does not read them. An owner
+that stays on its PE may run its ``ResumeFromSync`` before puts and signals
+issued before the step have landed, and before gets issued before the step
+have read its pieces; under ``+region_messages`` ("Message Mode" below) the
+transfers follow a migrating owner instead of delaying it. The rules are
+those of any other time, the same with and without ``+region_messages``:
+
+- a counter's action says that the round's puts and signals have landed
+  (for puts without a counter, quiescence detection or a destroy says so);
+- the owner changes a piece only once the origins that read it with gets
+  have told it that their gets are done (``CkGet`` above), and an origin
+  learns that its get has written ``dst`` from ``.local`` or ``.done``.
+
+So an owner does not check or rewrite a piece in ``ResumeFromSync`` because
+the step has passed, even when a balancer migrates every element.
 
 An action queued for an object on another PE is not seen.
 
@@ -12370,6 +12392,116 @@ them again and send new targets.
 
 **Record-replay.** Puts land without messages and are not recorded; under
 ``+record`` or ``+replay`` each PE's first ``CkRegion`` prints a warning.
+
+Message Mode: Migration at Any Time
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The run option ``+region_messages`` lets owners and origins migrate at any
+time: by ``migrateMe`` or ``ckMigrate``, at a step under ``+LBAsync`` or one
+joined with ``AtSync(0)``, and at a step that moves an element which did not
+call ``AtSync`` (or one bound to such an element). Without the option these
+abort (feature-combination cells P3, M24 and M40); with it they are supported
+for the targets the option covers. The program's calls do not change; only
+the transport does:
+
+- **Which targets.** A target goes by messages when its owner is an array
+  element and it names a counter alone or a region of host memory. In this
+  release an array element cannot own a region of device memory under the
+  option: creating one aborts (feature-combination cell M94); run without
+  the option, make the region host memory, or give it to a group or
+  nodegroup owner. The regions and counters of group, nodegroup and chare
+  owners, which never migrate, stay direct (zero-copy), device regions
+  included. Origins of any kind (array elements, group branches, chares)
+  use the targets they hold as the target decides.
+- **Puts and signals.** ``CkPut`` copies the data into a message to the owner
+  element, which the location manager delivers wherever the element is; the
+  owner's runtime copies it into the piece of the region (found by its id, at
+  its current address, and checked against the piece) and counts it on the
+  target's counter, whose action runs as for a direct put. ``CkSignal`` is a
+  message too. Messages are ordinary, not expedited: they keep the order and
+  fairness of the program's other messages. A put or signal through a target
+  whose counter's action has a priority (the ``CkEntryOptions`` given to
+  ``CkCounter``) is sent at that priority (a bitvector priority as its first
+  64 bits); other puts and signals, and a get's request, go at the default
+  priority. So a put that completes a round with a high-priority action is
+  handled before ordinary messages, as its action is.
+- **Gets.** ``CkGet`` sends a request to the owner element, which answers
+  with the piece's bytes; the reply is written into ``dst`` on the origin's
+  PE. The origin does not migrate until the reply has arrived, since ``dst``
+  is its memory: its migration waits (a hold, as at a step).
+- **Completions.** ``.local(counter)`` and ``.done(cb)`` keep their meaning:
+  the source of a put (the destination of a get) may be used again. A put's
+  source is copied into the message by ``CkPut``, so its ``.local`` counter
+  is lowered, and ``.done``'s callback sent, at once, from the scheduler (not
+  inside ``CkPut``), as for a direct put within a process; a get's at its
+  reply. Neither says that the data has landed at the owner; the owner's
+  counter says that, as before. They are what "completed" means in the rule
+  for destroying an origin's whole array: once they have fired the array may
+  be destroyed, and messages from it still in flight are dropped at the
+  owner, wherever it has migrated.
+- **Streams.** A transfer through a target in message mode with
+  ``CkPutOpts::stream`` aborts (cell P35): give no stream. Its source (a
+  get's destination) is then host memory, as for a host region without a
+  stream; error-checking builds abort on device memory.
+- **Migration.** An array element owner, and an origin that holds no direct
+  attachment, migrate at any time. A migration then waits (a hold) while the element has a counter
+  action that has fired and not started, or is queued at the counter's
+  priority; while its own gets wait for their replies; and, outside a step,
+  while a destroy of its regions or counters is in progress. Each of these
+  ends without the program's help, except one: a counter's destroy ends only
+  after the destroys of the regions whose targets name it, so a program that
+  destroys a counter and then migrates its owner destroys those regions
+  before the migration, or together with the counter. If their destroy waits
+  for the migration (it is called in ``ckJustMigrated``, for example), the
+  migration is held for ever; a warning after 5 s names the counter and the
+  region it waits for. A partly filled round travels with the
+  owner, and puts, signals and gets on their way follow it. No access update
+  is sent, and the step rules above for owners whose targets other objects
+  hold (resume together, ``ReadyMigrate(false)`` between ``AtSync`` and
+  ``ResumeFromSync``, no destroy before ``ResumeFromSync``) do not apply to
+  such an owner. Nor does the step's wait for the transfers issued before
+  ``AtSync``: they follow the owner and may land after its migration. The
+  rules of "What a program may rely on at ``ResumeFromSync``" above hold in
+  both modes: a counter's action says that puts have landed, and an owner
+  changes a piece only once the origins that read it have said that their
+  gets are done.
+- **Deleting an owner.** A put or signal that reaches an owner element after
+  its deletion is dropped (deleting an owner is legal); its region's destroy
+  does not wait for it. A get that reaches a deleted owner aborts, naming the
+  origin (cell M120), and so, in most orders, does a get through a target of
+  an array that is destroyed before the get completes, or before it is
+  issued. In one order the get is lost with no abort, and its ``.done`` never
+  runs: the owner's deletion destroys its regions, and that destroy reaches
+  the origin before the array's destruction does. So delete an owner, or
+  destroy its array, only after the destroy callbacks of its regions, which
+  wait for the gets issued before the destroy.
+- **Destroys.** Every transfer issued as a message is counted by its origin
+  and reported to the owner's destroy, which waits until each of that
+  origin's has been applied or answered; these counts travel with the owner
+  and the origin. A region and its counter may still be destroyed in either
+  order without waiting: the counter's destroy completes after the region's.
+- **Size.** One put or get moves at most ``INT_MAX`` bytes less about 1 KiB
+  of headers (just under 2 GiB); a larger one aborts (cell M121). Split a
+  larger transfer into several, or run without the option.
+- **Costs.** Every put is a message carrying its data, copied twice (into the
+  message on the origin's PE and into the region on the owner's PE) instead
+  of one zero-copy transfer, and every put into an owner lands on that
+  owner's PE, which copies them one after another; a large put therefore
+  costs two copies of its size and a message of that size. A get is two
+  messages. ``benchmarks/charm++/persistent`` (``putcost``) measures it.
+  The ``CheckRounds`` check sees fewer contributions (it counts those through
+  attachments), and the load balancer's communication graph records these
+  transfers as the array messages they are.
+
+The tests are ``region_async`` in ``tests/charm++/persistent`` (owners and
+origins migrating in the middle of rounds, under ``migrateMe`` and
+``+LBAsync``, a deleted owner, and a get's reply to a deleted origin),
+``region_msgdestroy`` there (destroys with messages in flight, before and
+after a migration of the owner, after an origin's late count report, and
+an origin's whole array destroyed with its messages in flight while the
+owner migrates to another process),
+and ``make test-messages`` there, which runs every
+line of ``make test`` again under ``+region_messages``.
 
 Device Memory
 ~~~~~~~~~~~~~

@@ -8,7 +8,8 @@ CHARMC = ../../../bin/charmc $(OPTS)
 GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
 
 PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
-	region_arraygone region_migrate region_contents region_holds region_ready region_device
+	region_arraygone region_migrate region_contents region_holds region_ready region_device region_async \
+	region_msgdestroy
 
 all: $(PROGS)
 
@@ -112,6 +113,15 @@ region_holds.decl.h: region_holds.ci
 region_holds.o: region_holds.C region_holds.decl.h
 	$(CHARMC) -c region_holds.C
 
+region_async: region_async.o
+	$(CHARMC) -language charm++ -o $@ region_async.o -module CommonLBs
+
+region_async.decl.h: region_async.ci
+	$(CHARMC) region_async.ci
+
+region_async.o: region_async.C region_async.decl.h
+	$(CHARMC) -c region_async.C
+
 region_ready: region_ready.o
 	$(CHARMC) -language charm++ -o $@ region_ready.o -module CommonLBs
 
@@ -130,6 +140,15 @@ region_device.decl.h: region_device.ci
 region_device.o: region_device.C region_device.decl.h
 	$(CHARMC) -c region_device.C
 
+region_msgdestroy: region_msgdestroy.o
+	$(CHARMC) -language charm++ -o $@ region_msgdestroy.o
+
+region_msgdestroy.decl.h: region_msgdestroy.ci
+	$(CHARMC) region_msgdestroy.ci
+
+region_msgdestroy.o: region_msgdestroy.C region_msgdestroy.decl.h
+	$(CHARMC) -c region_msgdestroy.C
+
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
 ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
 MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
@@ -139,9 +158,13 @@ MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
 # targets before its origins have the new access
 STEP = +balancer RotateLB
 # tree3-cutoff.json balances within each process at every other step
-SUBTREE_MSG = at a load-balancing step that resumes each PE on its own
-ABOUT_TARGET_MSG = it made a target for another object in ckAboutToMigrate
-LATE_TARGET_MSG = the element made a target for another object after its AtSync
+SUBTREE_MSG = at a load-balancing step that resumes each PE on its own \[combo P4\]
+ABOUT_TARGET_MSG = on its own \[combo P4\]: it made a target for another object in ckAboutToMigrate
+LATE_TARGET_MSG = on its own \[combo P4\]: .*the element made a target for another object after its AtSync
+SIZE_MSG = bytes do not fit in one message under +region_messages \[combo M121\]
+REINSERT_GET_MSG = deleted, and a new element made at its index, before the get reached it (+region_messages) \[combo M120\]
+GROUP_DIRECT_MSG = does not cover it: it holds attachments of direct targets
+MSG_DEVICE_PTR_MSG = with a host region, device memory needs a stream, and under +region_messages
 NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
 NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 ORIGIN_MSG = a target can be used only by the origin object it was made for
@@ -149,6 +172,7 @@ CHARE_MSG = name a chare origin by the chare's own thisProxy
 NG_PE_MSG = the owner, nodegroup
 NG_ORIGIN_MSG = a nodegroup cannot be a target's origin
 DELETED_MSG = which holds targets of live regions or counters of
+DEVICE_MSG_MSG = a region of device memory owned by an array element .* under +region_messages \[combo M94\]
 DELETED_HOME_MSG = was deleted while it held a target of a live region or counter
 ARRIVING_MSG = has not reached its ResumeFromSync. An owner destroys no region or counter
 READY_OFF_MSG = ReadyMigrate(false) called by an element of array [0-9]* element (0) between its AtSync and its ResumeFromSync
@@ -227,6 +251,12 @@ MULTI_PROCS = yes
 endif
 endif
 
+# +region_messages for the lines of make test that run in message mode, unless
+# TESTOPTS has it already (make test-messages): most programs take it once.
+ifeq ($(MSGMODE),)
+MSGOPT = +region_messages
+endif
+
 # make test runs every line: test-pr's, then test-full's. With TEST_TIER=pr
 # (CI on a pull request, doc/internals/ci-tiers.md) it runs test-pr's only;
 # with TEST_TIER unset or full, all of them. +p4 spreads owners and origins
@@ -261,11 +291,30 @@ endif
 #   region_contents +p4 all   which alloc regions' contents a migration carries
 #   region_holds queued -exact, inflight, halo: the three step holds;
 #                             halo -nocounter -get -deferred: a count reply
-#                             waiting for a get (#4470)
+#                             waiting for a get (#4470); each get checked at
+#                             its .done, the owner's piece rewritten only after
+#                             its getter's signal (Q219)
 #   region_ready -split, -element   whenReady across steps, a round partly
 #                             filled at the step, an array origin
 #   region_device +p4, -step, -live   device regions under the mock device
 #                             operations; their contents across steps
+#   region_basic, region_migrate, region_bound bound_absent with
+#                             +region_messages: message mode in the PR tier
+#   region_msgdestroy         +region_messages: a counter and its region
+#                             destroyed in either order, and a destroy after
+#                             an origin's report was lost, with messages in
+#                             flight; a counter destroyed after an origin's
+#                             unrequested report outlived its region; with
+#                             two processes, an origin array destroyed with
+#                             its messages in flight while the owner migrates
+#   region_sdag priority, region_async -reinsert with +region_messages:
+#                             puts at their action's priority, a put to a
+#                             re-inserted owner; the refusals of M120 (a get
+#                             that cannot be answered) and M94 (a device
+#                             region of an array element), and its companion
+#                             (a group's device region is not refused); a
+#                             device source or destination through a host
+#                             region (error-checking builds)
 #   region_device -simple -live   a simple-form device region
 #                             (CkRegion(buf, bytes, CkMem::Device, dev, cb)),
 #                             puts with and without a stream, its owner
@@ -292,7 +341,11 @@ test-pr: all
 	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DiffusionLB )
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_migrate,owner_sync,$(SUBTREE_MSG),-anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json)
+else
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json )
+endif
 	$(call run, ./region_contents +p4 all $(STEP) )
 	$(call run, ./region_holds +p4 queued -exact $(STEP) )
 	$(call run, ./region_holds +p4 inflight -mayhold -delay 500 $(STEP) )
@@ -304,10 +357,40 @@ test-pr: all
 	$(call run, ./region_device +p4 -step $(STEP) )
 	$(call run, ./region_device +p4 -live $(STEP) )
 	$(call run, ./region_device +p4 -simple -live $(STEP) )
+	$(call run, ./region_async +p4 -delete +region_messages )
+	$(call run, ./region_basic +p4 all $(MSGOPT) )
+	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) $(MSGOPT) )
+	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_absent $(STEP) $(MSGOPT) )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 counter_first -fifo +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 region_first -fifo +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 counter_first_migrated -fifo +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origins_gone_migrated -fifo +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count -fifo +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 late_report -fifo +region_messages )
+	$(call run, ./region_sdag +p4 priority $(MSGOPT) )
+	$(call run, ./region_async +p2 -reinsert +region_messages )
+	$(call expect_abort,region_async,-delete-get,deleted before the get reached it (+region_messages) \[combo M120\],+region_messages)
+	$(call expect_abort,region_async,-destroy-get,whose array was destroyed before the get completed (+region_messages) \[combo M120\],+region_messages)
+	$(call expect_abort,region_async,-reinsert-get,$(REINSERT_GET_MSG),+region_messages)
+	$(call expect_abort,region_async,-gone-get,whose array is destroyed where the get is issued (+region_messages) \[combo M120\],+region_messages)
+ifeq ($(GPU_BUILD),)
+	$(call expect_abort,region_errors,migrate_owner_device,$(DEVICE_MSG_MSG),$(MSGOPT))
+	$(call expect_abort,region_errors,migrate_origin_group_device,$(GROUP_DIRECT_MSG),$(MSGOPT))
+	$(call expect_abort,region_errors,msg_device_src,$(MSG_DEVICE_PTR_MSG),$(MSGOPT))
+	$(call expect_abort,region_errors,msg_device_dst,$(MSG_DEVICE_PTR_MSG),$(MSGOPT))
+endif
+ifneq ($(MULTI_PROCS),)
+	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages )
+endif
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_teardown,migrate_resumed,$(MIGRATE_MSG))
 	$(call expect_abort,region_teardown,about_migrate,$(ABOUT_MSG))
+else
+	TESTRUN_PROCS=1 $(call run, ./region_teardown +p2 migrate_resumed )
+	TESTRUN_PROCS=1 $(call run, ./region_teardown +p2 about_migrate )
+endif
 	$(call expect_abort,region_sdag,ng_origin,$(NG_ORIGIN_MSG))
 	-rm -rf region_ckpt.log
 	TESTRUN_PROCS=1 $(call run, ./region_ckpt +p2 write )
@@ -331,18 +414,62 @@ test-pr: all
 	$(call expect_abort,region_errors,not_pupped,did not arrive; pup every CkRegion,$(STEP))
 	$(call expect_abort,region_errors,not_reopened,$(REOPEN_MSG),$(STEP))
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 partly_filled $(STEP) )
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,ready_migrate_off,$(READY_OFF_MSG),$(STEP))
+else
+	@echo "region_errors ready_migrate_off skipped under +region_messages: Q63 protects the count request"
+endif
 	$(call expect_abort,region_errors,action_pending,has fired and its action has not started,$(STEP))
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,destroy_justmigrated,$(ARRIVING_MSG),$(STEP))
+else
+	@echo "region_errors destroy_justmigrated skipped under +region_messages: Q36 protects the access update"
+endif
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,delete_justmigrated,$(DELETE_ARRIVING_MSG),$(STEP))
+else
+	@echo "region_errors delete_justmigrated skipped under +region_messages: Q41 protects the access update"
+endif
+ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_owner_gone $(STEP) +persistent_test_no_count_hold )
+else
+	@echo "region_errors held_owner_gone skipped under +region_messages: no arrival is held"
+endif
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_bound,bound_absent,$(BOUND_ABSENT_MSG),$(STEP))
+else
+	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_absent $(STEP) )
+endif
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_bound,bound_owner_absent,$(MIGRATE_MSG),$(STEP))
+else
+	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_owner_absent $(STEP) )
+endif
+ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 no_sync_resume +balancer RotateLB )
+else
+	@echo "region_errors no_sync_resume skipped under +region_messages: no step needs a resume together"
+endif
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,about_target,$(ABOUT_TARGET_MSG),$(STEP))
+else
+	@echo "region_errors about_target skipped under +region_messages: no step needs a resume together"
+endif
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,late_target,$(LATE_TARGET_MSG),$(STEP))
+else
+	@echo "region_errors late_target skipped under +region_messages: no step needs a resume together"
+endif
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,never_inserted,$(NEVER_INSERTED_MSG),$(STEP))
+else
+	@echo "region_errors never_inserted skipped under +region_messages: no count request or access update"
+endif
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,migrate_owner,$(MIGRATE_MSG))
+else
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 migrate_owner )
+endif
 	$(call expect_abort,region_errors,deleted_used,$(DELETED_MSG))
 	$(call expect_abort,region_errors,deleted_unused,$(DELETED_HOME_MSG))
 
@@ -391,6 +518,11 @@ test-full: test-pr
 	$(call run, ./region_holds +p4 halo -nocounter -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -delay 0 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -delay 0 +nordma $(STEP) +randomized_msgq )
+	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 $(STEP) +randomized_msgq )
+	$(call run, ./region_holds +p4 halo -nocounter -anylb -delay 500 +nordma +balancer GreedyRefineCentralLB )
+	$(call run, ./region_holds +p4 halo -nocounter -anylb -delay 0 -r 12 $(STEP) +MetaLB )
+	$(call run, ./region_holds +p4 halo -nocounter -get -anylb -delay 0 +balancer GreedyRefineCentralLB )
 	$(call run, ./region_holds +p4 halo -origins 2 -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -origins 2 -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -prior -delay 500 +nordma $(STEP) )
@@ -409,7 +541,28 @@ test-full: test-pr
 	$(call run, ./region_device +p4 -elems 4 -live $(STEP) )
 	$(call run, ./region_device +p1 -simple )
 	$(call run, ./region_device +p4 -simple -step $(STEP) +randomized_msgq )
+	$(call run, ./region_async +p2 +region_messages )
+	$(call run, ./region_async +p4 -n 3 -r 9 +region_messages )
+	$(call run, ./region_async +p4 -prio +randomized_msgq +region_messages )
+	$(call run, ./region_async +p4 -lbasync +LBAsync +balancer RotateLB +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 counter_first +region_messages +randomized_msgq )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 region_first +region_messages +randomized_msgq )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 counter_first_migrated +region_messages +randomized_msgq )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origins_gone_migrated +region_messages +randomized_msgq )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages +randomized_msgq )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 late_report +region_messages +randomized_msgq )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -delete-origin-get +region_messages )
+	$(call expect_abort,region_errors,msg_too_big,$(SIZE_MSG),+region_messages)
+	$(call expect_abort,region_errors,msg_too_big_get,$(SIZE_MSG),+region_messages)
 ifneq ($(MULTI_PROCS),)
+	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages +randomized_msgq )
+	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p6 detach_gone_migrated +region_messages )
+	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p6 detach_gone_migrated +region_messages +randomized_msgq )
+	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p6 teardown_gone_migrated +region_messages )
+	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p6 teardown_gone_migrated +region_messages +randomized_msgq )
+	TESTRUN_PROCS=2 $(call run, ./region_async +p4 -prio -delete +region_messages )
+	TESTRUN_PROCS=3 $(call run, ./region_async +p3 -n 4 +region_messages )
+	TESTRUN_PROCS=2 $(call run, ./region_async +p4 -lbasync +LBAsync +balancer RotateLB +region_messages )
 	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -live procs=2 $(STEP) )
 	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -simple -live procs=2 $(STEP) )
 	TESTRUN_PROCS=3 $(call run, ./region_device +p3 -elems 3 -live procs=3 $(STEP) )
@@ -428,13 +581,19 @@ endif
 	$(call expect_abort,region_errors,destroyed_use,is destroyed)
 ifeq ($(GPU_BUILD),)
 	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build \[combo P34\])
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device.*\[combo P36\]: map and balance,$(STEP))
 	$(call expect_abort,region_errors,device_inflight,2 of its transfers are in flight when it is packed,$(STEP))
+else
+	@echo "region_errors device_no_device, device_inflight, device_noreg skipped under +region_messages: an array element's device region is refused at its creation (M94)"
+endif
 ifneq ($(MULTI_PROCS),)
 	$(call expect_abort2,region_errors,stream_host_remote,a stream with a host region of another process.*\[combo P35\]; give no stream)
+ifeq ($(MSGMODE),)
 	$(call expect_abort2,region_errors,device_noreg,the device transfer cannot be carried \[combo P37\]; see the notice above)
 	@grep "cannot be registered with the network: the device operations. allocationId failed" abort-device_noreg.out > /dev/null || \
 	  { cat abort-device_noreg.out; echo "region_errors device_noreg: reconverse's notice missing"; exit 1; }
+endif
 endif
 else
 	@echo "region_errors device, device_no_device, device_inflight, stream_host_remote, device_noreg skipped (a CUDA or HIP build)"
@@ -447,17 +606,51 @@ endif
 	$(call expect_abort,region_errors,helper_pe,run on the origin object's own PE thread)
 	$(call expect_abort,region_errors,reopen_twice,is not waiting for a buffer,$(STEP))
 	$(call expect_abort,region_errors,destroy_about,a destroy is in progress,$(STEP))
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,not_ready_put,$(NOT_READY_MSG),$(STEP))
+else
+	@echo "region_errors not_ready_put skipped under +region_messages: no count request; targets are always ready"
+endif
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,release_justmigrated,$(ARRIVING_MSG),$(STEP))
+else
+	@echo "region_errors release_justmigrated skipped under +region_messages: Q36 protects the access update"
+endif
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 destroy_resumed $(STEP) )
+ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p3 delete_array_justmigrated $(STEP) )
+else
+	@echo "region_errors delete_array_justmigrated skipped under +region_messages: no arrival is held"
+endif
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,deferred_never_acked,$(DEFERRED_NEVER_MSG),$(STEP) +persistent_test_no_count_hold)
+else
+	@echo "region_errors deferred_never_acked skipped under +region_messages: no access update is acknowledged"
+endif
+ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_origin_gone $(STEP) +persistent_test_no_count_hold )
+else
+	@echo "region_errors held_origin_gone skipped under +region_messages: no arrival is held"
+endif
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_bound,bound_async,$(BOUND_ABSENT_MSG),$(STEP))
 	$(call expect_abort,region_bound,bound_async_rev,$(BOUND_ABSENT_MSG),$(STEP))
+else
+	@echo "region_bound bound_async, bound_async_rev skipped under +region_messages: the pair may migrate, and TreeLB refuses the arrival of an element that joined with AtSync(0)"
+endif
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,never_inserted,$(NEVER_ACKED_MSG),$(STEP) +persistent_test_no_count_hold)
+else
+	@echo "region_errors never_inserted skipped under +region_messages: no count request or access update"
+endif
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,migrate_origin,$(MIGRATE_MSG))
 	$(call expect_abort,region_errors,atsync_async,$(MIGRATE_MSG),$(STEP))
+else
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 migrate_origin )
+	$(call expect_abort,region_errors,migrate_origin_group,$(GROUP_DIRECT_MSG))
+	@echo "region_errors atsync_async skipped under +region_messages: element 0 may migrate, and TreeLB refuses the arrival of an element that joined with AtSyncStart(0)"
+endif
 	$(call expect_abort,region_errors,deleted_kept,$(DELETED_MSG))
 	$(call expect_abort,region_errors,deleted_unused_hashed,$(DELETED_HOME_MSG))
 ifneq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
@@ -501,6 +694,15 @@ test-holds-timing: region_holds
 	if [ $$rc -ne 0 ] && grep "$(HALO_MSG)" abort-halo.out > /dev/null; then \
 	  echo "region_holds halo without the wait passed (exit $$rc)"; else cat abort-halo.out; \
 	  echo "region_holds halo without the wait: no abort"; exit 1; fi
+
+# make test-messages: every line of make test again with +region_messages
+# (doc/internals/persistent-family.md, Message mode): the targets of array
+# elements' host regions and counters go by messages; device regions and the
+# regions of groups, nodegroups and chares stay direct. The refusals of a
+# migration outside a step that the mode lifts (P3, M24, M40) become passes,
+# each checking its result; MSGMODE says which lines change.
+test-messages:
+	$(MAKE) test MSGMODE=1 TESTOPTS="$(TESTOPTS) +region_messages"
 
 smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )

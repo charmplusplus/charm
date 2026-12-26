@@ -82,6 +82,9 @@
  * waiting for them; do not destroy an array whose elements hold targets while
  * any owner can be between its AtSync() and ResumeFromSync(), or before their
  * last transfers have completed (it aborts where the runtime can see it).
+ * Under +region_messages a transfer has completed once its .local or .done
+ * has fired; messages still in flight from the destroyed array are dropped
+ * at the owner, wherever it has migrated.
  *
  * A region, counter or target restored from a disk checkpoint aborts when
  * used: tear down before checkpointing, and set up again after a restart.
@@ -91,7 +94,8 @@
  * attachments made by its targets' first uses, migrates only at a
  * load-balancing step it joined with a blocking AtSync() (not AtSync(0),
  * AtSyncStart(0) or +LBAsync); any other migration of it (migrateMe,
- * ckMigrate) aborts: destroy first, and set up again after the migration. At
+ * ckMigrate) aborts, except under +region_messages (below): destroy first,
+ * and set up again after the migration. At
  * the step, its transfers in flight, an action of its counters queued or not
  * started, and the contributions its origins report having issued into it
  * delay its migration until they complete (a warning names a delay that
@@ -108,6 +112,15 @@
  * nothing and is not deleted alone (both abort); the destruction of its whole
  * array there is allowed, and its destroys wait for every origin in another
  * array to have the new access.
+ *
+ * Under +region_messages the targets of an array element's host regions and
+ * counters go as messages to the owner element (the manual's "Message Mode";
+ * doc/internals/persistent-family.md, Message mode). Such an owner (one with
+ * no device region), and an origin that holds no attachment, migrate at any
+ * time (migrateMe, ckMigrate, +LBAsync, AtSync by one element); the
+ * migration waits while a counter action is pending or queued, a get waits
+ * for its reply, or (outside a step) a destroy is in progress. The step rules
+ * above for owners whose targets other objects hold do not apply to them.
  * An origin's targets travel with it and attach again at their first use; the
  * counts of its transfers travel too, so the owners' destroys wait for the
  * transfers it made before it left. A copy in its state of a target whose
@@ -369,6 +382,13 @@ private:
   uint32_t counterId; // kNone for a target without a counter
   uint32_t epoch;     // the owner's migrations when conv was made
   uint32_t flags;
+  // +region_messages: the priority of the action of the target's counter,
+  // which a put or signal by message carries (doc/internals/persistent-family.md,
+  // Message mode); prioSet 0: none. A bitvector priority keeps its first 64 bits.
+  uint8_t prioSet;
+  uint8_t prioQueueing;
+  uint16_t prioBits;
+  uint32_t prioWords[2];
   mutable CkTargetCache* cache;  // not packed: this object's entry for the target
 
   friend class CkRegion;
@@ -399,12 +419,15 @@ void CkPersistentInit(char** argv);
 // or counters, or holds attachments, is migrating at a load-balancing step it
 // joined with a blocking AtSync (atSync, CkLocMgr::migratesAtSyncStep) and,
 // for an owner whose targets other objects hold, at a step resumed on every
-// PE together (LBManager::syncResumeStep). At such a step, raises a
-// migration hold of rec while the element has transfers, actions or rounds
-// in progress (emigrate then defers the migration). absent: the arrays whose
-// element of rec did not join the step with a blocking AtSync, when that is
-// why atSync is false.
-void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent = nullptr, int nAbsent = 0);
+// PE together (LBManager::syncResumeStep); under +region_messages, also an
+// owner whose targets all go by messages and an origin with no attachment,
+// at any time. At such a step, or for such a migration outside one, raises
+// a migration hold of rec while the element has transfers, actions, rounds,
+// gets or (outside a step) a destroy in progress (emigrate then defers the
+// migration). toPe: the destination, which names the refusal's cell. absent:
+// the arrays whose element of rec did not join the step with a blocking
+// AtSync, when that is why atSync is false.
+void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* absent = nullptr, int nAbsent = 0);
 // Whether this PE has an owner whose targets other objects hold: its balancer
 // then resumes the step on every PE together (LBManager::stepSyncBit).
 bool CkPersistentStepNeedsSync();
@@ -416,10 +439,11 @@ int CkPersistentLiveCount();
 // Converse regions and counters end (CmiCounterMove keeps the counters'
 // state for the pack), the element's attachments are detached; aborts for an
 // owner with a destroy in progress, and for a transfer, round or action that
-// began in ckAboutToMigrate, after CkPersistentBeforeMigrate's hold. True when the arrival is to be
+// began in ckAboutToMigrate, after CkPersistentBeforeMigrate's hold. toPe and
+// nAbsent as for CkPersistentBeforeMigrate (the cell an abort names). True when the arrival is to be
 // reported to the balancer only once the owner's origins have acknowledged
 // their access updates (CkLocRec::arrivalReportHeld).
-bool CkPersistentPack(CkLocRec* rec, bool atSync);
+bool CkPersistentPack(CkLocRec* rec, bool atSync, int toPe, int nAbsent);
 // CkLocMgr::immigrate, after the element's pup, before ckJustMigrated: an
 // owner's regions and counters are all here (and regions of user memory
 // reopened), or it aborts; its origin objects get their access updates, and
@@ -455,6 +479,9 @@ void CkPersistentRegister();
 void CkPersistentExit();
 // ArrayElement::ckPersistentControl: a control message for this element.
 void CkPersistentControl(CkMigratable* elt, void* msg);
+// ArrayElement::ckPersistentData: under +region_messages, a put, signal or get
+// through a target of this element.
+void CkPersistentData(CkMigratable* elt, void* msg);
 // CkLocMgr::pupElementsFor at a migration, before the element's own pup: an
 // int, then the entries it counts. When packing it is called only for an
 // element with a record (CkLocRec::persistent); the caller packs 0 otherwise.

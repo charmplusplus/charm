@@ -175,7 +175,8 @@ handleUnknownByID`, `handleUnknown`), and a PE where the element is in transit o
 bound to a live sibling holds it as `buffer` does; so does a sender that has no id
 for the index (hashed kind). Before aborting, `CkArray::abortDeleted` calls the
 entry method's `CkRegisterIfDeleted` function, which may abort with its own
-message. The home cannot tell a deleted element from one being inserted
+message; when that function returns, the message is dropped instead (the
+persistent family's message-mode data, `ArrayElement::ckPersistentData`). The home cannot tell a deleted element from one being inserted
 elsewhere, whose location has not reached it yet, after an earlier element of
 the index died: such a message aborts too. Deaths during the destruction of the
 whole array are not reported to the homes (`duringDestruction`), and messages to

@@ -22,6 +22,7 @@ mainmodule region_errors {
     entry void putThrough(CmiUInt8 target, CmiUInt8 src);
     entry void reportExit();
     entry void keepTarget(CkTarget t);
+    entry void ownFor(CkArrayID e);
   };
 
   array [1D] O {
@@ -35,6 +36,7 @@ mainmodule region_errors {
     entry E();
     entry E(CkTarget t);
     entry void takeTarget(CkTarget t);
+    entry void takeGroupTarget(CkTarget t);
     entry void run();
     entry void action(CkDataMsg *m);
     entry void marshalled(int x);
@@ -43,5 +45,8 @@ mainmodule region_errors {
     entry void putAgain();
     entry void lateTarget();
     entry void lateAtSync();
+    entry void msgPut();
+    entry void partlyCheck();
+    entry void partlySync();
   };
 };
