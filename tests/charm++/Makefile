@@ -40,6 +40,7 @@ DIRS = \
   zerocopy \
   within_node_bcast \
   nodegroup_lookup \
+  nodegroup_section_multi \
   longIdle \
   periodic \
   bombard \
@@ -79,6 +80,7 @@ DIRS = \
   bcast_epoch_wrap \
   section_migrate \
   section_offhome \
+  section_proxycookie \
   section_restart \
   xarray_section_reduction \
   bcast_zcpup \
