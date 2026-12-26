@@ -1,0 +1,215 @@
+// Host-only test of the +gpumap block and roundrobin rules and of the +gpushm
+// segment name (hapi_mapping.h): no CUDA, no Charm++, runs anywhere.
+//
+// Fixed cases first: the device each process drives for 4 devices and 2
+// processes (block gave both processes' device managers one device each), 2
+// devices shared by 4 processes, 8 devices with 2 PEs per process, one
+// process; the representatives of 4, 6 and 3 PEs over 2 devices (block gave
+// the first device of a process every representative); round robin; segment
+// names with and without Slurm, PMIx and lcrun ids. Then sweeps over host
+// shapes that check the properties the runtime relies on: device indices in
+// range, a process's devices distinct, processes on distinct devices when
+// there are at least as many devices as processes, one representative per
+// device of a process.
+#include "hapi_mapping.h"
+
+#include <cstdio>
+#include <initializer_list>
+#include <set>
+#include <string>
+#include <vector>
+
+using namespace hapi_map;
+
+static int checks = 0, fails = 0;
+#define CHECK(c)                                                          \
+  do {                                                                    \
+    checks++;                                                             \
+    if (!(c)) {                                                           \
+      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c);        \
+      fails++;                                                            \
+    }                                                                     \
+  } while (0)
+
+// The block devices of the process of local rank r.
+static std::vector<int> blockDevices(int r, int visible, int procs, int pesPerProc) {
+  std::vector<int> d;
+  const int devices = devicesPerProcess(visible, procs, pesPerProc);
+  for (int i = 0; i < devices; i++) d.push_back(blockDevice(r, i, visible, procs));
+  return d;
+}
+
+static std::vector<int> v(std::initializer_list<int> l) { return std::vector<int>(l); }
+
+static void testDevicesPerProcess() {
+  CHECK(devicesPerProcess(4, 2, 4) == 2);
+  CHECK(devicesPerProcess(2, 4, 4) == 1);  // fewer devices than processes
+  CHECK(devicesPerProcess(8, 2, 2) == 2);  // limited by the PEs per process
+  CHECK(devicesPerProcess(4, 1, 8) == 4);
+  CHECK(devicesPerProcess(4, 1, 2) == 2);
+  CHECK(devicesPerProcess(1, 1, 1) == 1);
+}
+
+static void testBlockDevices() {
+  // 4 devices, 2 processes of 4 PEs: 2 devices each, the host's first and
+  // second half
+  CHECK(blockDevices(0, 4, 2, 4) == v({0, 1}));
+  CHECK(blockDevices(1, 4, 2, 4) == v({2, 3}));
+  // 2 devices, 4 processes: one device each, consecutive processes share
+  for (int r = 0; r < 4; r++) CHECK(blockDevices(r, 2, 4, 4) == v({r / 2}));
+  // 8 devices, 2 processes of 2 PEs: 2 devices each, the first of each half
+  CHECK(blockDevices(0, 8, 2, 2) == v({0, 1}));
+  CHECK(blockDevices(1, 8, 2, 2) == v({4, 5}));
+  // one process sees 4 devices
+  CHECK(blockDevices(0, 4, 1, 8) == v({0, 1, 2, 3}));
+  // 6 devices, 4 processes: one each, at the start of each share
+  CHECK(blockDevices(0, 6, 4, 4) == v({0}));
+  CHECK(blockDevices(1, 6, 4, 4) == v({1}));
+  CHECK(blockDevices(2, 6, 4, 4) == v({3}));
+  CHECK(blockDevices(3, 6, 4, 4) == v({4}));
+}
+
+// Device ids and representatives of the PEs of one process.
+static void pesOf(int pes, int devices, std::vector<int>& ids, std::vector<int>& reps) {
+  ids.clear();
+  reps.clear();
+  for (int r = 0; r < pes; r++) {
+    ids.push_back(blockDeviceId(r, devices, pes));
+    if (blockIsRep(r, devices, pes)) reps.push_back(r);
+  }
+}
+
+static void testBlockReps() {
+  std::vector<int> ids, reps;
+  pesOf(4, 2, ids, reps);
+  CHECK(ids == v({0, 0, 1, 1}));
+  CHECK(reps == v({0, 2}));
+  pesOf(6, 2, ids, reps);
+  CHECK(ids == v({0, 0, 0, 1, 1, 1}));
+  CHECK(reps == v({0, 3}));
+  pesOf(3, 2, ids, reps);  // uneven: 2 PEs on device 0, 1 on device 1
+  CHECK(ids == v({0, 0, 1}));
+  CHECK(reps == v({0, 2}));
+  pesOf(4, 4, ids, reps);
+  CHECK(reps == v({0, 1, 2, 3}));
+  pesOf(4, 1, ids, reps);
+  CHECK(reps == v({0}));
+}
+
+static void testRoundRobin() {
+  CHECK(roundRobinDevice(0, 0, 2, 4) == 0 && roundRobinDevice(0, 1, 2, 4) == 1);
+  CHECK(roundRobinDevice(1, 0, 2, 4) == 2 && roundRobinDevice(1, 1, 2, 4) == 3);
+  for (int r = 0; r < 4; r++) CHECK(roundRobinDevice(r, 0, 1, 2) == r % 2);
+  CHECK(roundRobinDevice(1, 0, 2, 8) == 2 && roundRobinDevice(1, 1, 2, 8) == 3);
+  for (int r = 0; r < 4; r++) {
+    CHECK(roundRobinDeviceId(r, 2) == r % 2);
+    CHECK(roundRobinIsRep(r, 2) == (r < 2));
+  }
+}
+
+static void testSegmentNames() {
+  CHECK(shmSegmentName(3, "123", "4", nullptr, nullptr) == "charm-hapi-host3-123-4");
+  CHECK(shmSegmentName(3, "123", nullptr, nullptr, nullptr) == "charm-hapi-host3-123");
+  CHECK(shmSegmentName(3, nullptr, nullptr, nullptr, nullptr) == "charm-hapi-host3");
+  CHECK(shmSegmentName(3, "", "", "", "") == "charm-hapi-host3");
+  // The Slurm step id comes before the PMIx namespace and the lcrun directory
+  CHECK(shmSegmentName(1, "123", "4", "ns", "/tmp/d") == "charm-hapi-host1-123-4");
+  CHECK(shmSegmentName(1, "123", nullptr, "ns", "/tmp/d") == "charm-hapi-host1-123-ns");
+  // Without Slurm
+  CHECK(shmSegmentName(0, nullptr, nullptr, "2769223681", nullptr) ==
+        "charm-hapi-host0-2769223681");
+  CHECK(shmSegmentName(0, nullptr, nullptr, "prterun-a/b@1", nullptr) ==
+        "charm-hapi-host0-prterun-a_b_1");
+  CHECK(shmSegmentName(0, nullptr, nullptr, nullptr, "/tmp/lct-pmi-file.AbC123") ==
+        "charm-hapi-host0-lct-pmi-file.AbC123");
+  CHECK(shmSegmentName(0, nullptr, nullptr, nullptr, "/tmp/lct-pmi-file.AbC123/") ==
+        "charm-hapi-host0-lct-pmi-file.AbC123");
+  CHECK(shmSegmentName(0, nullptr, nullptr, "", "lct-x") == "charm-hapi-host0-lct-x");
+  // Jobs and steps on one host get different names
+  CHECK(shmSegmentName(0, "123", "0", nullptr, nullptr) !=
+        shmSegmentName(0, "123", "1", nullptr, nullptr));
+  CHECK(shmSegmentName(0, "123", "0", nullptr, nullptr) !=
+        shmSegmentName(0, "124", "0", nullptr, nullptr));
+  CHECK(shmSegmentName(0, nullptr, nullptr, "a", nullptr) !=
+        shmSegmentName(0, nullptr, nullptr, "b", nullptr));
+}
+
+// Over host shapes: visible devices 1-16, processes per host 1-8, PEs per
+// process 1-8.
+static void sweepBlockDevices() {
+  int bad = 0;
+  for (int visible = 1; visible <= 16; visible++)
+    for (int procs = 1; procs <= 8; procs++)
+      for (int pes = 1; pes <= 8; pes++) {
+        bool ok = true;
+        std::vector<std::set<int>> used(procs);
+        for (int r = 0; r < procs; r++) {
+          std::vector<int> d = blockDevices(r, visible, procs, pes);
+          for (size_t i = 0; i < d.size(); i++) {
+            if (d[i] < 0 || d[i] >= visible) ok = false;
+            used[r].insert(d[i]);
+          }
+          if (used[r].size() != d.size()) ok = false;  // a process's devices are distinct
+          // with fewer devices than processes, consecutive processes share a
+          // device: the device does not decrease with the local rank
+          if (visible < procs && r > 0 && d[0] < blockDevice(r - 1, 0, visible, procs)) ok = false;
+        }
+        if (visible >= procs)
+          for (int a = 0; a < procs; a++)
+            for (int b = a + 1; b < procs; b++)
+              for (int x : used[a])
+                if (used[b].count(x)) ok = false;
+        if (!ok) {
+          if (bad < 5)
+            fprintf(stderr, "sweep: block devices wrong for %d devices, %d processes, %d PEs\n",
+                    visible, procs, pes);
+          bad++;
+        }
+      }
+  if (bad) fprintf(stderr, "sweep: block devices wrong for %d host shapes\n", bad);
+  CHECK(bad == 0);
+}
+
+// Over 1-16 PEs per process and 1 to that many devices.
+static void sweepBlockReps() {
+  int bad = 0;
+  for (int pes = 1; pes <= 16; pes++)
+    for (int devices = 1; devices <= pes; devices++) {
+      std::vector<int> repsOf(devices, 0), first(devices, -1);
+      bool ok = true;
+      for (int r = 0; r < pes; r++) {
+        const int id = blockDeviceId(r, devices, pes);
+        if (id < 0 || id >= devices) { ok = false; continue; }
+        if (r > 0 && id < blockDeviceId(r - 1, devices, pes)) ok = false;
+        if (first[id] < 0) first[id] = r;
+        if (blockIsRep(r, devices, pes)) {
+          repsOf[id]++;
+          if (first[id] != r) ok = false;  // the representative is the device's first PE
+        }
+      }
+      for (int d = 0; d < devices; d++)
+        if (repsOf[d] != 1 || first[d] < 0) ok = false;
+      if (!ok) {
+        if (bad < 5)
+          fprintf(stderr, "sweep: block representatives wrong for %d PEs, %d devices\n", pes,
+                  devices);
+        bad++;
+      }
+    }
+  if (bad) fprintf(stderr, "sweep: block representatives wrong for %d shapes\n", bad);
+  CHECK(bad == 0);
+}
+
+int main() {
+  testDevicesPerProcess();
+  testBlockDevices();
+  testBlockReps();
+  testRoundRobin();
+  testSegmentNames();
+  sweepBlockDevices();
+  sweepBlockReps();
+  printf("gpumap_test: %d checks, %d failed\n", checks, fails);
+  if (fails) return 1;
+  printf("gpumap_test PASS\n");
+  return 0;
+}

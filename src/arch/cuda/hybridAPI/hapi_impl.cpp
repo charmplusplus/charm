@@ -44,6 +44,7 @@
 #include "hapi_impl.h"
 #include "gpumanager.h"
 #include "hapi_gputrace.h"
+#include "hapi_mapping.h"
 #ifdef HAPI_NVTX_PROFILE
 #include "hapi_nvtx.h"
 #endif
@@ -1526,45 +1527,39 @@ static void hapiMapping(char** argv) {
       CmiAbort("Unable to perform PE-GPU mapping, no GPUs found!");
     }
 
+    const int procs_per_host = CmiNumNodes() / CmiNumPhysicalNodes();
+    const int pes_per_proc = CmiNodeSize(CmiMyNode());
+
+    // Devices per process: the visible devices divided among the processes of
+    // the host, at most one per PE (a PE uses one device), at least one
+    // (processes share devices when there are fewer devices than processes)
     int& device_count = csv_gpu_manager.device_count;
-    device_count = visible_device_count / (CmiNumNodes() / CmiNumPhysicalNodes());//?????
-
-    // Handle the case where the number of GPUs per process are larger than
-    // the number of PEs per process. This is needed because we currently don't
-    // support each PE using more than one device.
-    if (device_count > CmiNodeSize(CmiMyNode())) {
-      if (CmiMyPe() == 0) {
-        CmiPrintf("HAPI> Found more GPU devices (%d) than PEs (%d) per process, "
-            "limiting to %d device(s) per process\n", device_count,
-            CmiNodeSize(CmiMyNode()), CmiNodeSize(CmiMyNode()));
-      }
-      device_count = CmiNodeSize(CmiMyNode());
+    device_count = hapi_map::devicesPerProcess(visible_device_count, procs_per_host, pes_per_proc);
+    if (visible_device_count / procs_per_host > pes_per_proc && CmiMyPe() == 0) {
+      CmiPrintf("HAPI> Found more GPU devices (%d) than PEs (%d) per process, "
+          "limiting to %d device(s) per process\n", visible_device_count / procs_per_host,
+          pes_per_proc, pes_per_proc);
     }
 
-    // We also need to handle the case where the number of GPUs are less than the 
-    // number of processes launched on a physical node. Thus multiple processes can
-    // share a GPU. In this case device_count would be 0, but instead, we will assign
-    // at least one gpu to each process
-    if(device_count == 0) {
-      device_count = 1;
-    }
     // Count number of PEs per device
     csv_gpu_manager.pes_per_device = CmiNodeSize(CmiMyNode()) / device_count;
 
     // Count number of devices on a physical node
     csv_gpu_manager.device_count_on_physical_node = visible_device_count;
 
-    // Create a DeviceManager per GPU device
+    // Create a DeviceManager per GPU device (hapi_mapping.h has the rules)
     std::vector<DeviceManager>& device_managers = csv_gpu_manager.device_managers;
     if(map_type == Mapping::RoundRobin) {
       for (int i = 0; i < device_count; i++) {
-        device_managers.emplace_back(i, (device_count * CmiMyNodeRankLocal() + i) % visible_device_count);
+        device_managers.emplace_back(i, hapi_map::roundRobinDevice(CmiMyNodeRankLocal(), i,
+            device_count, visible_device_count));
       }
     }
     else if(map_type == Mapping::Block)
     {
       for (int i = 0; i < device_count; i++) {
-        device_managers.emplace_back(i, (CmiMyNodeRankLocal() * visible_device_count + i)/(CmiNumNodes() / CmiNumPhysicalNodes()));
+        device_managers.emplace_back(i, hapi_map::blockDevice(CmiMyNodeRankLocal(), i,
+            visible_device_count, procs_per_host));
       }
     }
     else
@@ -1581,7 +1576,8 @@ static void hapiMapping(char** argv) {
 
   CmiNodeBarrier();
 
-  // Perform mapping and set device representative PE
+  // Perform mapping and set device representative PE: one per device of the
+  // process, its first PE
   int my_rank = CmiMyRank();
   int& cpv_my_device = CpvAccess(my_device);
   int& cpv_my_device_id = CpvAccess(my_device_id);
@@ -1589,16 +1585,18 @@ static void hapiMapping(char** argv) {
 
   switch (map_type) {
     case Mapping::Block:{
-      cpv_my_device_id   = (my_rank*csv_gpu_manager.device_count) / CmiNodeSize(CmiMyNode());
+      cpv_my_device_id   = hapi_map::blockDeviceId(my_rank, csv_gpu_manager.device_count,
+                                                   CmiNodeSize(CmiMyNode()));
       cpv_my_device      = csv_gpu_manager.device_managers[cpv_my_device_id].global_index;
-      if (my_rank < csv_gpu_manager.device_count) cpv_device_rep = true;
+      cpv_device_rep     = hapi_map::blockIsRep(my_rank, csv_gpu_manager.device_count,
+                                                CmiNodeSize(CmiMyNode()));
       firstRankForDevice = cpv_my_device;
     }
       break;
     case Mapping::RoundRobin: {
-      cpv_my_device_id   = my_rank % csv_gpu_manager.device_count;
+      cpv_my_device_id   = hapi_map::roundRobinDeviceId(my_rank, csv_gpu_manager.device_count);
       cpv_my_device      = csv_gpu_manager.device_managers[cpv_my_device_id].global_index;
-      if (my_rank < csv_gpu_manager.device_count) cpv_device_rep = true;
+      cpv_device_rep     = hapi_map::roundRobinIsRep(my_rank, csv_gpu_manager.device_count);
       firstRankForDevice = cpv_my_device;
     }
       break;
@@ -2221,11 +2219,11 @@ static void shmInit() {
 static void shmSetup() {
   GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
 
-  // Set up shared memory file name
-  csv_gpu_manager.shm_name.assign("charm-hapi-host");
+  // Set up shared memory file name: per host and job. Every process of the
+  // job on this host must compute the same name (hapi_mapping.h).
   int host_id = CmiPhysicalNodeID(CmiMyPe());
-  csv_gpu_manager.shm_name.append(std::to_string(host_id));
-  const char* shm_name = csv_gpu_manager.shm_name.c_str();
+  csv_gpu_manager.shm_name = hapi_map::shmSegmentName(host_id, getenv("SLURM_JOB_ID"),
+      getenv("SLURM_STEP_ID"), getenv("PMIX_NAMESPACE"), getenv("LCT_PMI_FILE_DIR"));
 
   // The processes on this host, in node order
   csv_gpu_manager.shm_host_nodes.clear();
@@ -3263,6 +3261,8 @@ uint64_t hapiMyDevice() {
   int my_device = hapiPeDevice();
   return (static_cast<uint64_t>(physical_node_id) << 32) | my_device;
 }
+
+bool hapiIsDeviceRep() { return CpvAccess(device_rep); }
 
 bool hapiAllocationBase(const void* ptr, uintptr_t* base) {
 #if CMK_HIP
