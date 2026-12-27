@@ -655,6 +655,9 @@ jobs:
           make -C benchmarks/charm++/pingpong OPTS=-charm-shared
           ldd benchmarks/charm++/pingpong/pingpong | grep -E 'libck\.so.*lib_so'
           TESTRUN_VA_RANDOMIZATION=1 timeout 600 make -C benchmarks/charm++/pingpong test OPTS=-charm-shared
+      - name: lb_test linked with -module EveryLB
+        # The other load balancing tests link CommonLBs.
+        run: timeout 600 make -C tests/charm++/load_balancing/lb_test test_every
       - name: libcharm (charm4py target) loads and starts with each balancer
         # As a Python or Julia program opens it. An unknown balancer name must
         # fail, and the balancers that read the communication graph, and only
