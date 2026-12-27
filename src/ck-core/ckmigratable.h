@@ -33,7 +33,8 @@ private:
   // +LBAsync state. lbStepPending is set when AtSyncStart joins a step and
   // cleared when that step resumes clients here; waitParked records that
   // AtSyncWait found the step still running and stopped the element. lbWaitEpoch
-  // is the LBManager resume epoch the element is waiting past, which lets an
+  // is the LBManager resume epoch the element is waiting past, set at the join
+  // to the larger of its PE's resume epoch and lbResumedEpoch; it lets an
   // element migrated by the very step it waits on notice, on arrival, that its
   // destination has already resumed. All three are pupped across migration.
   bool lbStepPending;
@@ -43,7 +44,8 @@ private:
   bool waitParked;
   int lbWaitEpoch;
   // The resume epoch at which this element's last step ended (it was handed
-  // back, or AtSyncWait was left to), or -1. Pupped across migration: an
+  // back, or AtSyncWait was left to), its PE's resume epoch when it was
+  // created, or -1 when restored from a checkpoint. Pupped across migration: an
   // element handed back on one PE and moved, by a move it made at its own safe
   // point, to a PE still in the same step must not be resumed for it again
   // there (ResumeFromSyncHelper).
