@@ -55,7 +55,11 @@
 // With -destroyarray Main creates a second array (Buddy elements, not bound,
 // so it has its own location manager) at startup, before the workers, and
 // destroys it whole at step 5; at quiescence, when every PE has destroyed it,
-// Main takes the checkpoint, and the run continues as with no option.
+// Main takes the checkpoint, and the run continues as with no option. Its 8
+// elements are inserted unevenly: three per PE from PE 0, the rest on the
+// second-to-last PE, none on the last PE (+p2: 8, 0; +p4: 3, 3, 2, 0; +p6:
+// 3, 3, 2, 0, 0, 0, so in 2 processes of 1 PE or 3 of 2 PEs the last process
+// holds none).
 // ~IrrGroup sets the group table entries of the array and its location
 // manager to NULL, and the checkpoint's pack and the rollback's restart chain
 // loop over every entry; the workers' entries come after the NULL ones.
@@ -75,6 +79,7 @@
 
 #include "memckpt_rollback.decl.h"
 #include "LBManager.h"
+#include <algorithm>
 #include <cstdlib>
 #include <map>
 #include <string>
@@ -151,7 +156,12 @@ class Main : public CBase_Main {
     mainProxy = thisProxy;
     tallyProxy = CProxy_Tally::ckNew();
     // before the workers, so its NULL group table entries precede theirs
-    if (destroyArray) spare = CProxy_Buddy::ckNew(numElements);
+    if (destroyArray) {
+      spare = CProxy_Buddy::ckNew();
+      for (int i = 0; i < numElements; i++)
+        spare[i].insert(CkNumPes() == 1 ? 0 : std::min(i / 3, CkNumPes() - 2));
+      spare.doneInserting();
+    }
     if (changeMode == 5) spare = CProxy_Buddy::ckNew(1);  // element 0, on PE 0
     CkArrayOptions opts(numElements);
     if (changeMode == 1) opts.setBounds(numElements + 1);  // room for the inserted element

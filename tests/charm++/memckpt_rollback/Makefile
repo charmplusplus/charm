@@ -21,7 +21,14 @@ test: all testrestriction
 	$(call run, ./memckpt_rollback +p4 -meta +balancer RotateLB +MetaLB )
 	$(call run, ./memckpt_rollback +p4 -meta -emptype +balancer RotateLB +MetaLB )
 	$(call run, ./memckpt_rollback +p1 -destroyarray )
+	$(call run, ./memckpt_rollback +p2 -destroyarray )
 	$(call run, ./memckpt_rollback +p4 -destroyarray )
+ifneq ($(filter 2,$(TESTRUN_PROCS)),)
+	# In the 2-process run only: three processes of two PEs. The destroyed
+	# array holds 3, 3 and 2 elements on PEs 0-2 and none on PEs 3-5, so
+	# process 1 has a PE without elements and process 2 has none.
+	TESTRUN_PROCS=3 $(call run, ./memckpt_rollback +p6 -destroyarray )
+endif
 
 # A migration, an insertion or a deletion between the checkpoint and the
 # rollback must abort the rollback, with the remedy and the cell id (P9).
