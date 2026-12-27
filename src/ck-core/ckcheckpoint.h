@@ -51,7 +51,6 @@ void CkPupNodeGroupData(PUP::er &p);
 void CkPupArrayElementsData(PUP::er &p, int notifyListeners=1);
 void CkPupProcessorData(PUP::er &p);
 void CkRemoveArrayElements();
-//void CkTestArrayElements();
 
 // If writersPerNode <= 0 the number of writers is unchanged, if > 0, then set to
 // min(writersPerNode, CkMyNodeSize())
