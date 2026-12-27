@@ -12531,9 +12531,11 @@ the transport does:
   is sent, and the step rules above for owners whose targets other objects
   hold (resume together, ``ReadyMigrate(false)`` between ``AtSync`` and
   ``ResumeFromSync``, no destroy before ``ResumeFromSync``) do not apply to
-  such an owner, except that it destroys nothing in its ``pup`` at the new
-  PE, at a step or outside one (that aborts): destroy before the migration,
-  or from ``ckJustMigrated`` on. Nor does the step's wait for the transfers issued before
+  such an owner, except that it destroys nothing before its arrival at the
+  new PE completes (in its ``pup``, or in an ``[inline]`` or ``[local]``
+  call while its ``pup_buffer`` data is still being fetched), at a step or
+  outside one (that aborts): destroy before the migration, or from
+  ``ckJustMigrated`` on. Nor does the step's wait for the transfers issued before
   ``AtSync``: they follow the owner and may land after its migration. The
   rules of "What a program may rely on at ``ResumeFromSync``" above hold in
   both modes: a counter's action says that puts have landed, and an owner
@@ -12616,7 +12618,9 @@ default stream. Sources and destinations may be device or host memory; device
 memory as the source of a put (or the destination of a get) needs a device
 region or a stream (error-checking builds abort otherwise). A stream with a
 host region of the owner's process copies on that stream; a stream with a
-host region of another process aborts, naming the owner.
+host region of another process aborts, naming the owner, as does one with an
+array element's host region under ``+region_messages`` ("Message Mode",
+Streams).
 
 - A device transfer completes, and its counter and ``.local`` are lowered,
   only once the work queued on ``s`` up to the end of the entry method that
@@ -12793,7 +12797,8 @@ after sending it, since the destroy's message can overtake it); deleting an
 array element that holds a target of a live region or counter (see When to
 call destroy); a device region, a stream, or a transfer into a device region
 in a build without CUDA or HIP; a stream with a host region of another
-process; a device transfer whose memory's allocation cannot be identified; the
+process (under ``+region_messages`` also of an array element: "Message
+Mode", Streams); a device transfer whose memory's allocation cannot be identified; the
 migration of an element that owns a device region to a PE whose process sees
 no device; ``r.target(origin)`` on a region not made with a
 callback; an action entry method with parameters; ``.local`` and ``.done``

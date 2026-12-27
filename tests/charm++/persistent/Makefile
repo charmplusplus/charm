@@ -182,7 +182,14 @@ LATE_TARGET_MSG = on its own \[combo P4\]: .*the element made a target for anoth
 SIZE_MSG = bytes do not fit in one message under +region_messages \[combo M121\]
 REINSERT_GET_MSG = deleted, and a new element made at its index, before the get reached it (+region_messages) \[combo M120\]
 GROUP_DIRECT_MSG = does not cover it: it holds attachments of direct targets
-MSG_DEVICE_PTR_MSG = with a host region, device memory needs a stream, and under +region_messages
+MSG_DEVICE_PTR_MSG = with a host region, device memory needs a stream, and under +region_messages .*\[combo P35\]
+# P35: a stream with a host region of another process; under +region_messages
+# (an array element's host region) its own remedies
+ifeq ($(MSGMODE),)
+STREAM_HOST_MSG = a stream with a host region of another process.*\[combo P35\]; give no stream
+else
+STREAM_HOST_MSG = a stream with a host region of an array element under +region_messages.*\[combo P35\]; give no stream and a host source
+endif
 ORIGIN_GONE_MSG = have not completed \[combo M123\]: their .local or .done had not fired
 REMEDY_M122_MSG = \[combo M24\]. .*is refused there too unless the move leaves from its own ReadyMigrate(true) \[combo M122\]
 UNJOINED_DEVICE_MSG = which owns a region of device memory, at a load-balancing step it did not join .* \[combo M122\]
@@ -196,10 +203,11 @@ DELETED_MSG = which holds targets of live regions or counters of
 DELETED_HOME_MSG = was deleted while it held a target of a live region or counter
 ARRIVING_MSG = has not reached its ResumeFromSync. An owner destroys no region or counter
 # Q36 in the owner's unpacking pup: message mode's text (any migration, cell P3)
+MSG_PUP_ARRIVING_MSG = before its arrival completed (in its unpacking pup, .*), at a load-balancing step or outside one (Q36) \[combo P3\]
 ifeq ($(MSGMODE),)
 PUP_ARRIVING_MSG = $(ARRIVING_MSG)
 else
-PUP_ARRIVING_MSG = in its unpacking pup, at a load-balancing step or outside one (Q36) \[combo P3\]
+PUP_ARRIVING_MSG = $(MSG_PUP_ARRIVING_MSG)
 endif
 READY_OFF_MSG = ReadyMigrate(false) called by an element of array [0-9]* element (0) between its AtSync and its ResumeFromSync
 NOT_READY_MSG = and ResumeFromSync) and before its new access came
@@ -454,6 +462,7 @@ endif
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages )
 endif
+	$(call expect_abort,region_errors,destroy_in_pup_migrateme,CkCounter::destroy: .*$(MSG_PUP_ARRIVING_MSG),$(MSGOPT))
 	$(call run, ./region_pairs +p2 all $(STEP) )
 	$(call run, ./region_pairs +p2 all -device $(STEP) )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
@@ -679,7 +688,7 @@ ifneq ($(MSGMODE),)
 	@echo "region_errors device_noreg skipped under +region_messages: an array element's device regions are reached by messages, and no device memory is registered with the network for them"
 endif
 ifneq ($(MULTI_PROCS),)
-	$(call expect_abort2,region_errors,stream_host_remote,a stream with a host region of another process.*\[combo P35\]; give no stream)
+	$(call expect_abort2,region_errors,stream_host_remote,$(STREAM_HOST_MSG))
 ifeq ($(MSGMODE),)
 	$(call expect_abort2,region_errors,device_noreg,the device transfer cannot be carried \[combo P37\]; see the notice above)
 	@grep "cannot be registered with the network: the device operations. allocationId failed" abort-device_noreg.out > /dev/null || \

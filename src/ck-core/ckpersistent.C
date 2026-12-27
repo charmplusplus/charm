@@ -1136,19 +1136,22 @@ void startDeferredDestroys(CkPersistentObj* po) {
 // also while its zero-copy pup data is in flight) to its ResumeFromSync
 // (stepArrived). Its deletion clears stepArrived. An owner in message mode
 // (msgOwner) has no such window after CkPersistentArrived (no access update),
-// but its pup is refused too, at a step or outside one: a counter destroyed
-// there would complete its Converse destroy at once, and the pairing at the
-// arrival (sendUpdates) would read it.
+// but is refused until then too, at a step or outside one: in its unpacking
+// pup, or in an [inline] or [local] call while its pup_buffer data is still
+// being fetched (multi-process only). A counter destroyed there would
+// complete its Converse destroy at once, and the pairing at the arrival
+// (sendUpdates) would read it.
 void checkNotArriving(const CkPersistentObj* po, const char* call) {
   if (!po->stepArrived && !po->arrived) return;
   char b[96];
   if (po->arrived && msgOwner(po))
     CkAbort("%s: %s is arriving at its new PE by a migration and its arrival has not completed. Under "
-            "+region_messages an owner destroys no region or counter, and releases no live handle, in its unpacking "
-            "pup, at a load-balancing step or outside one (Q36) [combo P3]: its arrival pairs each region again "
-            "with the counters it names. Destroy before the migration, or from ckJustMigrated on. An owner deleted "
-            "before its arrival completed (its array destroyed while its zero-copy pup data was in flight) reaches "
-            "this too\n",
+            "+region_messages an owner destroys no region or counter, and releases no live handle, before its "
+            "arrival completed (in its unpacking pup, or in an [inline] or [local] call while its pup_buffer data "
+            "is still being fetched), at a load-balancing step or outside one (Q36) [combo P3]: its arrival pairs "
+            "each region again with the counters it names. Destroy before the migration, or from ckJustMigrated "
+            "on. An owner deleted before its arrival completed (its array destroyed while its zero-copy pup data "
+            "was in flight) reaches this too\n",
             call, describe(po->self, b, sizeof(b)));
   CkAbort("%s: %s migrated at a load-balancing step and has not reached its ResumeFromSync. An owner destroys no "
           "region or counter between its arrival at the step and its ResumeFromSync, its pup and ckJustMigrated "
@@ -2202,8 +2205,13 @@ struct CkTargetPath {
   static void msgStream(const CkTarget& t, const CkPutOpts* opts, const char* call) {
     if (opts == nullptr || opts->stream_ == nullptr || t.conv.memKind == CMI_MEM_DEVICE) return;
     char b[96];
-    CkAbort("%s: a stream with a host region of another process, or of an array element under +region_messages "
-            "(%s), cannot be carried [combo P35]; give no stream, or make the region device memory\n",
+    if (msgKind(t.owner.kind))
+      CkAbort("%s: a stream with a host region of an array element under +region_messages (%s) cannot be "
+              "carried [combo P35]; give no stream and a host source (a host destination for a get), or make the "
+              "region device memory, or run without +region_messages, or use a group or nodegroup owner\n",
+              call, describe(t.owner, b, sizeof(b)));
+    CkAbort("%s: a stream with a host region of another process (%s) cannot be carried [combo P35]; give no "
+            "stream, or make the region device memory\n",
             call, describe(t.owner, b, sizeof(b)));
   }
 #if CMK_ERROR_CHECKING
@@ -2217,8 +2225,9 @@ struct CkTargetPath {
     if (dev < 0) return;
     char b[96];
     CkAbort("%s: %s %p is memory of device %d; with a host region, device memory needs a stream, and under "
-            "+region_messages a target of an array element's host region carries none (a usage error): copy the "
-            "data through host memory, or run without +region_messages (region of %s)\n",
+            "+region_messages a target of an array element's host region carries none [combo P35]: copy the "
+            "data through host memory, or make the region device memory, or run without +region_messages (region "
+            "of %s)\n",
             call, what, p, dev, describe(t.owner, b, sizeof(b)));
   }
 #endif
@@ -3344,15 +3353,38 @@ StepHold stepHoldCause(const CkPersistentObj* po, char* buf, size_t n) {
 // What makes an owner not quiet when it is packed at its load-balancing step,
 // or null: a destroy in progress, or a cause of a step hold that arose after
 // the hold was checked (in ckAboutToMigrate).
+// A destroy in progress of po's, in words: a counter's destroy ends only
+// after the destroys of the regions whose targets name it, so a live such
+// region is named.
+void destroyText(const CkPersistentObj* po, char* buf, size_t n) {
+  for (const auto& c : po->counters) {
+    if (c.second->state == CkPersistentState::Live) continue;
+    for (const auto& r : po->regions) {
+      const std::vector<uint32_t>& ids = r.second->counterIds;
+      if (r.second->state == CkPersistentState::Live && std::find(ids.begin(), ids.end(), c.first) != ids.end()) {
+        snprintf(buf, n,
+                 "a destroy is in progress: that of its counter %u, which waits for the destroy of its region %u, "
+                 "whose targets name it; destroy that region before the migration, or together with the counter",
+                 c.first, r.first);
+        return;
+      }
+    }
+  }
+  snprintf(buf, n, "a destroy is in progress (of one of its regions or counters)");
+}
+
 const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
-  if (destroyInProgress(po)) return "a destroy is in progress";
+  if (destroyInProgress(po)) {
+    destroyText(po, buf, n);
+    return buf;
+  }
   return ownerHoldCause(po, buf, n) != StepHold::None ? buf : nullptr;
 }
 
 // Aborts when the owner is not quiet (ownerNotQuiet) at its pack; cell: the
 // matrix cell of the migration (M4 at a step; P3, M24 or M40 outside one).
 void abortIfNotQuiet(const CkPersistentObj* po, const char* cell) {
-  char b[96], why[160];
+  char b[96], why[256];
   if (const char* w = ownerNotQuiet(po, why, sizeof(why)))
     CkAbort("Migration of %s: %s [combo %s]. A destroy in progress at a load-balancing step aborts the migration "
             "of an element that owns regions or counters (outside a step, under +region_messages, it delays it); "
@@ -3705,24 +3737,7 @@ void stepHoldSoon(CkPersistentObj* po) {
 // stepHoldCause does not describe.
 void holdText(const CkPersistentObj* po, char* buf, size_t n) {
   buf[0] = '\0';
-  if (po->heldAsync && destroyInProgress(po)) {
-    // a counter's destroy ends only after the destroys of the regions naming it
-    for (const auto& c : po->counters) {
-      if (c.second->state == CkPersistentState::Live) continue;
-      for (const auto& r : po->regions) {
-        const std::vector<uint32_t>& ids = r.second->counterIds;
-        if (r.second->state == CkPersistentState::Live && std::find(ids.begin(), ids.end(), c.first) != ids.end()) {
-          snprintf(buf, n,
-                   "the destroy of its counter %u, which waits for the destroy of its region %u, whose targets "
-                   "name it; destroy that region before the migration, or together with the counter",
-                   c.first, r.first);
-          return;
-        }
-      }
-    }
-    snprintf(buf, n, "a destroy of one of its regions or counters is in progress");
-    return;
-  }
+  if (po->heldAsync && destroyInProgress(po)) return destroyText(po, buf, n);
   if (stepHoldCause(po, buf, n) == StepHold::None) snprintf(buf, n, "nothing now; released at the next check");
 }
 
@@ -3737,7 +3752,7 @@ void stepHoldPoll(void*, double) {
     p.stepWarned = now;
     std::string list;
     for (size_t k = 0; k < p.stepHeld.size() && k < 3; k++) {
-      char b[96], why[200], line[400];
+      char b[96], why[256], line[480];
       CkPersistentObj* po = p.stepHeld[k];
       holdText(po, why, sizeof(why));
       snprintf(line, sizeof(line), "%s%s%s, for %.0f s: %s", k > 0 ? "; " : "", describe(po->self, b, sizeof(b)),

@@ -1241,7 +1241,8 @@ migrated at a step makes no destroy between its arrival and its
 `ResumeFromSync`, its `pup` and `ckJustMigrated` included. The record's
 `arrived` is set during the element's `pup` (`pupOwnerSection`, before the
 element's own data) until `CkPersistentArrived`, which sets `stepArrived`
-when the owner brought live regions or counters;
+when the owner brought live regions or counters and is not a message-mode
+owner (`msgOwner`, which has `arrived` only);
 `CkPersistentResumeFromSync`, called by `ckResumeFromSync` before the
 element's `ResumeFromSync`, clears `stepArrived`. While either is set,
 `CkRegion::destroy`, `CkCounter::destroy` and the release of a live handle (assigning over it, its
@@ -1593,10 +1594,13 @@ completes at once and frees the Converse counter, while a message through
 the region still needs it and `regionLanded` still reads its landed count
 (tests `region_msgdestroy origins_gone_migrated`, and `region_pairs` in both
 modes: "CmiCounterLanded: the counter belongs to PE 0" without it). The Q36
-refusal in the owner's unpacking pup (`arrived`) holds in message mode too,
-for a migration at a step or outside one: a counter destroyed there would
-complete its Converse destroy at once and the pairing would read it (test
-`region_errors destroy_in_pup` and `release_in_pup` in both modes).
+refusal before the owner's arrival completes (`arrived`: its unpacking pup,
+or an `[inline]` or `[local]` call while its `pup_buffer` data is still
+being fetched) holds in message mode too, for a migration at a step or
+outside one: a counter destroyed there would complete its Converse destroy
+at once and the pairing would read it (tests `region_errors destroy_in_pup`
+and `release_in_pup` in both modes, and `destroy_in_pup_migrateme`, a
+`migrateMe` under the option, in the PR tier).
 
 **Migration at any time.** `msgOwner`: an array element under the option.
 `CkPersistentBeforeMigrate` refuses a migration outside a
@@ -1607,11 +1611,17 @@ did not join: P3 when the balancer did not order the move or ordered it to
 another PE, M24 under `+LBAsync` or `AtSync(0)`, M40 when an element or a
 bound element did not join the step) and, without the option, names it as the remedy
 (`msgRemedy`; under the option it says that direct attachments are not covered). `CkPersistentPack` lets such a record be packed outside a
-step (`packsAsync` counts it). `hasOtherOrigins`, `askedOrigins` and
-`sendUpdates` skip a `msgOwner`'s records, so it asks no counts,
-sends no access updates, needs no synchronized resume, has no held arrival,
-and is not `stepArrived` (Q36 and Q41 protect the access updates it does not
-send). Migrations outside a step raise the same `CkLocRec` hold as the step
+step (`packsAsync` counts it). `hasOtherOrigins` and `askedOrigins` skip a
+`msgOwner`'s records, and `sendUpdates` pairs its regions with their
+counters again but sends no access update for its records, so it asks no
+counts, sends no access updates, needs no synchronized resume, has no held
+arrival, and is not `stepArrived`: Q41, and Q36 after the arrival, protect
+the access updates it does not send. Q36's refusal before the arrival
+completes (`arrived`: its unpacking pup, or an `[inline]` or `[local]` call
+while its `pup_buffer` data is still being fetched, multi-process only)
+applies to it, at a step or outside one, since the pairing at the arrival
+reads its counters (Pairing after a migration). Migrations outside a step
+raise the same `CkLocRec` hold as the step
 holds (`raiseStepHold`, `heldAsync` set), for these causes:
 
 | Cause | Why | Released by | Supported cell, and the test that fails without it |

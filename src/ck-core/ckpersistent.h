@@ -118,12 +118,15 @@
  * manual's "Message Mode"; doc/internals/persistent-family.md, Message mode).
  * Such an owner, and an origin that holds no attachment, migrate at any time
  * (migrateMe, ckMigrate, +LBAsync, AtSync by one element), except an owner of
- * a device region that the balancer moves at a step it did not join (M122);
+ * a device region that the balancer moves at a step it did not join, unless
+ * the move leaves from its own ReadyMigrate(true) (M122);
  * the migration waits while a counter action is pending or queued, a get
  * waits for its reply (and its copy into device memory), a copy between host
  * and device memory of one of its transfers is in flight, or (outside a
  * step) a destroy is in progress. The step rules
- * above for owners whose targets other objects hold do not apply to them.
+ * above for owners whose targets other objects hold do not apply to them,
+ * except the destroy in its unpacking pup (Q36: refused until its arrival
+ * completes, at a step or outside one).
  * An origin's targets travel with it and attach again at their first use; the
  * counts of its transfers travel too, so the owners' destroys wait for the
  * transfers it made before it left. A copy in its state of a target whose
@@ -221,8 +224,9 @@ public:
   // transfer starts after the work queued on the stream, and a put into a
   // device region without one uses the default stream. A source or
   // destination in device memory needs a stream or a device region; a
-  // stream into a host region of another process aborts. CkChannel: the
-  // stream that produces the data.
+  // stream into a host region of another process aborts, as does one with an
+  // array element's host region under +region_messages (the manual's Message
+  // Mode, Streams). CkChannel: the stream that produces the data.
   template <class S> CkPutOpts& stream(S s) {
     static_assert(std::is_pointer<S>::value, "CkPutOpts::stream takes a stream (a pointer)");
     stream_ = (void*)s;
