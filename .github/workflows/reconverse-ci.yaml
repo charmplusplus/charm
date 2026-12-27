@@ -240,6 +240,8 @@ env:
     tests/charm++/zerocopy/zc_post_async
     tests/charm++/zerocopy/pup_buffer
     tests/charm++/zerocopy/pup_buffer_empty
+    tests/charm++/zerocopy/pup_buffer_destroy
+    tests/charm++/zerocopy/pup_buffer_step
     tests/charm++/zerocopy/chare_post
     tests/charm++/zerocopy/zc_send_noleak
     tests/charm++/zerocopy/zc_post_noleak

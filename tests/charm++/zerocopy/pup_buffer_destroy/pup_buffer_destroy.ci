@@ -1,0 +1,37 @@
+mainmodule pup_buffer_destroy {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Probe probe;
+  readonly int mode;
+  readonly int srcPe;
+  readonly int dstPe;
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry void created();
+    entry [reductiontarget] void parked();
+    entry void arriving(int pe, bool gets, CmiUInt8 id);
+    entry void destroyReached();
+    entry void quietDestroy();
+    entry void resumeHeld();
+    entry [reductiontarget] void stepResumed();
+    entry void destroyed(int tag, int pe, bool landed, bool justMigrated);
+    entry void quiet();
+  };
+
+  group Probe {
+    entry Probe();
+    entry void park();
+    entry void release();
+    entry void checkParkedRelease();
+    entry void releaseParked();
+    entry void releaseWhenBuffered(CkArrayID aid, CmiUInt8 id);
+    entry void destroyInline(CkArrayID aid);
+  };
+
+  array [1D] A {
+    entry A(int tag);
+    entry void move(int pe);
+    entry void step();
+    entry [inline] void destroyNow();
+  };
+};
