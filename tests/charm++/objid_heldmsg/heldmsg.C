@@ -1,5 +1,6 @@
 #include <atomic>
 #include <cstring>
+#include <vector>
 #include "heldmsg.decl.h"
 
 // Messages that reach a PE the location table names, where the element is not
@@ -40,6 +41,10 @@ static std::atomic<bool> holdSeen{false};
 static std::atomic<bool> killed{false};
 static std::atomic<bool> noticeSeen{false};
 static std::atomic<int> dieWithHome{-1};  // the next element made dies at once
+// early deaths: elements [diesFirst, diesFirst + n) die in their constructor the first
+// time they are made on this PE
+static thread_local int diesFirst = -1;
+static thread_local std::vector<char> diesLeft;
 static std::atomic<bool> packing{false};
 static std::atomic<bool> releasePack{false};
 
@@ -76,9 +81,10 @@ public:
 class Sib : public CBase_Sib
 {
 public:
-  Sib() {}
+  Sib() { mainProxy.sibConstructed(); }
   Sib(CkMigrateMessage*) {}
   void hold() { mainProxy.hit(SIB, CkMyPe()); }
+  void create() { mainProxy.hit(SIB, CkMyPe()); }
 };
 
 class Driver : public CBase_Driver
@@ -162,7 +168,10 @@ public:
   {
     while (!packing.load()) {}
     if (bound)
+    {
       sib[idx].insert(CkMyPe());
+      sib[idx].create();             // must not create a second element
+    }
     else
       arr[idx].create();              // queued here, handled next
     thisProxy[CkMyPe()].letItLand();  // then the element may leave
@@ -172,6 +181,13 @@ public:
   {
     mainProxy.bothThere(lead[idx].ckLocal() != nullptr && sib[idx].ckLocal() != nullptr,
                     CkMyPe());
+  }
+
+  void createMany(int first, int n)
+  {
+    diesLeft.assign(n, true);
+    diesFirst = first;
+    for (int i = 0; i < n; i++) uarr[first + i].create();
   }
 
   void sendToSib(int idx) { sib[idx].hold(); }
@@ -198,6 +214,13 @@ public:
 
 Elem::Elem()
 {
+  const int k = thisIndex - diesFirst;
+  if (thisProxy == uarr && diesFirst >= 0 && k >= 0 && k < (int)diesLeft.size() && diesLeft[k])
+  {
+    diesLeft[k] = false;
+    ckDestroy();
+    return;
+  }
   mainProxy.constructed(CkMyPe());
   const int home = dieWithHome.exchange(-1);
   if (home == -1) return;
@@ -210,8 +233,9 @@ Elem::Elem()
 
 class Main : public CBase_Main
 {
-  int hits[NKINDS], hitPe[NKINDS], made = 0, phase = 0, idx = 0;
-  bool created = false, refused = false;
+  int hits[NKINDS], hitPe[NKINDS], made = 0, sibMade = 0, phase = 0, idx = 0, turn = 0;
+  bool created = false, refused = false, early = false;
+  static const int PerPe = 200;  // early deaths: messages sent by each PE
   int third = 2;  // the PE that may be in another process
   const char* what = "";
 
@@ -220,7 +244,7 @@ class Main : public CBase_Main
   {
     what = name;
     idx = i;
-    made = 0;
+    made = sibMade = 0;
     for (int k = 0; k < NKINDS; k++)
     {
       hits[k] = 0;
@@ -238,10 +262,10 @@ class Main : public CBase_Main
   {
     if (made != n) CkAbort("objid_heldmsg: %s: %d elements made, not %d\n", what, made, n);
   }
-  static int homedAt(CProxy_Elem& a, int pe)
+  static int homedAt(CProxy_Elem& a, int pe, int skip = 0)
   {
     for (int i = 0; i < 4 * CkNumPes(); i++)
-      if (a.ckLocMgr()->homePe(CkArrayIndex1D(i)) == pe) return i;
+      if (a.ckLocMgr()->homePe(CkArrayIndex1D(i)) == pe && skip-- == 0) return i;
     CkAbort("objid_heldmsg: no index has its home on PE %d\n", pe);
     return -1;
   }
@@ -250,6 +274,7 @@ public:
   Main(CkArgMsg* m)
   {
     refused = m->argc > 1 && strcmp(m->argv[1], "refused") == 0;
+    early = m->argc > 1 && strcmp(m->argv[1], "early") == 0;
     delete m;
     mainProxy = thisProxy;
     CkArrayOptions opts;
@@ -288,6 +313,14 @@ public:
           begin("refused", homedAt(lead, 0));
           driver[1].placeAcross(idx, third);
           phase = 100;  // reached only if the landing does not abort
+          next();
+          return;
+        }
+        if (early)
+        {
+          begin("early deaths", 0);
+          for (int p = 0; p < CkNumPes(); p++) driver[p].createMany(p * PerPe, PerPe);
+          phase = 200;
           next();
           return;
         }
@@ -348,6 +381,8 @@ public:
       case 4:
         expectMade(1);
         expect(CREATE, 0);
+        // turn 0: the sibling moves to its home; turn 1: to a PE that is not its home,
+        // where a message that has been forwarded before must wait too
         begin("sibling leaves", homedAt(lead, 2));
         lead[idx].insert(1);
         next();
@@ -366,6 +401,15 @@ public:
         return;
       case 8:
         expect(SIB, third);
+        if (turn++ == 0)
+        {
+          begin("sibling leaves", homedAt(lead, 0));
+          lead[idx].insert(1);
+          phase = 5;
+          next();
+          return;
+        }
+        turn = 0;
         begin("sibling dies", homedAt(lead, 2) + 1);
         lead[idx].insert(1);
         next();
@@ -398,6 +442,21 @@ public:
       case 15:
         driver[third].checkBoth(idx);
         return;
+      case 16:
+        expect(SIB, 0);
+        if (sibMade != 1)
+          CkAbort("objid_heldmsg: %s: %d bound elements made, not 1\n", what, sibMade);
+        if (turn++ > 0) break;
+        begin("insertion during a sibling's landing on its home", homedAt(lead, 0, 1));
+        driver[1].place(idx, 0, true);
+        phase = 13;
+        next();
+        return;
+      case 200:
+        if (hits[CREATE] != PerPe * CkNumPes())
+          CkAbort("objid_heldmsg: early deaths: %d of %d messages delivered\n", hits[CREATE],
+                  PerPe * CkNumPes());
+        break;
       default:
         break;
     }
@@ -406,6 +465,7 @@ public:
   }
 
   void constructed(int) { made++; }
+  void sibConstructed() { sibMade++; }
   void hit(int kind, int pe)
   {
     hits[kind]++;

@@ -1207,6 +1207,7 @@ void CkArray::insertElement(CkMarshalledMessage&& m, const CkArrayIndex& idx,
 void CkArray::retryInsertion(CkMarshalledMessage&& m, const CkArrayIndex& idx,
                              int listenerData[CK_ARRAYLISTENER_MAXLEN])
 {
+  releasedInsertions.erase(idx);
   insertElement((CkArrayMessage*)m.getMessage(), idx, listenerData);
 }
 
@@ -1247,6 +1248,7 @@ bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
     return false;
   }
   CmiUInt8 id = rec->getID();
+  if (homeApproved) rec->demandCreated = true;
 
   // Make sure the element doesn't already exist
   CkAssertMsg(getEltFromArrMgr(id) == nullptr, "Cannot insert array element twice!");
@@ -2067,8 +2069,9 @@ void CkArray::recvMsg(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t type, int op
       // chase a chain of stale location entries; the home always knows. (Sound now
       // that the home of an id and the home of its index are the same PE.) The home
       // itself must follow its own entry: redirecting there would send the message
-      // to this PE again, forever.
-      if (msg->array_hops() > 1)
+      // to this PE again, forever. Nor is a message redirected that the entry sends
+      // here: the home would send it back; sendToPe holds it or sends it home itself.
+      if (msg->array_hops() > 1 && pe != CkMyPe())
       {
         const int home = locMgr->homePe(id);
         if (CkMyPe() != home) pe = home;
@@ -2152,11 +2155,14 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
       // Otherwise the element is on its way here (its landing releases what is held,
       // and creating it now would make a second one), or it is bound to a sibling
       // that has already been created here.
-      if (landing || holdsIfNotThere(msg->array_ifNotThere()))
+      if (landing || holdsIfNotThere(msg->array_ifNotThere()) ||
+          (!releasedInsertions.empty() &&
+           releasedInsertions.count(locMgr->lookupIdx(id)) != 0))
       {
         // Directly buffer. Since we are the location of a sibling, we don't need to make
         // a location request. (abortdeleted too: an element in transit to this PE, or a
-        // bound element, whose deletion no home records.)
+        // bound element, whose deletion no home records.) So is a message that would
+        // create a bound element whose own insertion is about to run (retryInsertion).
         bufferedIDMsgs[id].push_back(msg);
         return;
       }
@@ -2277,9 +2283,12 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
       sendToPe(msg, home, type, opts);
       return;
     }
-    CkAbort("CkArray::handleUnknownByID: demand creation requested for element id"
-            " %" PRIx64 " of chare array %d, whose index its home PE %d cannot"
-            " recover\n", id, thisgroup.idx, CkMyPe());
+    // The home has not heard of the element yet: it died where it was created, and
+    // this message overtook both its creation update and its death notice. The first
+    // of them to come names the index and releases the message (updateLocation,
+    // reclaimRemote).
+    bufferedIDMsgs[id].push_back(msg);
+    return;
   }
 
   // Same forwarding rule as handleUnknown: hand a small message to the home, which
@@ -2499,6 +2508,15 @@ void CkArray::bufferForCreation(CkArrayMessage* msg, const CkArrayIndex& idx)
   bufferedCreationMsgs[idx].push_back(msg);
 }
 
+void CkArray::demandCreationDied(const CkArrayIndex& idx)
+{
+  auto it = pendingDemandCreations.find(idx);
+  if (it == pendingDemandCreations.end()) return;
+  const DemandRequest waiting = it->second;
+  pendingDemandCreations.erase(it);
+  if (waiting.pe != -1) requestDemandCreation(idx, waiting.ctor, waiting.pe);
+}
+
 // TODO: Need to make sure we use msg source PE for createhere cases where the message
 // has moved around, but ended up on an unknown PE because the element was deleted or
 // never created at some point?
@@ -2515,7 +2533,13 @@ void CkArray::requestDemandCreation(const CkArrayIndex& idx, int ctor, int pe)
     // element registers here, further requests would create it again (a creation on
     // another PE has not reported yet, or one here is deferred for an element id).
     // The requester asked for the location as well and is told when it exists.
-    if (!pendingDemandCreations.insert(idx).second) return;
+    auto pending = pendingDemandCreations.emplace(idx, DemandRequest());
+    if (!pending.second)
+    {
+      pending.first->second.ctor = ctor;
+      pending.first->second.pe = pe;
+      return;
+    }
     if (pe == CkMyPe())
     {
       // Directly create the element

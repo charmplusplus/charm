@@ -566,7 +566,8 @@ private:
   // earlier is cleared and it is not applied.
   bool homeNoteLocation(const CkArrayIndex& idx, const CkLocEntry& e);
   // The home learns that the life `died` ended where `died` says.
-  void homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died);
+  void homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died,
+                     bool demandCreated);
   // The entry is empty but another life of the element is known: install it.
   void homeReinstall(const CkArrayIndex& idx, CmiUInt8 id);
 
@@ -1065,7 +1066,7 @@ public:
 #endif
   // The element (idx, id) died on deletedOnPe at that epoch, in life `life`.
   void reclaimRemote(const CkArrayIndex& idx, CmiUInt8 id, int deletedOnPe, int epoch,
-                     CmiUInt8 life);
+                     CmiUInt8 life, bool demandCreated);
   void noteDead(const CkArrayIndex& idx, CmiUInt8 id);
 
   // Tranche allocator (design section 3.1). The allocator is this group's branch on

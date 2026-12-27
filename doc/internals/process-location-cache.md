@@ -508,7 +508,9 @@ told at departure; the balancer's global update is compiled out), and for the
 others the bounce is the one described above. Within one process the destination does
 learn of it, from the source's W2: a message that reaches the destination PE
 before the landing finds its own PE in the shared entry and is held there under
-the id (`CkArray::sendToPe`); the landing releases it. A message with a
+the id, whatever its hop count (`CkArray::recvMsg` redirects a much-forwarded
+message to the home only when the entry names another PE; `CkArray::sendToPe`);
+the landing releases it. A message with a
 creation policy (`createhere`, `createhome`) is held too, since creating the
 element then would make a second one.
 
@@ -539,7 +541,18 @@ cleared. A by-index update is therefore written only by the home PE there, which
 judges it by its life tag; another PE of the home's process that receives one (the
 home's answer to its request by index) takes the index binding from it and sends
 what it holds to where the table points now, or to the home
-(`CkLocMgr::updateLocation`).
+(`CkLocMgr::updateLocation`). If the index already has an id there, the binding is
+kept too: the home made it, perhaps for a newer life than the answer's.
+
+A death notice can overtake the creation update of the same life (messages between
+two PEs are not ordered). The home then drops the update when it comes, so what the
+update would have ended ends with the notice: the home's approval of a demand
+creation (`CkArray::demandCreationDied`), which is given again if another request
+came meanwhile; and the wait of a `createhere` or `createhome` message that reached
+the home before both, for an id whose index the home did not know
+(`CkArray::handleUnknownByID`, released by `CkLocMgr::reclaimRemote`). The notice
+says whether the element was demand-created, since an approval that stands may be
+for a later life.
 
 Bound arrays: a record can stand on a PE without this array's element. A message
 held there for that element follows the record when it leaves, and goes to the home
@@ -547,7 +560,9 @@ when it dies. An insertion that reaches the destination of a sibling's move befo
 the landing waits for it (`CkLocMgr::holdInsertion`), since a second record would be
 replaced by the landing's. The process's own write says that the migration message is
 on its way, so the wait ends with that message; a wait over 5 s prints a warning, and
-again every 10 s. That covers moves within a process, which the shared table
+again every 10 s. The insertion runs as a message after the landing; until then a
+message that would create the element on demand is held as well
+(`CkArray::releasedInsertions`). That covers moves within a process, which the shared table
 shows. After a move between processes the destination cannot tell, and the landing
 aborts with the message of combo M95 (feature-combinations.md) if an insertion made a
 record there first (until 12-2026 it deleted that
