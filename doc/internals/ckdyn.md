@@ -1283,7 +1283,7 @@ target, formerly named `CMK_CHARM4PY`) selects a build of libcharm as one
 shared library for a binding, usually configured with the separate option
 `REFNUM_TYPE="unsigned int"` for 32-bit reference numbers. What it changes in
 the source is limited to what a missing charmc moduleinit requires (init.C:
-`_registerTreeLB` and the trace module registration, the `_createTraces`
+`_registerCommonLBs` and the trace module registration, the `_createTraces`
 definition, and `CkDynCallRegisterHook` in place of `CkRegisterMainModule`);
 in the build system it selects `-build-shared` and leaves out
 `-ftls-model=initial-exec`. The Ext API that charm4py 1.x used was removed.
