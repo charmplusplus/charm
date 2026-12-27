@@ -4339,10 +4339,10 @@ Below are the descriptions about the compiler and runtime options:
         objects, which costs a little on every send to an array element.
         It is off by default. The balancers that use the communication
         graph turn it on themselves: MetisLB, RecBipartLB and, with
-        several processes, DiffusionLB. Give this option for a balancer
-        of your own that reads the graph and does not call
-        ``LBTurnCommOn()`` in its constructors, and for the
-        communication features of ``+MetaLB``.
+        several processes, DiffusionLB; so do *+LBDump* and
+        *+MetaLBModelDir*. Give this option for a balancer of your own
+        that reads the graph and does not call ``LBTurnCommOn()`` in its
+        constructors.
 
 .. _seedlb:
 

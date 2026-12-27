@@ -693,7 +693,13 @@ jobs:
             test $(grep -c "instrumentation for communication is off" start.log) = $want ||
               { cat start.log; echo "::error::$lb: wrong setting of the recording of communication"; exit 1; }
           done
-          if run NoSuchLB; then echo "::error::an unknown balancer was accepted"; exit 1; fi
+          if run NoSuchLB || ! grep "Unknown load balancer: 'NoSuchLB'" start.log; then
+            cat start.log; echo "::error::an unknown balancer was not refused"; exit 1
+          fi
+          if nm -D --defined-only reconverse-linux-x86_64-charm4py/lib/libcharm.so | grep -E ' (METIS_|libmetis__|gk_)'; then
+            echo "::error::libcharm.so exports METIS symbols, which can clash with a METIS of the program"
+            exit 1
+          fi
 
   # ARM64 Linux (Grace-class systems). Replaces the coverage CircleCI's
   # arm.medium jobs provided on the classic line; -Werror=vla carried over
