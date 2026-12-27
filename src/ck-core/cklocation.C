@@ -1780,6 +1780,7 @@ void CkMigratable::commonInit(void)
   lbIterNo = 0;
   lbStepBlocked = false;
   lbStepBlockedWait = 1;
+  resumeParked = false;
   atsync_iteration = -1;
   metaLBArrivalEpoch = -1;
   metaLBAhead = false;
@@ -2619,16 +2620,19 @@ void CkMigratable::ResumeFromSyncHelper()
   // Handed back: this element's measurement window opens again.
   lbSetMeasurementClosed(false);
 
-  CkLocMgr* localLocMgr = myRec->getLocMgr();
-  auto iter = localLocMgr->bufferedActiveRgetMsgs.find(ckGetID());
-  if (iter != localLocMgr->bufferedActiveRgetMsgs.end())
-  {
-    localLocMgr->toBeResumeFromSynced.emplace(ckGetID(), this);
-  }
+  // Its zero-copy pup data still arriving: the arrival hands it back
+  // (processAfterActiveRgetsCompleted), once for any number of such resumes
+  if (myRec->getLocMgr()->bufferedActiveRgetMsgs.count(ckGetID()) != 0)
+    resumeParked = true;
   else
-  {
     ckResumeFromSync(this);
-  }
+}
+
+void CkMigratable::resumeIfParked()
+{
+  if (!resumeParked) return;
+  resumeParked = false;
+  ckResumeFromSync(this);
 }
 
 void CkMigratable::setMigratable(int migratable) { myRec->setMigratable(migratable); }
@@ -4338,18 +4342,12 @@ void CkLocMgr::processAfterActiveRgetsCompleted(CmiUInt8 id)
   const bool here = callArrived(myLocRec);
   if (here) callMethod(myLocRec, &CkMigratable::lbCheckWaitRelease);
 
-  // Call ResumeFromSync on elements that were waiting for rgets
-  // (not if the element deleted itself, its record kept by a bound element)
-  auto iter2 = toBeResumeFromSynced.find(id);
-  if (iter2 != toBeResumeFromSynced.end())
-  {
-    CkMigratable* el = iter2->second;
-    toBeResumeFromSynced.erase(iter2);
-    bool alive = false;
-    if (here)
-      for (const auto& m : managers) alive = alive || m.second->getEltFromArrMgr(id) == el;
-    if (alive) ckResumeFromSync(el);
-  }
+#if CMK_LBDB_ON
+  // Each element still here whose resume came while the data was arriving
+  // (ResumeFromSyncHelper); the walk skips one deleted and stops if the
+  // record leaves
+  if (CkLocRec* rec = elementNrec(id)) callMethod(rec, &CkMigratable::resumeIfParked);
+#endif
 
   // Deliver buffered messages to the elements that were waiting on rgets
   auto iter = bufferedActiveRgetMsgs.find(id);

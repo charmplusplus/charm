@@ -70,6 +70,10 @@ private:
   int lbIterNo;
   bool lbStepBlocked;
   int lbStepBlockedWait;
+  // This PE's resume came while the element's zero-copy pup data was still
+  // arriving: the arrival hands the step back (resumeIfParked). Not pupped
+  // (cell M124 zcPupWindow).
+  bool resumeParked;
 protected:
   bool usesAtSync;//You must set this in the constructor to use AtSync().
   bool usesAutoMeasure; //You must set this to use auto lb instrumentation.
@@ -228,6 +232,7 @@ public:
 
 private:
   void ResumeFromSyncHelper();
+  void resumeIfParked();
   AtSyncStatus lbStart(int waitForMigration, bool split);
   void lbJoinStep(int waitForMigration);
   void recordLBSizes();
