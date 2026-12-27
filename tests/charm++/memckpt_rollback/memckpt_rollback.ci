@@ -12,6 +12,7 @@ mainmodule memckpt_rollback {
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry [reductiontarget] void stepDone(int n, long data[n]);
+    entry void startCheckpoint();
     entry void afterCheckpoint();
     entry [reductiontarget] void tallyDone(int good, int bad);
     entry void checkHomes();

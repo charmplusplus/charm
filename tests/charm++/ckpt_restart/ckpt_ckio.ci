@@ -1,0 +1,24 @@
+mainmodule ckpt_ckio {
+  include "ckio.h";
+
+  readonly CProxy_Main mainProxy;
+
+  // Counts, on each PE, the destroyed groups whose class has no migration
+  // constructor.
+  group [migratable] Probe {
+    entry Probe();
+    entry void count();
+  };
+
+  mainchare [migratable] Main {
+    entry Main(CkArgMsg *m);
+    entry void opened(Ck::IO::FileReadyMsg *m);
+    entry void sessionReady(Ck::IO::SessionReadyMsg *m);
+    entry void readDone(Ck::IO::ReadCompleteMsg *m);
+    entry void sessionClosed(CkReductionMsg *m);
+    entry void fileClosed(CkReductionMsg *m);
+    entry void quiet();
+    entry [reductiontarget] void counted(int fewest);
+    entry void checkpointed();
+  };
+};

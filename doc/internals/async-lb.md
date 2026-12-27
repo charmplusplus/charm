@@ -18,8 +18,8 @@ Balancing Chare Arrays".
 |---|---|
 | `lbStepPending` | the element has joined a step that has not been handed back |
 | `waitParked` | the element is stopped in `AtSyncWait()` |
-| `lbWaitEpoch` | `LBManager::resumeEpoch()` when it joined |
-| `lbResumedEpoch` | `resumeEpoch()` when its last step ended here (`ResumeFromSyncHelper`, or on arrival in `lbCheckWaitRelease`), or -1; on MetaBalancer's wall-time path also when the element is created, and when it arrives from an epoch its new PE has finished (`metaLBJoinOnUnpack`) |
+| `lbWaitEpoch` | the resume epoch it waits past: when it joined, the larger of `LBManager::resumeEpoch()` and its `lbResumedEpoch` |
+| `lbResumedEpoch` | `resumeEpoch()` when its last step ended here (`ResumeFromSyncHelper`, or on arrival in `lbCheckWaitRelease`); for a new element, its PE's `resumeEpoch()` when it is created; -1 for one restored from a checkpoint; on MetaBalancer's wall-time path also set when the element arrives from an epoch its new PE has finished (`metaLBJoinOnUnpack`) |
 | `lbMeasurementClosed` | its measurement window is closed (below) |
 | `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `lbStepBlockedWait` | GPU trigger state (below) |
 | `atsync_iteration` | MetaBalancer's sample count (below) |
@@ -62,12 +62,58 @@ clears `lbStepPending`; `AtSyncWait()` later finds the step over. It does
 nothing for an element whose `lbWaitEpoch` is not below the PE's
 `resumeEpoch()`: that element joined a later step, on a PE that had already
 resumed this one, and was then moved here (by a move the application made, or
-one an earlier step ordered that ran late); it waits for its own step's
-resume. Nor does it resume an element with neither flag set whose
+one an earlier step ordered that ran late); or this step was handed back to it
+on the PE it left, and it moved here and joined the next step before this
+PE's resume, so its `lbWaitEpoch` is at least its `lbResumedEpoch`. It waits
+for its own step's resume. Nor does it resume an element with neither flag set whose
 `lbResumedEpoch` is not below `resumeEpoch()`: that step was handed back to it
 already, on the PE it left (a TCharm thread's own move at `allow_migrate`,
-say), and it arrived while this PE was still in the step. On a GPU build it
-also leaves joined an element whose move this step ordered, with
+say), and it arrived while this PE was still in the step; or it was created
+during this resume (an insertion from another element's `ResumeFromSync` on
+this PE), or on a PE that had resumed this step.
+
+Neither skip holds an element past the step its join counts for, when the
+element moved by a balancer's order or outside a step after the program's own
+synchronization. `lbResumedEpoch` is always some PE's `resumeEpoch()`, and a
+PE fires a step only when every client's barrier epoch is above its fired
+count, before it resumes that step; so such a client's barrier epoch is at
+least its `lbResumedEpoch`, and its next join counts for a step whose resume
+makes `resumeEpoch()` greater than its `lbWaitEpoch`. (A `migrateMe()` in
+flight across a whole step, outside the manual's rule, lands with a barrier
+epoch below its new PE's fired count; that PE's resume then sets its
+`lbResumedEpoch` above its barrier epoch.) The fire of that step is attempted even when
+every client of the PE joined it before the PE's resume, so that the resume
+hands none back: `CkSyncBarrier::resumeClients` calls the end receivers before
+the client loop, where each array's location manager releases its
+registration (`LBDatabase::DoneRegisteringObjects`), and the PE's last release
+calls `turnOn`, which calls `checkBarrier`; `resumeClients` then calls
+`checkBarrier` itself, before the loop, which attempts the fire also when the
+PE's last registration was released earlier in the step (its location managers
+deleted, or an array bound to one created there or given its
+`doneInserting()`), so that a kick recorded during the step is acted on.
+`CentralLB`, in a step that balances, holds an anonymous registration from its
+statistics (`SendStats`) until after the client loop
+(`CentralLB::CheckMigrationComplete`, which `CentralLB::ResumeClients` calls
+after resuming the PE; a rescale step reaches it through `RescaleStepDone` and
+`ResumeAfterRescale`), and `DistBaseLB` holds one from the start of every step
+until after the loop (`DistBaseLB::ResumeClients`); there `checkBarrier`
+returns at once and their release is the attempt. A CentralLB step that skips
+balancing (`QueryBalanceNow` false, or one PE) sends no statistics and takes no
+hold, so there, as under TreeLB and HybridBaseLB and in a step with no
+balancer, the attempt is `resumeClients`', before the loop. When the PE's only
+client joined the next step before the resume, that attempt fires the next
+step before the loop, which then skips the client (`ResumeFromSyncHelper`):
+resume_once's `twicesolo` runs that case under all three (TreeLB:
+`+p2 +balancer RotateLB`). The attempt counts a kick only if the kick carries
+the epoch of the step another PE started, which is above this PE's `curEpoch`
+after `reset()` (`curKickEpoch`); a late kick of the step that just ended
+carries an epoch no greater than `curEpoch` and is ignored.
+load_balancing/resume_recheck runs the early releases under TreeLB, with a
+recorded kick (`destroy`, `bound`) and with a client that joined the next step
+early (`ahead`).
+
+On a GPU build `ResumeFromSyncHelper` also leaves joined an element whose move
+this step ordered, with
 `waitForMigration`, is still waiting for the element's migration holds, or
 for the message their release posted (`CkLocRec::orderedMoveWaiting`,
 `pendingMigrateTo`, `resumePosted`): handed back on the
@@ -120,6 +166,33 @@ running; `TCharm::ResumeFromSync` consumes that step's resume
 The framework is one step at a time: CentralLB and DistBaseLB both hold the
 AtSync barrier off (`RegisteringObjects`) from the start of a step until its
 clients are resumed, so an element still running cannot start the next step.
+
+A location manager holds a registration (one flag per manager, which the
+arrays bound to it share) from its creation, or from an array's
+`beginInserting()` (`CkLocMgr::startInserting`, which an in-memory rollback
+also calls for every manager), until that array's `doneInserting()` reaches
+the PE; and from each fire of the PE's barrier until the PE's resume (its
+begin and end receivers). The two intervals overlap on the one flag, so an
+end receiver releases an insertion registration it did not take: that of a
+manager created during a step, or of a `beginInserting()` during a step, and
+at the resume of a `CkStartLB` or manual step that of any manager. A PE can
+then fire the next step while such an array is still inserting. That is a
+known limit, outside the manual's rule (insertions and AtSync do not
+interleave, M13); removing the location managers' per-step registration,
+planned for `next`, closes it. A manager deleted while
+it holds one, when the last array of the manager is destroyed on the PE before
+that `doneInserting()` or during a step there, releases it in
+`LBDatabase::UnregisterOM`. If it was the
+PE's last, the barrier is turned on and, unless a step is in flight there, its
+check is sent to the PE (`CkSyncBarrier::turnOnFromScheduler`), so the
+barrier's receivers do not run inside the destruction (during a step the PE's
+resume checks again, `CkSyncBarrier::resumeClients`, above); without
+the release the PE's barrier stays off and the
+PE fires no later step. load_balancing/array_destroy runs both cases, and a
+series of deletions of which only the last may start the step (`held`). A
+bound array destroyed between its `beginInserting()` and `doneInserting()`
+while another array of its manager lives on is not covered: the manager is
+not deleted, and the registration stays.
 
 Under `+LBAsync`, `CkLocRec::recvMigrate` does not pack the element inline in
 the decision loop: it enters the move in the PE's table of posted moves
@@ -484,13 +557,12 @@ for the indices up to its count that are still open there, so they can close
 without it, and the PE's highest index (`get_iteration()`) becomes at least its
 count.
 
-A new element starts at its PE's index (below), and records the PE's resume
-epoch in `lbResumedEpoch`: its count belongs to that epoch, and a resume the
-PE is running when the element is created (one made inside another element's
-`ResumeFromSync`) neither resumes it nor resets its count: in
-`ResumeFromSyncHelper` the return for a step handed back already comes before
-the reset. Without MetaBalancer such an element is
-handed that resume's `ResumeFromSync` once, before its first `AtSync`.
+A new element starts at its PE's index (below). Its `lbResumedEpoch`, the
+PE's resume epoch when it is created (in every mode), places its count in that
+epoch, and a resume the PE is running when the element is created (one made
+inside another element's `ResumeFromSync`) neither resumes it nor resets its
+count: in `ResumeFromSyncHelper` the return for a step handed back already
+comes before the reset.
 
 An element that migrates carries its count (`CkMigratable::pup`), and its
 destination places it when the unpack is done (`metaLBJoinOnUnpack`), by the

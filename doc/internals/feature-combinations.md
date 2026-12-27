@@ -73,13 +73,13 @@ A difference above about 2%, or above the run-to-run spread, whichever is larger
 
 ## 3. Cell ids
 
-Every cell with a status has an id (M4, P3). One id names one check or rule and can cover several cells. Each refusal and rule-checked message contains its id as `[combo M24]`, and its test greps for that id. A script (`doc/internals/check-feature-combinations.sh`, to be written) reads sections 4.1 and 4.2 and fails when a "refused" or "rule-checked" id has no message in `src/`, or when a cell's test is not in a Makefile or CMakeLists.txt that a CI job runs. The rescale request's refusals (#4491) carry their ids; a PR adds the id to an older message when it touches the message.
+Every cell with a status has an id (M4, P3). One id names one check or rule and can cover several cells. Each refusal and rule-checked message contains its id as `[combo M24]`, and its test greps for that id. A script (`doc/internals/check-feature-combinations.sh`, to be written) reads sections 4.1 and 4.2 and fails when a "refused" or "rule-checked" id has no message in `src/`, or when a cell's test is not in a Makefile or CMakeLists.txt that a CI job runs. The rescale request's refusals (#4491) carry their ids; a PR adds the id to an older message when it touches the message. Every id also has a short camelCase name, listed in section 4.3, which goes with the id wherever the id is mentioned (PR descriptions, reviews, messages to people), as `M24 asyncRegions`; a PR that adds an id adds its name to section 4.3.
 
 ## 4. Matrix
 
 Merged code only: charm `recharm` with the no-op rescale steps C2a-1 to C2a-4 (#4458, #4482, #4491, and the CCS requests of C2a-4) and device regions (phase 6, G5), and reconverse `main` at f336a26, 2026-12-18. A PR that changes a cell changes this section in the same diff.
 
-Rows are the ways a migration starts. **P:** the program starts it, so a rule about the element's state at migration can be followed. **R:** the runtime starts it, so the feature needs a hold or a refusal. In "MetaLB picks the step" the program calls AtSync at every iteration and cannot tell which call migrates. In "AtSync by 1 element" the balancer moves elements that did not call AtSync (SpECTRE). In "AtSync, not stopped" elements call AtSync and keep computing (quinoa `-n`). Columns: regions have two (host memory, and device memory, whose contents and device change at a migration: P30, P31), the post API four (point-to-point, broadcast, node buffers, device) and insertion three (static; from an element between steps; demand creation). **Load hook** is `CkMigratable::predictLBLoad`, the element's load for a step from its measured load, called when its PE's statistics are read ([lb-measurement.md](lb-measurement.md)); it starts no migration, so it has a column and no row. **Rescale** is the no-op rescale of turn 1 (same PEs, no element moves; `+rescalable`, a `--enable-shrinkexpand` build): a rescale point the program orders with `CkRescaleOrderPoint`, or a request with `CkRescaleRequest` that PE 0 carries out at the end of a `CentralLB` step. Its row gives the features in the columns at a rescale point; its column gives the step modes a request meets. A rescale request is refused by a reply (`CK_RESCALE_REFUSED`) whose text names both features, the remedy and the id, not by an abort. Sections are outside this matrix ([section-trees.md](section-trees.md)); their pairs with disk checkpoint and rescale are in section 4.2 (M38, P19, P44-P49).
+Rows are the ways a migration starts. **P:** the program starts it, so a rule about the element's state at migration can be followed. **R:** the runtime starts it, so the feature needs a hold or a refusal. In "MetaLB picks the step" the program calls AtSync at every iteration and cannot tell which call migrates. In "AtSync by 1 element" the balancer moves elements that did not call AtSync (SpECTRE). In "AtSync, not stopped" elements call AtSync and keep computing (quinoa `-n`). Columns: regions have two (host memory, and device memory, whose contents and device change at a migration: P30, P31), the post API four (point-to-point, broadcast, node buffers, device) and insertion three (static; from an element between steps; demand creation). **Load hook** is `CkMigratable::predictLBLoad`, the element's load for a step from its measured load, called when its PE's statistics are read ([lb-measurement.md](lb-measurement.md)); it starts no migration, so it has a column and no row. **Rescale** is the no-op rescale of turn 1 (same PEs, no element moves; `+rescalable`, a `--enable-shrinkexpand` build): a rescale point the program orders with `CkRescaleOrderPoint`, or a request with `CkRescaleRequest` that PE 0 carries out at the end of a `CentralLB` step. Its row gives the features in the columns at a rescale point; its column gives the step modes a request meets. A rescale request is refused by a reply (`CK_RESCALE_REFUSED`) whose text names both features, the remedy and the id, not by an abort. Sections are outside this matrix ([section-trees.md](section-trees.md)); their pairs with disk checkpoint and rescale are in section 4.2 (M38, P19, P44-P49), and so are reductions made with copies of a section proxy's cookie (P63-P68).
 
 | | regions | regions device | post p2p | post bcast | post node | post device | CkChannel | pers. channels | disk ckpt | mem ckpt | GPU pup | timer LB | ins. static | ins. element | ins. demand | rescale | load hook |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -132,7 +132,7 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | M11 | Abort in `cklocation.C`: "You must use AtSync or Periodic LB separately!" (names no remedy). | none | no |
 | M22 | None. | load_balancing/periodic_lb_broadcast_test | no |
 | M54 | Static insertion is the common case of every load-balancing test. | load_balancing: lbsweep, meta_lb_test, async_arrival, migrate_then_atsync | yes |
-| M13 | Manual, "Load Balancing Chare Arrays" and "Dynamic Insertion": no insertion and no migrateMe between AtSync and ResumeFromSync; `doneInserting()` before AtSync. | dynamic_insertion; meta_lb_test `-insert` | yes |
+| M13 | Manual, "Load Balancing Chare Arrays" and "Dynamic Insertion": no insertion and no migrateMe between AtSync and ResumeFromSync; `doneInserting()` before AtSync; from `ResumeFromSync`, insertion onto the element's own PE, or onto another PE after the program's own synchronization (another PE may still be in the step). An element inserted during its PE's resume is not resumed by it: the `CkMigratable` constructor sets `lbResumedEpoch` to the PE's resume epoch, in every mode ([async-lb.md](async-lb.md)). Known limit, outside this rule: a location manager's end receiver also releases an insertion registration it did not take (a manager created during a step, a `beginInserting()` during a step, or any manager at the resume of a `CkStartLB` or manual step), so a PE can fire the next step while such an array is still inserting; removing the location managers' per-step registration on `next` closes it. | dynamic_insertion; meta_lb_test `-insert`; load_balancing/resume_once `insert` (an inline insert from each PE's `ResumeFromSync`, and `doneInserting()` before the new elements' first AtSync; `CentralLB` and `DistBaseLB` test balancers; 1 process on 2, 3, 4 PEs; 2 and 3 processes) | yes |
 | M49 | An element's MetaLB sample count travels with it; PEs with no elements keep contributing (#4425, #4434). Open: an insert that crosses a step start. | meta_lb_test `-insert`, `-move` | yes |
 | M50 | None. | none | no |
 | M3 | A request is carried out at the end of a `CentralLB` step, after its migrations, while the elements that called AtSync are held (`LBManager::rescaleAtStep`, `CentralLB::RescaleStepDone`). A program's own point at quiescence after a step also works. A request from a CCS client (the CCS handler `CkRescaleRequest`, registered on PE 0) calls `CkRescaleRequest` and takes the same path, with the same refusals. Manual, "No-restart rescale". The step's open-round count leaves out the balancer's own group (`CkReductionOpenRounds(except)`, `ckreduction.C`), whose round can already be open on an interior PE of the tree: no deterministic test; accepted by Kale 12-14 to limit CI. | `rescale`: lbrescale default, `-gap`, `-withhold`, `-sameentry`, `-supersede`, `-supersedestep`, `-supersederefused`, `-inlineretry` (1, 2, 3 processes); rescale `-lb`; `examples/charm++/shrink_expand` (CCS requests: 1 process; with `TEST_TIER=full`, 2 processes and two clients, one superseded) | shrinkexpand |
@@ -161,6 +161,8 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 |---|---|---|---|---|
 | blocking AtSync x MetaLB | supported M1 | manual, "Load Balancing Chare Arrays" | meta_lb_test, async_arrival | yes |
 | blocking AtSync under +LBAsync | supported M2 | the call joins the step and waits; TreeLB refuses asynchronous arrivals (`TreeLB.C`) | lbsweep, async_arrival | yes |
+| blocking AtSync x PEs that resume each on their own (no `+LBSyncResume`), an element handed the step back on one PE and moved to a PE still in that step, where it joins the next step before that PE's resume (a balancer's move held by `ReadyMigrate(false)` past `ResumeFromSync`, TCharm's `async_migrate`; through `migrateMe` outside M13's rule) | supported M119 | at the join `lbWaitEpoch` is the larger of the PE's resume epoch and the element's `lbResumedEpoch` (`CkMigratable::lbJoinStep`, `metaLBCallLB`), so that PE's resume of the earlier step skips it and it is resumed once, at the resume of the step it joined, or on arrival at a PE that has resumed that step (`lbCheckWaitRelease`). It waits no longer: for a move a balancer ordered, or one made outside a step after the program's own synchronization, a client's barrier epoch is at least its `lbResumedEpoch`, and the PE's resume attempts the next fire even when every client joined early (`CkSyncBarrier::resumeClients` checks the barrier after the end receivers, where the last release of the PE's registrations calls `turnOn`; [async-lb.md](async-lb.md)) | load_balancing/resume_once: `twice` (test balancers on `CentralLB` and `DistBaseLB`; the second step moves the element on to a PE that has resumed only the first); `twicesolo` (the element the destination's only AtSync client; `CentralLB`, `DistBaseLB`, and TreeLB's RotateLB); `twiceasync` (`ReadyMigrate(false)` then `AtSync(0)`, TCharm's route; `CentralLB`, `DistBaseLB`). 1 process on 2, 3, 4 PEs, `+randomized_msgq`; 2 processes on 2 and 4 PEs; 3 processes. async_arrival prints how often the case happened | yes |
+| AtSync load balancing x the last array of a location manager destroyed (`CkArray::ckDestroy`) on a PE while the manager holds a registration there: during a step on that PE, before the PE's resume, or before the array's `doneInserting()` reaches the PE | supported M126 arrayDestroyRace | `LBDatabase::UnregisterOM` releases the registration of the location manager it deletes and, if it was the PE's last, turns the barrier on and sends its check to the PE (`CkSyncBarrier::turnOnFromScheduler`; [async-lb.md](async-lb.md)). Under a balancer that holds no registration through a step (TreeLB, HybridBaseLB; a CentralLB step that skips balancing), a PE whose last registration a deletion released earlier in the step checks its barrier at its resume (`CkSyncBarrier::resumeClients`), so a kick it recorded during the step, or a client that joined the next step there before the resume, starts that step; the same holds when the release came from an array bound to one of its location managers, created during the step. Known limit: a bound array destroyed between its `beginInserting()` and `doneInserting()` while another array of its manager lives on leaves the manager's registration held, and the PE's barrier off | load_balancing/array_destroy: `instep` (the destruction reaches a PE whose step a buffered move holds open; the PE must fire the next step), `inserting` (an array destroyed without `doneInserting()`), `held` (deletions while E waits at the barrier: of a manager that holds a registration while another remains, of one that holds none, then of the last on one PE and on the others; only the last starts the step); RotateLB, and `held` under GreedyCentralLB; 1 process on 2, 3, 4 PEs, `+randomized_msgq`; 2 processes; 3 processes. load_balancing/resume_recheck: `destroy` (a PE held in a step by a buffered move loses its location managers, records the next step's kick and must fire it after its resume), `bound` (the same release by an array bound to its only location manager, created during the step), `ahead` (as `destroy`, with no kick: the PE's only client, moved there by `migrateMe`, joined the next step before the resume); RotateLB; 1 process on 2, 4 PEs, `+randomized_msgq`; 2 processes; 3 processes | yes |
 | MetaLB x +LBAsync | not cons., unchecked M14 | GPU trigger only by design; the test starts no step without a GPU | async_arrival `+MetaLBGpuTrigger` | yes |
 | MetaLB x migrateMe | supported M51 | the sample count travels with the element (#4434) | async_arrival shuffle 3 `+MetaLB` | yes |
 | TreeLB x a move it ordered and that is not made (the element destroyed, or moved elsewhere with `migrateMe`, at any point of the step after its PE's statistics, before or after its order; under `+gpupool`, no device memory at its safe point) | supported M62 | `BaseLB::MoveDropped` sends `MissMigrate`, which the destination counts as the arrival (`TreeLB::Migrated`, `objMovedIn`); for an element gone before its order (`LBDatabase::Migrate` returns 0) `PELevel` calls it through `LBManager::OrderedMoveDropped`, in `processDecision` and, for a move sent back by the level above, in `migrateObjects`. A dropped move of an element that joined with `AtSync(0)` aborts at the destination with the message of an asynchronous arrival ([async-lb.md](async-lb.md)). At a blocking step the destroy or `migrateMe` breaks M13's rule; the step still completes. The `+gpupool` drop has no TreeLB test (GPU) | migrate_then_atsync `3`, `4` (`GreedyLB`, `RotateLB` with the drop last at the destination, `3level.json`, `+LBAsync`; `4level.json` with the dropped move between processes, 2 processes), `5` (the abort), `6`, `7` (gone before the order: `6` and `7` with `RotateLB`, `6` with `+LBAsync` and with `4level.json`, whose move is sent back by the level above, 2 processes); async_arrival kill `2`, `-2` with `GreedyLB` and `RotateLB` | yes |
@@ -181,7 +183,10 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | load hook x `+LBDump`, `+LBSim` | not cons., unchecked M78 | expected: the dump records PE 0's statistics, which hold the returned values; `+LBSim` has no elements | none | no |
 | load hook x bound arrays | not cons., unchecked M79 | each bound element's `lbStepLoad` in turn, each getting the previous one's value, in the order of the location manager's `unordered_map` (unspecified); a model-loaded element replaces the value with its set value, so a mixed set, or several model-loaded elements, gets the last one's in that order (manual) | none | no |
 | bound arrays x destroying one of them (the array by `CkArray::ckDestroy`, or its elements by a broadcast of `ckDestroy` or in their constructors), then using and migrating the others | supported M91 | `CkLocMgr::deleteManager` takes the array out of the manager's list, which is what location updates notify; `CkLocRec::invokeEntry` reports an element deleted alone (#4460) | `bound_destroy` | yes |
-| bound arrays x destroying one of them while an element of another is migrating | not cons., unchecked M92 | manual, "Bound Arrays": wait (for quiescence, for example) after the destruction before migrating elements of the others. Issue to be filed | none | no |
+| bound arrays x destroying one of them while an element of another is migrating | not cons., unchecked M92 | manual, "Bound Arrays": wait (for quiescence, for example) after the destruction before migrating elements of the others. Issue #4661 | none | no |
+| bound arrays x inserting an element while the element it is bound to migrates to the same PE from another process | rule-checked M95 | abort at the arrival (`CkLocMgr::immigrateWithDevice`, `cklocation.C`) when the inserted element is there first; the destination cannot see the move before the migration message lands. Manual, "Bound Arrays" | `objid_heldmsg`: `refused` (2 processes, expected abort) | yes |
+| bound arrays x inserting an element while the element it is bound to migrates to the same PE within a process | rule-checked M96 | abort at the insertion (`CkArray::insertElement`, `ckarray.C`): the process's location table already names the PE. A `[createhere]` message in the same window is held until the landing. Manual, "Bound Arrays" ([process-location-cache.md](process-location-cache.md), section 3.4) | `objid_heldmsg`: `refusedlocal` (expected abort) | yes |
+| dynamic insertion x an element deleted, created again or moved with `migrateMe` while a message to it is on the way (`[createhere]` included) | supported M97 | a PE holds a message for an element that is not there only when a landing or the next location written in the process releases it; otherwise the message goes to the home (`CkArray::sendToPe`; [process-location-cache.md](process-location-cache.md), section 3.4) | `objid_heldmsg` (1 and 2 processes) | yes |
 | load hook x a hook that creates, destroys or migrates elements | rule-checked M82 | `LBDatabase::readingObjs` is set around each `stepLoad` callback; `RegisterObj` and `UnregisterObj` abort while it is set. A migration deferred by a migration hold is not caught (it happens after the read). Waiting for a message in the hook: rule-unchecked (manual) | `load_balancing/model_load` `-misuse destroy` (expected abort) | yes |
 | load hook x a hook that sends under `+LBCommOn` | supported M83 | the send adds a record to the communication table while the statistics are built; `CentralLB::BuildStatsMsg` and `HybridBaseLB::AssembleStats` size the communication data after `GetObjData` (DistBaseLB did already; TreeLB reads none) | `load_balancing/model_load` `-send +LBCommOn` (GreedyCentralLB, 1, 2, 3 processes) | yes |
 | load hook x time charged to an element from a group entry method (`LBManager::ObjectStart`/`ObjectStop`) | supported M80 | the charge is in the element's measured load at the read | `load_balancing/model_load` `-charge` (GreedyLB) | yes |
@@ -216,7 +221,9 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | a migration hold x a second migration request while the first is pending (`migrateMe`, a balancer's move, a request for the element's own PE) | supported M59 | the later request replaces the first, whether the first waits for holds, has its resume message queued or is left for the safe point (`nextPe`); a request to stay is a request, and the element stays; a stay drops a balancer's move it replaces, or that the request it replaces had replaced (`deferMigration`, `replacePendingMigration`, `requestStay`, `resumeDeferredMigration`, `_migrateResumeHandler`, `cklocation.C`; ckchannel.md, "The receiving element"); a balancer's move posted under `+LBAsync` and run after the later request, a request to stay included, is not covered. A request made between `AtSync()` and `ResumeFromSync()` over the step's move (`-lb_here`, `-lb_user_here`) is outside the manual's rule (M13): the runtime keeps its counts consistent there, and the tests check only that consistency | `zerocopy/zc_post_rules`: stale_resume, `-stay`, `-early`, `-buffered` (`nextPe`), `-here` (stay), `-lb_here` and `-lb_user_here` (a stay over a balancer's move, directly and through a user request; `-lb_here +LBSyncResume`: the PE resumes the step after the drop; each under GreedyCentralLB and under RotateLB, a TreeLB strategy), 1 process and, in CI's lcrun step, 2; a balancer's move buffered in `nextPe` while a request is pending: none | yes |
 | a request to stay (`migrateMe(CkMyPe())`, `ckMigrate(CkMyPe())`) over a balancer's move left for the safe point (`nextPe`), with no migration hold | supported M64 | the request cancels the move: `requestStay` clears `nextPe` and drops the move (`dropOrderedMove`), so its destination stops waiting for it (`cklocation.C`); manual, "Migrating objects"; ckchannel.md, "The receiving element" | `zerocopy/zc_post_rules`: stale_resume `-lb_buffered_here` (`AtSync(0)` under `ReadyMigrate(false)`, the request after `ResumeFromSync` and a reduction; a second step must complete; GreedyCentralLB, as TreeLB refuses an element that joined with `AtSync(0)`), 1 process and, in CI's lcrun step, 2 | yes |
 | post API x disk ckpt | not cons., unchecked P7 | general rule: checkpoint when no message is in flight | ckdyn (sequential phases) | yes |
-| mem ckpt x migration since ckpt | refused P9 | `ckmemcheckpoint.C` | memckpt_rollback testrestriction | syncft |
+| mem ckpt x migration, insertion or deletion of array elements since ckpt | refused P9 | `CkMemCheckPT::rollback` (`ckmemcheckpoint.C`), on each PE whose count is nonzero; the message names the change and the remedy (a new in-memory checkpoint after the change, before the rollback) | memckpt_rollback testrestriction (`-lb`; `-insert`, `-bind`; `-delete`, `-destroybound`, `-destroyafter`) | syncft |
+| mem ckpt x a whole array destroyed before the checkpoint (`CkArray::ckDestroy`; its location manager is destroyed with its last array) | supported M127 | the checkpoint's pack and the rollback's restart chain skip a group table entry that `~IrrGroup` set to NULL (`CKLOCMGR_LOOP` in `ckcheckpoint.h`, `CkMemCheckPT::resetReductionMgr`; [memckpt.md](memckpt.md), The restart chain). The array must be destroyed on every PE before the checkpoint starts (start it at quiescence after `ckDestroy`, for example; manual, "Rollback"): a PE that packs first counts the deletions afterwards and refuses the rollback (P9). An array with elements destroyed between the checkpoint and the rollback is refused as a deletion (P9), a bound array too (`CkArray::ckDestroy` counts its elements, whose records the surviving array keeps) | memckpt_rollback `-destroyarray` (created before the workers, so its NULL entries come first; 8 elements, three per PE from PE 0 and none on the last PE; 1, 2 and 4 PEs in 1 and 2 processes, and 6 PEs in 3 processes, where the last process holds none); testrestriction `-destroybound`, `-destroyafter` | syncft |
+| disk ckpt x a group deleted on every PE before the checkpoint, whose class has no migration constructor (CkIO's `ReadAssembler`, deleted by `closeReadSession`) | supported M128 | `CkPupPerPlaceData` (`ckcheckpoint.C`) writes the group as absent and asks for a migration constructor only for a group that exists; the restart does not create it ([memckpt.md](memckpt.md), Groups). Manual, "Checkpoint/Restart": after `closeReadSession`, start the checkpoint at quiescence (the session's callback can arrive before every PE has deleted the group) | `ckpt_restart`: ckpt_ckio `+p2` checkpoint after a closed CkIO read session, restart `+p2` and `+p4` (1 process, and 2 processes in CI's `TESTRUN_PROCS=2` pass); checkpoint `+p6` in 3 processes (the session's readers on PEs 0-2, none in the last process), restart `+p3` in 3 processes and `+p2` in 1 | yes |
 | pers. channels x CkLoop | not cons., unchecked P15 | a handle used on a helper PE that did not create it sends an ordinary message and prints nothing | none | no |
 | own balancer x `+balancer` | not cons., unchecked P16 | both run, at alternate steps | none | no |
 | reconverse no-op rescale x several PEs per process, `+ipc`, `+randomized_msgq`, `+partitions`, LCW, shmem pool | refused P14 | reconverse `CmiRescaleRefusal()`, at startup (exit status 1), and again at a request or an order | reconverse ctest rescale_noop-refuse-*; `rescale`: two PEs in one process, `+randomized_msgq` | yes, shrinkexpand |
@@ -224,12 +231,18 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | rescale x array, group and nodegroup reductions and group barriers in progress | supported P18 | vote entries 0 and 1 postpone the point (`ckrescale.C`); a manager message dropped at a destroyed array counts as handled | `rescale`: rescale `-withhold`, `-withholdgroup`, `-withholdnode`, `-withholdbarrier`, `-delaymsg`, `-destroyarray` | shrinkexpand |
 | rescale x section reductions in progress | supported M38 | vote entry 2 postpones the point | `rescale`: rescale `-section` | shrinkexpand |
 | rescale x an array destroyed during its section reduction | rule-warned P19 | every later point is postponed by entry 2; manual | none | no |
-| sections (CkMulticast) x disk ckpt, each section delegated again after the restart | supported P44 | a restart from disk empties every section cookie it unpacks, in proxies and in members' copies (`CkSectionInfo::pup`, `ck.C`); delegating again (`ckSectionDelegate`, or `ckAutoDelegate()` for a section its array delegated) makes a new home record, root entry and cookie, and the members take the new cookie from the next multicast ([section-trees.md](section-trees.md)). Manual, "Manual Delegation": delegate each section again once, on one PE, from the restart callback or later, and set its client again. An in-memory checkpoint does not empty cookies: issue #4525 | `section_restart`: `+p4` and `+p3` restart, `-auto` restart; a delegated readonly section proxy and members that pup their cookie (1 process; 2 processes without the `+p3` line) | yes |
-| sections x disk ckpt, an emptied cookie used (a proxy not delegated again, a restored copy or readonly copy, a member's restored cookie) | rule-checked P45 | abort in `CkMulticastMgr::checkCookie` (`ckmulticast.C`), called first by `sendToSection` on any PE, `rebuild`, the `setReductionClient` overloads, `contribute` and the generated `CProxySection_X::contribute`; the message names the call and the remedy. The same check refuses a section proxy that was never delegated | `section_restart`: `-stale`, `-stale -root` (multicast), `-member` (contribute); expected aborts | yes |
+| sections (CkMulticast) x disk ckpt, each section delegated again after the restart | supported P44 | a restart from disk empties every section cookie it unpacks, in proxies and in members' copies (`CkSectionInfo::pup`, `ck.C`); delegating again (`ckSectionDelegate`, or `ckAutoDelegate()` for a section its array delegated) makes a new home record, root entry and cookie, and the members take the new cookie from the next multicast ([section-trees.md](section-trees.md)). Manual, "Manual Delegation": delegate each section again once, on one PE, from the restart callback or later, and set its client again. In a section that only reduces, each member takes a new copy of the delegated-again proxy's cookie instead, and contributes through the home PE (P63). An in-memory checkpoint does not empty cookies: issue #4525 | `section_restart`: `+p4` and `+p3` restart, `-auto` restart, `-copy` restart (the members contribute with a new copy of the delegated-again proxy's cookie, with no multicast); a delegated readonly section proxy and members that pup their cookie (1 process; 2 processes without the `+p3` line) | yes |
+| sections x disk ckpt, an emptied cookie used (a proxy not delegated again, a restored copy or readonly copy, a member's restored cookie) | rule-checked P45 | abort in `CkMulticastMgr::checkCookie` (`ckmulticast.C`), called first by `sendToSection` on any PE, `rebuild`, the `setReductionClient` overloads, `contribute` and the generated `CProxySection_X::contribute`; the message names the call and the remedies: delegate the section again, and a member takes its cookie from a multicast (`CkGetSectionInfo`) or, in a section that only reduces, a new copy of the delegated-again proxy's cookie (P63). A member's restored copy of the proxy's cookie is empty and aborts here too. The same check refuses a section proxy that was never delegated | `section_restart`: `-stale`, `-stale -root` (multicast), `-member` (contribute); expected aborts | yes |
 | sections x disk ckpt, `ckAutoDelegate` while a chare is restored (its pup or migration constructor) | rule-checked P46 | abort in `sectionArray` (`ckarray.C`), from `ckAutoDelegate` and `ckNeedsAutoDelegate`: the section's array has no branch on the PE yet | `section_restart`: `-autoinpup` (Main's pup, after an `-auto` checkpoint); expected abort | yes |
 | sections x disk ckpt, a section delegated again by two holders, or a restored copy delegated besides the new proxy | rule-unchecked P47 | manual: once, on one PE; two delegations make two sections, and the reductions of members that have seen both do not complete | none | no |
 | sections x disk ckpt, a multicast message buffered across the checkpoint (an SDAG `when`, a coroutine) | rule-unchecked P48 | manual and [section-trees.md](section-trees.md): the message carries a cookie of the old run; do not pass it to `CkGetSectionInfo` after the restart | none | no |
 | sections x rescale: home records and the per-PE forwarding order (`seqTo`, `seqFrom`, `early`, [section-trees.md](section-trees.md)) | not cons., unchecked P49 (no-op rescale); refused P26 (a rescale that changes the PEs) | no-op: expected to work, since PE numbers and memory survive and the point's flush leaves no forwarded operation in flight; section reductions in progress postpone the point (M38). The order state is keyed by PE number and never reset, so a rescale that changes the PEs would break it three ways: a departing home PE takes its records, which every proxy copy names; after renumbering a survivor's `seqTo` no longer matches the home's `seqFrom` for its new number, and its forwards wait in `early`; a newcomer that reuses a PE number starts below the home's `seqFrom` and fails the assertion in `inOrder`. Such a rescale is refused at the request (P26); it needs home PEs kept and the three maps reset (section 5). Issue #4527 | none: `rescale -section` multicasts only from the home PE | no |
+| array sections (CkMulticast): contributions made with each member's own copy of the section proxy's cookie (`proxy.ckGetSectionInfo()`, as SpECTRE's `Parallel::Section` does; #3351), in a section that only reduces or after a multicast whose cookie the members do not take, x migration, every P and R row | supported P63 | `contribute` sends the contribution to the cookie's PE, the home PE. There `recvRedMsg` (`ckmulticast.C`) sees the record's tag (`MCAST_ROOT_TAG`, in every build), hands the message to the current root (`rec->cur`) as a contribution sent on from an old tree (`sourceFlag` 0, counted only in `gcount`), and `mixTreeUp` completes the reduction; it sets `rebuilt` 0, so such reductions do not mark the tree for a rebuild and a later multicast still goes down the tree. The proxy cookie's `redNo` starts at 0, and each copy counts the contributions made with it. Nothing is combined in the tree: the home PE receives one message per member per reduction, and prints a warning once per section (`mCastRoot::warned`) that names the remedy (a section multicast and `CkGetSectionInfo` give tree reductions). The home PE does not depend on where the member is or what moved it; the test migrates with `migrateMe`. Manual, "Section Reductions"; [section-trees.md](section-trees.md), "Contributions with a copy of the proxy cookie". After a restart from disk: P44 | `section_proxycookie`: `-mode 0` (no multicast) and `-mode 1` (one multicast first), `-migrate`, `-burst`, `-rounds`, `-mcastevery` (fails if `rebuilt` 0 is removed), `+randomized_msgq`; `-skip 3 -migrate` and `-mode 1 -skip 0 -mcastevery` (one PE starts with no element: a PE that is not the home, then the home PE; uneven counts on the others); each checks every result's identity and the warning count (1 process and 2). In 3 processes: `+p6 -mode 0 -burst 2 -migrate`, and `+p3 -mode 0 -skip 2 -migrate`, whose third process starts with no element | yes |
+| sections: a copy of the proxy's cookie that counts fewer reductions than the section has completed (taken after a reduction completed) | rule-checked P64 | abort in `recvRedMsg` on the home PE, when the copy's `redNo` is below the root's. Rule (manual, "Section Reductions"): each member takes its copy before the section's first reduction. A copy taken again before that reduction completes is not caught (P67) | `section_proxycookie`: `+p4 -mode 1 -late` (expected abort; greps `[combo P64]`) | yes |
+| sections: a contribution split into fragments (`fragSize`) x a copy of the proxy's cookie | refused P65 | abort in `recvRedMsg` on the home PE: such a reduction completes only through `mixTreeUp`, which reduces only the fragment of the last message. Remedy: `CkGetSectionInfo` in an entry method that receives a section multicast, or no `fragSize` | `section_proxycookie`: `+p4 -mode 0 -frag` (expected abort; greps `[combo P65]`) | yes |
+| cross-array or multi-group sections x a copy of the proxy's cookie | refused P66 | abort in `recvRedMsg` on the home PE (the record has `xred`): `ckGetSectionInfo()` names only the first sub-section. Remedy: `CkGetSectionInfo` from a section multicast | `xarray_section_reduction`: `+p4 -proxycookie` (expected abort; greps `[combo P66]`) | yes |
+| sections: one copy of the proxy's cookie shared by several members (a readonly section proxy, a proxy held by a group, or `ckGetSectionInfo()` of a shared proxy passed to `contribute`), or a copy taken again before the section's first reduction completes | rule-unchecked P67 | manual, "Section Reductions": each member stores its own copy, taken once before the first reduction, and contributes only with it. `contribute` advances the `redNo` of the cookie it is given, so a shared copy gives one reduction's contributions different numbers and the root never completes it; a copy taken again counts its member twice in one reduction. A contribution does not name its member, so the home PE cannot tell these cases from correct ones | none | no |
+| sections: one reduction whose members use different kinds of cookie (some a copy of the proxy's cookie, some a cookie from `CkGetSectionInfo`) | rule-unchecked P68 | manual, "Section Reductions": all members of one reduction use the same kind of cookie. A tree entry sends its partial result up only when all its local members and children have contributed through the tree (`currentTreeUp`); a member that contributes through the proxy cookie is not counted there, so its entry holds its subtree's contributions and the reduction stalls ([section-trees.md](section-trees.md)). Issue #4670 | none | no |
 | rescale x a reduction round that waits for a contribution made after the rescale | rule-warned P20 | every point is postponed, and reconverse's warning names the entry; a request is refused at the K-th postponement; manual | `rescale`: lbrescale `-withhold -holdsteps 3 +rescale_max_postponements 3 -expectrefused` | shrinkexpand |
 | rescale request x a balancer that is not a `CentralLB`, or none | refused M55 | `LBManager::rescaleRefusal`, at the request | `rescale`: lbrescale `-refuse +balancer TreeLB`, `-refuse` with no `+balancer` | shrinkexpand |
 | rescale request x elements that join with `AtSync(0)` or `AtSyncStart(0)` | rule-warned M57 | the step's pre-check (`CentralLB.C`) postpones the request and names the cause; refused at the K-th postponement; manual | `rescale`: lbrescale `-asyncjoin +rescale_max_postponements 4` (2, 3 processes) | shrinkexpand |
@@ -247,6 +260,172 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | `[reductiontarget]` x `nocopy`, `nocopypost` or `nocopydevice` parameters | refused P61 | charmxi (`Entry::check`, `xi-Entry.C`) rejects the `.ci` file: the reduction wrapper would read the buffer descriptors out of the reduced data, where no reducer puts them. Remedy: a plain parameter, and another entry method for zero-copy sends | `sdag`: xi-errors (`xi_errors/nocopy_reductiontarget.ci`; greps the message and `[combo P61]`) | yes |
 
 Left out on purpose: balancing through an application's own object manager (NAMD; former row "LB by object manager", M46-M48). It is NAMD's own older abstraction, and charm needs no tests for it (Kale, 2026-12-11).
+
+### 4.3 Short names
+
+One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M46-M48 are the ids of the row left out above.
+
+| Id | Short name |
+|---|---|
+| M1 | blockingAtSyncMetaLb |
+| M2 | blockingAtSyncAsync |
+| M3 | atSyncRescale |
+| M4 | atSyncRegions |
+| M5 | atSyncPostP2p |
+| M6 | atSyncCkChannel |
+| M7 | persChannelMigrate |
+| M8 | atSyncDiskCkpt |
+| M9 | atSyncMemCkpt |
+| M10 | atSyncGpuPup |
+| M11 | atSyncPeriodicLb |
+| M13 | atSyncElemInsert |
+| M14 | metaLbUnderAsync |
+| M15 | metaLbRescale |
+| M16 | metaLbRegions |
+| M17 | metaLbPostP2p |
+| M18 | metaLbCkChannel |
+| M19 | metaLbDiskCkpt |
+| M20 | metaLbMemCkpt |
+| M21 | metaLbGpuPup |
+| M22 | periodicLbMetaAsync |
+| M23 | asyncRescale |
+| M24 | asyncRegions |
+| M25 | asyncPostP2p |
+| M26 | asyncCkChannel |
+| M27 | asyncDiskCkpt |
+| M28 | asyncMemCkpt |
+| M29 | asyncGpuPup |
+| M30 | rescaleRegions |
+| M31 | rescalePostP2p |
+| M32 | rescaleCkChannel |
+| M33 | rescalePersChannel |
+| M34 | rescaleDiskCkpt |
+| M35 | rescaleMemCkpt |
+| M36 | rescaleGpuPup |
+| M37 | rescalePeriodicLb |
+| M38 | rescaleSectionReduce |
+| M39 | rescaleStaticInsert |
+| M40 | oneElemRegions |
+| M41 | oneElemPostP2p |
+| M42 | noStopRegionsPost |
+| M43 | postDeviceMigrate |
+| M44 | migrateMePostP2p |
+| M45 | postBcastMigrate |
+| M46 | objMgrMetaLb |
+| M47 | objMgrLbAsync |
+| M48 | objMgrRescale |
+| M49 | metaLbElemInsert |
+| M50 | metaLbDemandCreate |
+| M51 | metaLbMigrateMe |
+| M52 | postBcastRuntimeLb |
+| M53 | postNodeMigrate |
+| M54 | staticInsertLb |
+| M55 | rescaleNotCentralLb |
+| M56 | oneElemRescale |
+| M57 | rescaleAsyncJoin |
+| M58 | migrateMeRescale |
+| M59 | secondMigrateRequest |
+| M60 | postDeviceRuntimeLb |
+| M61 | metaLbDeviceRegions |
+| M62 | treeLbMoveNotMade |
+| M63 | hybridLbMoveNotMade |
+| M64 | stayCancelsLbMove |
+| M65 | deviceZcNoRdma |
+| M66 | deviceZcLcwBackend |
+| M67 | atSyncLoadHook |
+| M68 | migrateMeLoadHook |
+| M69 | metaLbLoadHook |
+| M70 | asyncLoadHook |
+| M71 | unstoppedLoadHook |
+| M72 | rescaleLoadHook |
+| M73 | loadHookUserLoad |
+| M74 | loadHookNotFinite |
+| M75 | loadHookLbFamilies |
+| M76 | loadHookPeriodicLb |
+| M77 | loadHookDeviceLoad |
+| M78 | loadHookDumpSim |
+| M79 | loadHookBoundArrays |
+| M80 | loadHookGroupCharge |
+| M81 | loadHookHybridLb |
+| M82 | loadHookChangesElems |
+| M83 | loadHookCommSend |
+| M84 | diffusionAsync |
+| M85 | diffusionSyncResume |
+| M86 | diffusionMetaLb |
+| M87 | diffusionMoveNotMade |
+| M88 | diffusionAvailVector |
+| M89 | distLbManualStart |
+| M90 | distLbDiskCkpt |
+| M91 | boundArrayDestroy |
+| M92 | boundDestroyMigrating |
+| M95 | boundInsertRemoteMove |
+| M96 | boundInsertLocalMove |
+| M97 | lateMsgToMovedElem |
+| M119 | resumedEpochJoin |
+| M126 | arrayDestroyRace |
+| M127 | memCkptDestroyedArray |
+| M128 | diskCkptDestroyedGroup |
+| P1 | deviceRegionLocal |
+| P2 | regionsDiskCkpt |
+| P3 | migrateMeRegions |
+| P4 | regionsTreeLbSubtree |
+| P5 | ckChannelDiskCkpt |
+| P6 | gpuPupDiskCkpt |
+| P7 | postDiskCkpt |
+| P9 | memCkptRollbackMoved |
+| P13 | rescaleOrderContext |
+| P14 | rescaleStartupOptions |
+| P15 | persChannelCkLoop |
+| P16 | ownLbPlusBalancer |
+| P17 | regionsMemCkpt |
+| P18 | rescaleReduceInFlight |
+| P19 | rescaleSectionDestroyed |
+| P20 | rescaleWaitingRound |
+| P21 | rescaleRequestVsOrder |
+| P22 | rescaleDuringExit |
+| P23 | rescaleRequestContext |
+| P24 | rescalePendingCkpt |
+| P25 | rescalePe0Leaves |
+| P26 | rescaleNotNoop |
+| P27 | deviceRegionIpc |
+| P28 | deviceRegionNetwork |
+| P29 | deviceRegionStaged |
+| P30 | deviceRegionMigrate |
+| P31 | deviceRegionOwnMemory |
+| P32 | deviceWorkAtSync |
+| P33 | deviceQdVisibility |
+| P34 | deviceRegionNoGpuBuild |
+| P35 | streamRemoteHostRegion |
+| P36 | deviceOwnerNoDevice |
+| P37 | deviceAllocUnknown |
+| P38 | regionsManagedMemory |
+| P39 | deviceRegionCuda |
+| P40 | deviceRegionVmmPool |
+| P41 | regionAllocGpuPool |
+| P42 | deviceRegionQd |
+| P43 | deviceRegionPostChannel |
+| P44 | sectionRestartRedelegate |
+| P45 | sectionStaleCookie |
+| P46 | sectionAutoDelegatePup |
+| P47 | sectionDoubleDelegate |
+| P48 | sectionBufferedMcast |
+| P49 | sectionsRescale |
+| P50 | ckptSingletonChares |
+| P51 | ckptChareDuringRestore |
+| P52 | zcBufferRegRefused |
+| P53 | regionRegRefused |
+| P56 | sdagBufferedMigrate |
+| P57 | sdagWhenNokeep |
+| P58 | sdagScopedMsgMigrate |
+| P59 | sdagSharedClosure |
+| P60 | sdagRednTargetArrays |
+| P61 | rednTargetNocopy |
+| P63 | proxyCookieReduce |
+| P64 | proxyCookieLate |
+| P65 | proxyCookieFrag |
+| P66 | proxyCookieXarray |
+| P67 | proxyCookieShared |
+| P68 | cookieKindMix |
 
 ## 5. Planned (not merged; not in the cells)
 

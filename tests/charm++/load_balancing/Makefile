@@ -9,6 +9,9 @@ DIRS = \
   ckpt_async \
   memcontract \
   model_load \
+  resume_once \
+  array_destroy \
+  resume_recheck \
 
 TESTDIRS = $(DIRS)
 

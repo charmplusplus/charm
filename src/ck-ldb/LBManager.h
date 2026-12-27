@@ -893,11 +893,20 @@ void LBClearLoads();
 
 inline LBManager* LBManagerObj() { return LBManager::Object(); }
 
+#if CMK_LBDB_ON
 inline void CkStartLB() { LBManager::Object()->StartLB(); }
 
 inline void get_avail_vector(std::vector<char> & bitmap) { LBManagerObj()->get_avail_vector(bitmap); }
 
 inline void set_avail_vector(const std::vector<char> & bitmap) { LBManagerObj()->set_avail_vector(bitmap); }
+#else
+// No LBManager group exists: AtSync resumes at once, and every PE is available.
+inline void CkStartLB() {}
+
+inline void get_avail_vector(std::vector<char> & bitmap) { bitmap.assign(CkNumPes(), 1); }
+
+inline void set_avail_vector(const std::vector<char> &) {}
+#endif
 
 //  a helper class to suspend/resume load instrumentation when calling into
 //  runtime apis
@@ -912,7 +921,9 @@ class SystemLoad
 
   ~SystemLoad()
   {
+#if CMK_LBDB_ON
     if (objHandle) lbmgr->ObjectStart(*objHandle);
+#endif
   }
 };
 
