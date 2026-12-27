@@ -1364,17 +1364,21 @@ void CkMemCheckPT::rollback()
   if (moved != 0)
     CkAbort("CharmFT> rollback refused: %d array elements migrated on PE %d since the last "
             "in-memory checkpoint; load balancing between a checkpoint and its rollback is "
-            "not supported", moved, CkMyPe());
+            "not supported [combo P9]: take a new in-memory checkpoint after the migration "
+            "(from ResumeFromSync, for example) and before the rollback", moved, CkMyPe());
   int inserted = CpvAccess(insertionsSinceCheckpoint);
   if (inserted != 0)
     CkAbort("CharmFT> rollback refused: %d array elements inserted on PE %d since the last "
             "in-memory checkpoint; inserting array elements between a checkpoint and its "
-            "rollback is not supported", inserted, CkMyPe());
+            "rollback is not supported [combo P9]: take a new in-memory checkpoint after the "
+            "insertion and before the rollback", inserted, CkMyPe());
   int deleted = CpvAccess(deletionsSinceCheckpoint);
   if (deleted != 0)
     CkAbort("CharmFT> rollback refused: %d array elements deleted on PE %d since the last "
             "in-memory checkpoint; deleting array elements between a checkpoint and its "
-            "rollback is not supported", deleted, CkMyPe());
+            "rollback is not supported [combo P9]: take a new in-memory checkpoint after the "
+            "deletion has completed on every PE (at quiescence after ckDestroy, for example) "
+            "and before the rollback", deleted, CkMyPe());
   // counted before the restore, so it is current when the callback runs
   rollbacksSinceCheckpoint++;
   restart(-1);

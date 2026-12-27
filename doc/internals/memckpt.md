@@ -226,7 +226,9 @@ elements created before the first checkpoint are not counted, and
 `rollback` aborts on any PE where one is nonzero:
 `CharmFT> rollback refused: N array elements migrated on PE p since the
 last in-memory checkpoint; load balancing between a checkpoint and its
-rollback is not supported`, or the same with `inserted` or `deleted`.
+rollback is not supported [combo P9]: take a new in-memory checkpoint after
+the migration (from ResumeFromSync, for example) and before the rollback`,
+or the same with `inserted` or `deleted` and the remedy for that change.
 
 ### Epoch and life
 

@@ -184,10 +184,11 @@ Since beta1:
   chare, as ChaNGa's does (#4593). With the syncft build option, an
   in-memory checkpoint or rollback after a whole array was destroyed no
   longer crashes, and a rollback after a bound array was destroyed whole
-  is refused as a deletion, as other deletions are (it crashed). A disk
-  checkpoint after a group without a migration constructor was deleted
-  on every PE, as CkIO deletes one when a read session is closed, no
-  longer aborts.
+  is refused as a deletion, as other deletions are (it crashed); each
+  refusal of a rollback names its remedy, a new in-memory checkpoint
+  after the change. A disk checkpoint after a group without a migration
+  constructor was deleted on every PE, as CkIO deletes one when a read
+  session is closed, no longer aborts.
 
 - Fixed, arrays and groups: reductions after out-of-order inactive
   messages and after insertion (#4476, #4479); a multicast tree freed
