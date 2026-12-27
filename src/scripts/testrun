@@ -51,6 +51,12 @@ then
   # LCI's bootstrap reads the inherited SLURM_NTASKS/SLURM_PROCID and waits
   # for peers that never come. Unset, the default is lcrun for multi-process
   # and a bare exec for single-process, as on a workstation or hosted CI.
+  # "%c" in a flag is replaced by the cores each process of this run needs,
+  # one per PE (+pe divided by the processes), so "-c%c" gives a +p23 run 23
+  # cores and a +p2 run 2. TESTRUN_MAX_CORES, when set, is the most cores the
+  # whole run may take (a site sets it a few below what its nodes have); a
+  # run that wants more gets that many and a note, and a build that pins PEs
+  # to cores will then refuse to start it.
   #
   # Address space randomization: a migratable thread (an AMPI rank) that
   # moves to another process, or is restored from a checkpoint by a new
@@ -81,7 +87,12 @@ then
     fi
   fi
   if [[ -n "$TESTRUN_LAUNCHER" ]]; then
-    read -r -a launcher <<< "$TESTRUN_LAUNCHER"
+    cores=$((p / procs))
+    if [[ "$TESTRUN_MAX_CORES" =~ ^[0-9]+$ ]] && (( cores * procs > TESTRUN_MAX_CORES )); then
+      cores=$((TESTRUN_MAX_CORES / procs)); (( cores >= 1 )) || cores=1
+      echo "testrun(reconverse): +pe $p in $procs processes wants more than TESTRUN_MAX_CORES=$TESTRUN_MAX_CORES cores; giving each process $cores" >&2
+    fi
+    read -r -a launcher <<< "${TESTRUN_LAUNCHER//%c/$cores}"
     cmd=("${launcher[@]}" -n "$procs" "${norand[@]}" "$prog" +pe "$p" "${args[@]}")
   elif [[ $procs -gt 1 ]]; then
     LCRUN="$CHARMBIN/lcrun"

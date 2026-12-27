@@ -32,7 +32,7 @@ of a node are then not numbered consecutively, a layout CI cannot produce on
 one machine and the default block placement never shows:
 
     SITE=<site> NODES=2 PROCS=4 \
-      LAUNCHER_ARGS_MULTI="-N2 --ntasks-per-node=2 -c8 --distribution=cyclic" \
+      LAUNCHER_ARGS_MULTI="-N2 --ntasks-per-node=2 -c%c --distribution=cyclic" \
       CHARM_BUILD=<build> tests/reconverse-site-run.sh tests/charm++/megatest
 
 The script supplies the site's launcher; with the wrong `--mpi` plugin each
