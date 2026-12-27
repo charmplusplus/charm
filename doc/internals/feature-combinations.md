@@ -371,6 +371,7 @@ One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M4
 | M90 | distLbDiskCkpt |
 | M91 | boundArrayDestroy |
 | M92 | boundDestroyMigrating |
+| M93 | asyncNoSyncResume |
 | M102 | positionNotFinite |
 | M103 | positionKeySlots |
 | M104 | slotsDumpSim |
@@ -444,6 +445,7 @@ One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M4
 | P59 | sdagSharedClosure |
 | P60 | sdagRednTargetArrays |
 | P61 | rednTargetNocopy |
+| P62 | regionsNoSyncResume |
 | P63 | proxyCookieReduce |
 | P64 | proxyCookieLate |
 | P65 | proxyCookieFrag |
