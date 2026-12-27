@@ -2,7 +2,12 @@
 -include ../../../include/conv-mach-opt.mak
 CHARMC = ../../../bin/charmc $(OPTS)
 
-all: rescale lbrescale shrink giveup
+# shrink linked with tracing, where the build has it
+ifeq ($(CMK_TRACE_ENABLED),1)
+TRACED = shrink_traced
+endif
+
+all: rescale lbrescale shrink giveup $(TRACED)
 
 rescale: rescale.o
 	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
@@ -18,6 +23,9 @@ lbrescale.o: lbrescale.C lbrescale.decl.h
 
 shrink: shrink.o
 	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
+
+shrink_traced: shrink.o
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast -tracemode projections
 
 shrink.decl.h shrink.def.h: shrink.ci
 	$(CHARMC) $<
@@ -148,8 +156,9 @@ endef
 
 # shrink in $(1) processes, one PE each, with options $(2): PEs leave, and it
 # ends with $(3) PEs. LCI can remove a process with its OFI backend only.
+# $(4): the program, if not shrink.
 define shrinks
-	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./shrink +p$(1) $(2)) > shrink.out 2>&1; rc=$$?; \
+	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./$(or $(4),shrink) +p$(1) $(2)) > shrink.out 2>&1; rc=$$?; \
 	cat shrink.out; \
 	if [ $$rc -ne 0 ]; then \
 	  echo "shrink $(2) in $(1) processes: exit $$rc"; exit 1; \
@@ -160,9 +169,9 @@ define shrinks
 endef
 
 # shrink in $(1) processes, one PE each, with options $(2): exits with a
-# nonzero status and prints $(3).
+# nonzero status and prints $(3). $(4): the program, if not shrink.
 define shrinkaborts
-	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./shrink +p$(1) $(2)) > shrink.out 2>&1; rc=$$?; \
+	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./$(or $(4),shrink) +p$(1) $(2)) > shrink.out 2>&1; rc=$$?; \
 	if [ $$rc -eq 0 ]; then \
 	  cat shrink.out; echo "shrink $(2) in $(1) processes: expected a nonzero exit"; exit 1; \
 	elif ! grep -q "$(3)" shrink.out; then \
@@ -275,7 +284,7 @@ SHRINK_OPTS = +rescalable $(EXPAND_OPTS)
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
-test: rescale lbrescale shrink giveup
+test: rescale lbrescale shrink giveup $(TRACED)
 	$(call passes,1,-raw,rescale: 3 rescales carried out)
 	$(call passes,1,-exit,Reconverse> Rescale 1: continuing)
 	$(call passes,1,-exitthreaded,Reconverse> Rescale 1: continuing)
@@ -427,6 +436,12 @@ ifneq ($(TESTRUN_PROCS),2)
 	$(call shrinks,3,-section -copy 1 $(SHRINK_OPTS),2)
 	$(call shrinks,6,-homed=4 -copy 4$(COMMA)5 1 1 $(SHRINK_OPTS),2)
 	$(call shrinkaborts,3,-stale 1 $(SHRINK_OPTS),PE . has no member of its section \[combo P49\])
+ifneq ($(TRACED),)
+	@# tracing: a request that keeps every PE is carried out, one that drops a PE is refused
+	$(call shrinks,2,:0 $(SHRINK_OPTS),2,$(TRACED))
+	$(call shrinkaborts,2,1 $(SHRINK_OPTS),request 1 refused: .*tracing.*\[combo P69\],$(TRACED))
+	@rm -f $(TRACED).*
+endif
 	$(call shrinks,3,-fixed 1 $(SHRINK_OPTS),3)
 	$(call shrinks,4,-chare=3 1 $(SHRINK_OPTS),3)
 	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
@@ -502,4 +517,5 @@ clean:
 	rm -rf rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
 	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out \
 	  shrink shrink.o shrink.decl.h shrink.def.h shrink.out \
+	  shrink_traced shrink_traced.* \
 	  giveup giveup.o giveup.decl.h giveup.def.h giveup.out giveup.ckpt

@@ -4,6 +4,8 @@ rescale.ckpt
 lbrescale
 lbrescale.out
 shrink
+shrink_traced
+shrink_traced.*
 shrink.out
 giveup
 giveup.out

@@ -1850,6 +1850,10 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
                "support that: %s [combo P26]", name, why);
       return buf;
     }
+    if (CkpvAccess(_traces)->length() > 0)
+      return "the request changes the PEs, and the program is linked with tracing (-tracemode), "
+             "whose logs are per PE and would not be usable [combo P69]: trace a run that does "
+             "not rescale, or link without -tracemode";
     if (!req.keep.empty() && !req.keep[_lb_args.central_pe()])
     {
       snprintf(buf, n, "the request removes PE %d, where the central balancer runs (+LBCentPE) "
