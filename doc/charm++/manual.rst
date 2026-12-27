@@ -7939,7 +7939,12 @@ element bound to it may be migrating, whether by load balancing or
 already in use. The element must exist before the migration starts, or be
 inserted after the migration has completed (at quiescence, for example).
 Sending the insertion before the migration starts is not enough, because it may
-be handled later. The program aborts if the two meet.
+be handled later. The program aborts if the two meet. When the element bound
+to it migrated from another process with ``pup_buffer`` data, the migration
+completes only after its arrival's work: an insertion on that PE from the
+element's ``ckJustMigrated``, or from a ``ResumeFromSync`` that waited for the
+data, is made at once and aborts too. Insert from a message handled later (one
+the element sends itself, for example), or at quiescence.
 
 Bound arrays are often useful if A[i] and B[i] perform different aspects
 of the same computation, and thus will run most efficiently if they lie
@@ -9438,9 +9443,8 @@ remedy and ``[combo M124]``:
   (from its ``ckJustMigrated`` on) and, if it migrated at a load-balancing
   step, after that step's ``ResumeFromSync``. Balance with blocking
   ``AtSync()`` steps, and migrate the element by a message (``migrateMe``,
-  which waits for the data; also from ``ResumeFromSync``). A ``ckMigrate``
-  from ``ResumeFromSync`` aborts while an element bound to it still waits
-  for its own ``ResumeFromSync``. Periodic load
+  which waits for the data; also from ``ResumeFromSync``). Do not call
+  ``ckMigrate`` from ``ResumeFromSync``; use ``migrateMe``. Periodic load
   balancing (``+LBPeriod``, ``LBManager::SetLBPeriod``), steps joined ahead
   with ``AtSync(0)`` or ``AtSyncStart(0)`` while the element is ready to
   migrate, a ``ckMigrate`` by a direct call, and a ``ckMigrate`` from
@@ -9453,12 +9457,12 @@ remedy and ``[combo M124]``:
   do not rely on either. This protection assumes that the element, or an
   element bound to it, uses ``AtSync``: only then does a step's resume wait
   for the data. An element that does not use ``AtSync``, and whose ``pup``
-  uses ``pup_buffer``, must not be moved by load balancing while its data
+  uses ``pup_buffer``, must not be migrated by load balancing while its data
   may still be arriving: pup its data by value.
 
 A rescale point counts such a migration as in progress until its data has
 landed (``migrations and post messages``), so a rescale request at a step
-that moves these elements between processes can be postponed. (A zero-copy
+that migrates these elements between processes can be postponed. (A zero-copy
 post transfer is the program's own; destroying the whole array while one is
 in flight aborts.)
 

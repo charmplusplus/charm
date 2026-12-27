@@ -1250,16 +1250,20 @@ bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
             idx2str(idx), CkMyPe());
   }
   // The element it is bound to has landed here from another process and its
-  // zero-copy pup data is still arriving: its migration completes only after
-  // the data (an element made now would be told it arrived). Also reached by
-  // a demand creation at the sibling's record.
+  // zero-copy pup data is still arriving, or its arrival's work is under way
+  // (its ckJustMigrated, a parked ResumeFromSync): its migration completes
+  // only after that (an element made in callArrived would be told it
+  // arrived). Also reached by a demand creation at the sibling's record.
   if (locMgr->servesBoundArrays() && !locMgr->bufferedActiveRgetMsgs.empty() && locMgr->lookupID(idx, siblingId) &&
       locMgr->bufferedActiveRgetMsgs.count(siblingId) != 0)
   {
     CkAbort("The insertion of element %s of a bound array was handled on PE %d while the element it is bound to,"
-            " which migrated there from another process, is still arriving with zero-copy pup data. Do not insert a"
-            " bound element while the other elements of its index may be migrating: make sure that it exists"
-            " before the migration starts, or insert it after the migration has completed [combo M95].",
+            " which migrated there from another process, is still arriving with zero-copy pup data, or its"
+            " arrival's work (its ckJustMigrated, or a ResumeFromSync that waited for the data) is under way. Do"
+            " not insert a bound element while the other elements of its index may be migrating: make sure that it"
+            " exists before the migration starts, or insert it after the migration has completed, from a message"
+            " handled later or at quiescence; an insertion on the same PE from that element's ckJustMigrated or"
+            " from a ResumeFromSync that waited for its data is made at once and aborts [combo M95].",
             idx2str(idx), CkMyPe());
   }
 

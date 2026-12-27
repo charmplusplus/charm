@@ -144,7 +144,7 @@ zcPupWindow, feature-combinations.md):
   only while the id is there, and cleared by the walk before it leaves.
 
 The arrival is reported to the balancer, and the move ledger acknowledged,
-at the unpack (`immigrateWithDevice`), so the step that moved the element can
+at the unpack (`immigrateWithDevice`), so the step that migrated the element can
 end, and resume it, before its data has landed; the resume is then parked as
 above. A disk checkpoint and the rescale point's vote count the migration as
 in progress until `processAfterActiveRgetsCompleted` (`CkMigrationFinished`,
@@ -330,7 +330,7 @@ migration, at the memory cost of broadcasts kept until spring cleaning.
   resume still waits. The element's pup aborts if packed with its data not
   landed.
 - tests/charm++/rescale: lbrescale `-zcpup`, every Cell with `pup_buffer`
-  data moved at the first step with the gets parked: the rescale point is
+  data migrated at the first step with the gets parked: the rescale point is
   postponed once (`migrations and post messages`), then carried out.
 - src/ck-core/ckarray.C: `CProxy_ArrayBase::ckInsertIdx`,
   `CkArray::prepareCtorMsg` (stamping on the inserting PE);

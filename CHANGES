@@ -243,7 +243,7 @@ Since beta1:
   remedy (destroy the array after the step's ResumeFromSync, or at
   quiescence). Migrating the element again in that time (a periodic or
   joined-ahead load balancing step, ckMigrate by a direct call, or a
-  migration before the ResumeFromSync of the step that moved it) packed
+  migration before the ResumeFromSync of the step that migrated it) packed
   unfilled buffers or lost that ResumeFromSync; it now aborts likewise,
   as does deleting the element by a direct call (an [inline] or [local]
   entry method, ckLocal(), an inline callback, TRAM's local delivery).

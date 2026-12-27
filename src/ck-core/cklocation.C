@@ -5197,7 +5197,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
               "the data by value, PUParray, under periodic load balancing or steps joined with AtSync(0)), and "
               "migrate it by a message (migrateMe, also from ResumeFromSync), not by a direct call (ckMigrate) "
               "before then. This protects an element that uses AtSync, or is bound to one that does; pup the data "
-              "of any other element that load balancing moves by value\n",
+              "of any other element that load balancing migrates by value\n",
               d, CkMyPe(), toPe,
               parked ? "the ResumeFromSync of the load balancing step it migrated here in (its own or a bound "
                        "element's) waits for its arrival with zero-copy pup data"
