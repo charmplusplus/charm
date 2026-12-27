@@ -2,7 +2,7 @@
 -include ../../../include/conv-mach-opt.mak
 CHARMC = ../../../bin/charmc $(OPTS)
 
-all: rescale lbrescale shrink
+all: rescale lbrescale shrink giveup
 
 rescale: rescale.o
 	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
@@ -23,6 +23,15 @@ shrink.decl.h shrink.def.h: shrink.ci
 	$(CHARMC) $<
 
 shrink.o: shrink.C shrink.decl.h
+	$(CHARMC) -c $<
+
+giveup: giveup.o
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs
+
+giveup.decl.h giveup.def.h: giveup.ci
+	$(CHARMC) $<
+
+giveup.o: giveup.C giveup.decl.h
 	$(CHARMC) -c $<
 
 rescale.decl.h rescale.def.h: rescale.ci
@@ -177,6 +186,28 @@ define expands
 	rm -f shrink.out
 endef
 
+# giveup in $(1) processes, one PE each, with mode and options $(2): exits with
+# status 0 and prints $(3).
+define gives_up
+	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./giveup $(2) +p$(1) $(SHRINK_OPTS)) > giveup.out 2>&1; rc=$$?; \
+	cat giveup.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "giveup $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif ! grep -q "$(3)" giveup.out; then \
+	  echo "giveup $(2) in $(1) processes: '$(3)' missing"; exit 1; \
+	fi
+	rm -f giveup.out
+endef
+
+# giveup, in mode $(2), writes a checkpoint in $(1) processes, of which $(3) are
+# left at that time, and is restarted in $(4).
+define gives_up_and_restarts
+	@rm -rf giveup.ckpt
+	$(call gives_up,$(1),$(2) giveup.ckpt,giveup: checkpoint written$(COMMA) $(3) PEs)
+	$(call gives_up,$(4),+restart giveup.ckpt,giveup: PASSED after the restart$(COMMA) $(4) PEs)
+	@rm -rf giveup.ckpt
+endef
+
 # lbrescale in $(1) processes, one PE each, with options $(2): exits with a
 # nonzero status and prints $(3).
 define lbaborts
@@ -244,7 +275,7 @@ SHRINK_OPTS = +rescalable $(EXPAND_OPTS)
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
-test: rescale lbrescale shrink
+test: rescale lbrescale shrink giveup
 	$(call passes,1,-raw,rescale: 3 rescales carried out)
 	$(call passes,1,-exit,Reconverse> Rescale 1: continuing)
 	$(call passes,1,-exitthreaded,Reconverse> Rescale 1: continuing)
@@ -283,6 +314,7 @@ test: rescale lbrescale shrink
 	$(call passes,1,-raw -ckpt rescale.ckpt $(CKPT_LB),$(CKPT_WRITTEN),rescale: 3 rescales carried out)
 	$(call passes,1,+restart rescale.ckpt,$(RESTARTED),$(ANNOUNCED_AFTER_RESTART))
 	@rm -rf rescale.ckpt
+	$(call gives_up_and_restarts,1,refused,1,1)
 ifneq ($(RUN_PROCS),)
 	$(call passes,2,-raw,rescale: 3 rescales carried out)
 	$(call passes,3,-raw -iters 4 -every 1,rescale: 4 rescales carried out)
@@ -342,6 +374,13 @@ ifneq ($(TEST_TIER),pr)
 endif
 # These set their own numbers of processes: once is enough.
 ifneq ($(TESTRUN_PROCS),2)
+	$(call gives_up_and_restarts,3,nostep,3,2)
+	$(call gives_up_and_restarts,3,postponed +rescale_max_postponements 1,3,2)
+	$(call gives_up_and_restarts,3,second,2,1)
+	$(call gives_up,3,intime,giveup: PASSED)
+	$(call gives_up,3,replaced,giveup: PASSED$(COMMA) 3 requests$(COMMA) 2 PEs)
+	$(call gives_up,3,other,giveup: PASSED$(COMMA) 2 requests$(COMMA) 2 PEs)
+	$(call gives_up,3,held,giveup: PASSED$(COMMA) 40 requests$(COMMA) 3 PEs)
 	$(call shrinks,2,1 $(SHRINK_OPTS),1)
 	$(call shrinks,4,3 $(SHRINK_OPTS),3)
 	$(call shrinks,4,1 $(SHRINK_OPTS),3)
@@ -439,7 +478,7 @@ endif
 	$(call refused,1,+rescalable +randomized_msgq -raw,cannot be combined with +randomized_msgq: drop one of the two options)
 	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: this run was not started with ConverseInitRescalable (Charm++: +rescalable): start the program with +rescalable)
 else
-test: rescale lbrescale shrink
+test: rescale lbrescale shrink giveup
 	$(call refused,1,+rescalable -raw,+rescalable: this Charm++ was built without --enable-shrinkexpand: build it with --enable-shrinkexpand)
 	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
 	$(call lbpasses,1,+balancer GreedyRefineCentralLB -refuse,lbrescale: request 1 refused: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
@@ -451,4 +490,5 @@ smptest: all
 clean:
 	rm -rf rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
 	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out \
-	  shrink shrink.o shrink.decl.h shrink.def.h shrink.out
+	  shrink shrink.o shrink.decl.h shrink.def.h shrink.out \
+	  giveup giveup.o giveup.decl.h giveup.def.h giveup.out giveup.ckpt

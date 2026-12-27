@@ -18,6 +18,9 @@
 #   supersede     the server holds its Cells until request 2 is announced
 #                 (-hold 2): a first client's request is superseded by a
 #                 second client's, which is carried out;
+#   expire        the server holds its Cells until request 2 is announced
+#                 (-hold 2), so no step carries request 1, which has a
+#                 give-up time; request 2 is carried out;
 #   refuse-flag   a build with --enable-shrinkexpand, run without
 #                 +rescalable: a request is refused, naming +rescalable;
 #   refuse-build  a build without the option: a request is refused, naming
@@ -124,6 +127,12 @@ supersede)
   if ! echo "$line" | grep -q "^client: rescale: SUPERSEDED seq=1 step=-1 postponements=0: superseded by request 2"; then
     echo "test.sh: the first client: expected SUPERSEDED seq=1"; rc=1
   fi
+  ;;
+expire)
+  rescales=1
+  expect "^client: rescale: EXPIRED seq=1 step=-1 postponements=0: not carried out by its give-up time" rescale "$npes" all 60 1
+  expect "^client: rescale: CARRIED_OUT seq=2 " rescale "$npes" all 60 60
+  grep -q "^server: expired 1" "$out" || { echo "test.sh: the program was not told of the expiry"; rc=1; }
   ;;
 refuse-flag)
   rescales=0

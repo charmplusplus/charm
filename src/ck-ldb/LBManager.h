@@ -401,10 +401,14 @@ class LBManager : public CBase_LBManager
     int targetNumPes = 0;
     std::vector<char> keep;  // empty: every PE stays
     int postponements = 0;
+    bool givesUp = false;  // the request has a give-up time
     bool drops() const { return std::count(keep.begin(), keep.end(), 0) > 0; }
   };
   RescaleRequest rescale_pending, rescale_in_point;
   int rescale_next_seq = 1;
+  // PE 0: the newest refused request with a give-up time, until a request is accepted; 0: none.
+  int rescale_unmet = 0;
+  void rescaleRefused(const RescaleRequest& r) { if (r.givesUp) rescale_unmet = r.seq; }
   const char* rescaleRefusal(const RescaleRequest& r, const int* counts, const char* when,
                              char* buf, size_t n);
   int rescalePostpone(int step, const char* cause, const char* remedy);
@@ -445,9 +449,12 @@ class LBManager : public CBase_LBManager
   // No-restart rescale requests (CkRescaleRequest; doc/internals/rescale.md,
   // "The request and the load balancing step"). PE 0 keeps the request; every
   // PE keeps the number of the newest request announced to it.
-  int rescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply);
+  int rescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply,
+                     double giveUpAfter);
+  void rescaleGiveUp(int seq);  // PE 0: the request's give-up time has come
   void RescaleAnnounced(int seq, std::vector<char> keep);
   // PE 0, after a rescale: every PE's elements are known at their homes.
+  void RescaleExpired(int seq, bool announced);  // entry, every PE
   void RescaleHomesInformed(CkReductionMsg* m);  // entry, every PE
   void RescaleSectionStage();                    // entry, every PE
   void rescaleFinished(int seq);

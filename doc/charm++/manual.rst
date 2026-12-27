@@ -14932,7 +14932,8 @@ rescale with
 
 .. code-block:: c++
 
-   int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply);
+   int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply,
+                        double giveUpAfter = 0);
 
 ``keep`` has ``CkNumPes()`` entries, nonzero for each PE that stays, or
 is ``NULL`` (every PE stays). ``targetNumPes`` must be the number of PEs
@@ -14943,11 +14944,12 @@ for example ``+balancer GreedyRefineCentralLB``), after the step's
 migrations, while the elements that called ``AtSync`` are held; they
 receive ``ResumeFromSync`` after the rescale. ``reply`` receives one
 ``CkDataMsg`` whose data is a ``CkRescaleReply``: ``outcome``
-(``CK_RESCALE_CARRIED_OUT``, ``CK_RESCALE_SUPERSEDED`` or
-``CK_RESCALE_REFUSED``), ``seq`` (the request's number), ``step`` (the
+(``CK_RESCALE_CARRIED_OUT``, ``CK_RESCALE_SUPERSEDED``,
+``CK_RESCALE_REFUSED`` or ``CK_RESCALE_EXPIRED``), ``seq`` (the request's number), ``step`` (the
 load balancing step, or -1), ``postponements`` and ``text``. The reply
 is sent once, with the final outcome: carried out; superseded, when a
-newer request replaced this one before its rescale point; or refused. A
+newer request replaced this one before its rescale point; refused; or
+expired ("PEs that will be taken away", below). A
 step at which the request cannot be carried out (one of the checks below
 fails) postpones it to the next step, and PE 0 prints ``Charm++>
 Warning: rescale request S postponed at LB step T (k of K): <cause>``;
@@ -15085,6 +15087,43 @@ run of one process, refuses the request.
   in progress is refused once the PEs have left, because its ``keep``
   uses the old numbers: request again.
 
+PEs that will be taken away. A cloud provider gives notice, for example two
+minutes, before it takes back a spot instance. The request for such PEs says
+how many seconds it may wait, in ``giveUpAfter``; about half of the notice
+leaves the other half for a checkpoint. Such a request is not refused after
+``K`` postponements. If it has not been carried out when the time is over, it
+is withdrawn (``CK_RESCALE_EXPIRED``), and the callbacks registered with
+
+.. code-block:: c++
+
+   void CkRescaleOnExpired(const CkCallback &cb);
+
+are sent a ``CkDataMsg`` holding the request's number (an ``int``). The
+program then writes a disk checkpoint (``CkStartCheckpoint``) at its next
+safe point and exits, and whoever started it restarts it with ``+restart`` on
+the machines that are left:
+
+.. code-block:: c++
+
+   // in the main chare, at startup and after a restart
+   CkRescaleOnExpired(CkCallback(CkIndex_Main::expired(nullptr), thisProxy));
+
+   // at the end of an iteration, if expired() has been called
+   CkStartCheckpoint("ckpt", CkCallback(CkCallback::ckExit));
+
+- The callback is sent also for a request that was refused, at its give-up
+  time and not before, so that a corrected request can still be made. A newer
+  request that is accepted takes the place of an older one: if it has no
+  ``giveUpAfter``, no callback is sent.
+- A rescale point in progress at the give-up time is finished first. If it
+  carries the request out, no callback is sent.
+- The runtime does not end the program. A program without this callback, or
+  that has no time left for the checkpoint, is lost with the machine.
+- Registrations are per PE and are kept, renumbered and lost as those of
+  ``CkRescaleOnRequest``. One callback, to the main chare, is enough.
+- The time is measured by PE 0's scheduler: an entry method that runs on PE 0
+  at that moment ends first.
+
 Adding PEs. The program ``charm_coordinator``, in the ``bin`` directory of
 the build, holds the membership of the job. Start it first, on any host
 that all processes can reach, with the number of processes the job starts
@@ -15149,17 +15188,19 @@ is ``ccs-client.h`` with ``-lccs-client``). The CCS handler
   writes them): the target number of PEs, and the number of entries
   that follow, which must be ``CkNumPes()``;
 - one ``char`` per PE, nonzero for a PE that stays. The target is the
-  number of these plus the number of waiting processes to take in.
+  number of these plus the number of waiting processes to take in;
+- optionally, a 4-byte integer in network byte order: ``giveUpAfter``, in
+  whole seconds (0: none).
 
 Send the request to PE 0 (the ``pe`` argument of ``CcsSendRequest`` is
 0). On any other PE the handler is not registered: reconverse prints
 ``CCS: Unknown CCS handler name 'CkRescaleRequest' requested`` and
 closes the connection with an empty reply. The reply is one
 NUL-terminated line, ``<OUTCOME> seq=<S> step=<T> postponements=<K>:
-<text>``, where ``OUTCOME`` is ``CARRIED_OUT``, ``SUPERSEDED`` or
-``REFUSED`` and the rest are the fields of ``CkRescaleReply``. There is
+<text>``, where ``OUTCOME`` is ``CARRIED_OUT``, ``SUPERSEDED``,
+``REFUSED`` or ``EXPIRED`` and the rest are the fields of ``CkRescaleReply``. There is
 one reply per request, with the final outcome: the client waits until
-the request has been carried out, superseded or refused, which can take
+the request has been carried out, superseded, refused or withdrawn, which can take
 up to ``K + 1`` load balancing steps, since a postponement sends no
 reply; give the client's receive (``CcsRecvResponse``) a timeout longer
 than that. A request whose payload does not have this form is refused at

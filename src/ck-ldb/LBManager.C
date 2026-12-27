@@ -41,8 +41,9 @@ CkpvDeclare(bool, lbmanagerInited); /**< true if lbdatabase is inited */
 CkpvDeclare(int, _lbStepRequested);
 CkpvDeclare(int, _lbStepPeriod);
 CkpvDeclare(int, _lbStepTentative);
-// CkRescaleOnRequest's callbacks on this PE.
+// CkRescaleOnRequest's and CkRescaleOnExpired's callbacks on this PE.
 CkpvDeclare(std::vector<CkCallback>*, _rescaleOnRequest);
+CkpvDeclare(std::vector<CkCallback>*, _rescaleOnExpired);
 
 extern int quietModeRequested;
 
@@ -237,6 +238,8 @@ void _loadbalancerInit()
   CkpvAccess(_lbStepTentative) = 0;
   CkpvInitialize(std::vector<CkCallback>*, _rescaleOnRequest);
   CkpvAccess(_rescaleOnRequest) = new std::vector<CkCallback>();
+  CkpvInitialize(std::vector<CkCallback>*, _rescaleOnExpired);
+  CkpvAccess(_rescaleOnExpired) = new std::vector<CkCallback>();
 
   CkpvInitialize(LBUserDataLayout, lbobjdatalayout);
   CkpvInitialize(int, _lb_obj_index);
@@ -1662,6 +1665,8 @@ void rescaleReply(CkCallback cb, int outcome, int seq, int step, int postponemen
   va_end(ap);
   if (outcome == CK_RESCALE_REFUSED)
     CkPrintf("Charm++> Rescale request %d refused: %s\n", seq, r.text);
+  else if (outcome == CK_RESCALE_EXPIRED)
+    CkPrintf("Charm++> Rescale request %d expired: %s\n", seq, r.text);
   else if (_lb_args.debug())
     CkPrintf("CharmLB> rescale request %d: %s\n", seq, r.text);
   cb.send(CkDataMsg::buildNew(sizeof(r), &r));
@@ -1862,7 +1867,13 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
   return buf;
 }
 
-int LBManager::rescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply)
+static void rescaleGiveUpFn(void* seq, double)
+{
+  if (!_ckExitStarted()) LBManager::Object()->rescaleGiveUp((int)(intptr_t)seq);
+}
+
+int LBManager::rescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply,
+                              double giveUpAfter)
 {
   RescaleRequest req;
   req.seq = rescale_next_seq++;
@@ -1870,15 +1881,19 @@ int LBManager::rescaleRequest(int targetNumPes, const char* keep, const CkCallba
   req.targetNumPes = targetNumPes;
   if (keep != nullptr) req.keep.assign(keep, keep + CkNumPes());
   const int seq = req.seq;
+  req.givesUp = giveUpAfter > 0;
+  if (req.givesUp) CcdCallFnAfter(rescaleGiveUpFn, (void*)(intptr_t)seq, giveUpAfter * 1000);
   char buf[sizeof(CkRescaleReply::text)];
   const char* why = rescaleRefusal(req, nullptr, "at the request", buf, sizeof(buf));
   if (why != nullptr)
   {
+    rescaleRefused(req);
     rescaleReply(reply, CK_RESCALE_REFUSED, seq, -1, 0, "%s", why);
     return seq;
   }
   RescaleRequest old = std::move(rescale_pending);
   rescale_pending = std::move(req);
+  rescale_unmet = 0;
   thisProxy.RescaleAnnounced(seq, rescale_pending.keep);
   if (old.seq != 0)
     rescaleReply(old.reply, CK_RESCALE_SUPERSEDED, old.seq, -1, old.postponements,
@@ -1896,6 +1911,33 @@ void LBManager::RescaleAnnounced(int seq, std::vector<char> keep)
   for (int pe = 0; pe < (int)keep.size(); pe++)
     if (!keep[pe]) rescale_leaving.push_back(pe);
   const std::vector<CkCallback> callbacks = *CkpvAccess(_rescaleOnRequest);
+  for (const CkCallback& cb : callbacks) cb.send(CkDataMsg::buildNew(sizeof(int), &seq));
+}
+
+void LBManager::rescaleGiveUp(int seq)
+{
+  if (rescale_in_point.seq == seq)
+    // Look again after the rescale point, which carries it out or postpones it.
+    CcdCallFnAfter(rescaleGiveUpFn, (void*)(intptr_t)seq, 10);
+  else if (rescale_pending.seq == seq)
+  {
+    RescaleRequest r = std::move(rescale_pending);
+    rescale_pending = RescaleRequest();
+    thisProxy.RescaleExpired(seq, true);
+    rescaleReply(r.reply, CK_RESCALE_EXPIRED, seq, -1, r.postponements,
+                 "not carried out by its give-up time, after %d postponements", r.postponements);
+  }
+  else if (rescale_unmet == seq)
+  {
+    rescale_unmet = 0;
+    thisProxy.RescaleExpired(seq, false);
+  }
+}
+
+void LBManager::RescaleExpired(int seq, bool announced)
+{
+  if (announced) rescaleFinished(seq);
+  const std::vector<CkCallback> callbacks = *CkpvAccess(_rescaleOnExpired);
   for (const CkCallback& cb : callbacks) cb.send(CkDataMsg::buildNew(sizeof(int), &seq));
 }
 
@@ -1921,10 +1963,13 @@ int LBManager::rescalePostpone(int step, const char* cause, const char* remedy)
 {
   const int k = ++rescale_pending.postponements;
   const int maxK = _lb_args.rescaleMaxPostponements();
-  if (k < maxK)
+  if (rescale_pending.givesUp || k < maxK)
   {
-    CkPrintf("Charm++> Warning: rescale request %d postponed at LB step %d (%d of %d): %s\n",
-             rescale_pending.seq, step, k, maxK, cause);
+    char bound[32];
+    if (rescale_pending.givesUp) snprintf(bound, sizeof(bound), "%d, until its give-up time", k);
+    else snprintf(bound, sizeof(bound), "%d of %d", k, maxK);
+    CkPrintf("Charm++> Warning: rescale request %d postponed at LB step %d (%s): %s\n",
+             rescale_pending.seq, step, bound, cause);
     return 0;
   }
   RescaleRequest r = std::move(rescale_pending);
@@ -1944,7 +1989,7 @@ bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* 
   {
     if (_lb_args.debug())
       CkPrintf("CharmLB> rescale request %d: superseded during step %d; request %d waits for "
-               "the next step\n", seq, step, rescale_pending.seq);
+               "the next step (0: the request expired)\n", seq, step, rescale_pending.seq);
     return false;
   }
   char buf[sizeof(CkRescaleReply::text)];
@@ -1956,6 +2001,7 @@ bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* 
     RescaleRequest r = std::move(rescale_pending);
     rescale_pending = RescaleRequest();
     *finished = r.seq;
+    rescaleRefused(r);
     rescaleReply(r.reply, CK_RESCALE_REFUSED, r.seq, step, r.postponements, "%s", why);
     return false;
   }
@@ -1978,6 +2024,7 @@ bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* 
     RescaleRequest r = std::move(rescale_pending);
     rescale_pending = RescaleRequest();
     *finished = r.seq;
+    rescaleRefused(r);
     rescaleReply(r.reply, CK_RESCALE_REFUSED, r.seq, step, r.postponements,
                  "%s, an element or singleton chare is on a PE that is unavailable at the step "
                  "(%d in all): %s "
@@ -2030,11 +2077,13 @@ void LBManager::rescaleReset()
 
   rescale_pending.reply.rescaleRenumber();
   rescale_in_point.reply.rescaleRenumber();
-  auto& onRequest = *CkpvAccess(_rescaleOnRequest);
-  for (CkCallback& cb : onRequest) cb.rescaleRenumber();
-  onRequest.erase(std::remove_if(onRequest.begin(), onRequest.end(),
-                                 [](const CkCallback& cb) { return cb.type == CkCallback::invalid; }),
-                  onRequest.end());
+  for (auto* list : {CkpvAccess(_rescaleOnRequest), CkpvAccess(_rescaleOnExpired)})
+  {
+    for (CkCallback& cb : *list) cb.rescaleRenumber();
+    list->erase(std::remove_if(list->begin(), list->end(),
+                               [](const CkCallback& cb) { return cb.type == CkCallback::invalid; }),
+                list->end());
+  }
 }
 
 int LBManager::rescalePointJoining() const
@@ -2074,6 +2123,7 @@ int LBManager::rescalePointDone(int outcome, int step)
                  "carried out at step %d, after %d postponements", step, r.postponements);
     if (p.seq != 0)
     {
+      rescaleRefused(p);
       rescaleReply(p.reply, CK_RESCALE_REFUSED, p.seq, step, p.postponements,
                    "request %d changed the number of PEs to %d first: request again", seq,
                    CkNumPes());
@@ -2092,7 +2142,8 @@ int LBManager::rescalePointDone(int outcome, int step)
                          "line printed before this one names the open entry)", kRemedyVote);
 }
 
-int CkRescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply)
+int CkRescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply,
+                     double giveUpAfter)
 {
   if (CkMyPe() != 0)
     CkAbort("CkRescaleRequest: called on PE %d [combo P23]: a rescale is requested on PE 0 "
@@ -2101,7 +2152,7 @@ int CkRescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply
     CkAbort("CkRescaleRequest: called before Charm++ startup finished (for example in a "
             "mainchare constructor) [combo P23]: request the rescale from an entry method "
             "after startup\n");
-  return LBManager::Object()->rescaleRequest(targetNumPes, keep, reply);
+  return LBManager::Object()->rescaleRequest(targetNumPes, keep, reply, giveUpAfter);
 }
 
 std::vector<int> CkRescaleLeavingPes()
@@ -2122,9 +2173,15 @@ void CkRescaleOnRequest(const CkCallback& cb)
   CkpvAccess(_rescaleOnRequest)->push_back(cb);
 }
 
+void CkRescaleOnExpired(const CkCallback& cb)
+{
+  CkpvAccess(_rescaleOnExpired)->push_back(cb);
+}
+
 /* CCS handler "CkRescaleRequest": a rescale request from a client outside the
    job. Payload, integers in network byte order: int targetNumPes, int n (must
-   be CkNumPes()), then n chars, nonzero for each PE that stays. The reply is
+   be CkNumPes()), then n chars, nonzero for each PE that stays, and optionally
+   an int, the seconds after which to give up (0: never). The reply is
    one NUL-terminated line, "<OUTCOME> seq=<S> step=<T> postponements=<K>: <text>",
    sent once with the request's final outcome (manual, "No-restart rescale"). */
 namespace {
@@ -2138,6 +2195,7 @@ void rescaleCcsReplyFn(void* param, void* msg)
   delete m;
   const char* word = r.outcome == CK_RESCALE_CARRIED_OUT ? "CARRIED_OUT"
                      : r.outcome == CK_RESCALE_SUPERSEDED ? "SUPERSEDED"
+                     : r.outcome == CK_RESCALE_EXPIRED    ? "EXPIRED"
                                                           : "REFUSED";
   char line[sizeof(r.text) + 96];
   snprintf(line, sizeof(line), "%s seq=%d step=%d postponements=%d: %s", word, r.seq, r.step,
@@ -2160,16 +2218,19 @@ void rescaleCcsHandler(void*, int len, const void* data)
     head[1] = (int)ntohl((uint32_t)head[1]);
   }
   // CkRescaleRequest reads CkNumPes() chars of the bitmap.
-  if (len != (int)sizeof(head) + CkNumPes() || head[1] != CkNumPes())
+  const int listEnd = (int)sizeof(head) + CkNumPes();
+  uint32_t giveUp = 0;
+  if ((len != listEnd && len != listEnd + (int)sizeof(giveUp)) || head[1] != CkNumPes())
   {
     rescaleReply(reply, CK_RESCALE_REFUSED, 0, -1, 0,
                  "the payload has %d bytes and an entry count of %d: expected two ints in "
                  "network byte order, the target number of PEs and the entry count (%d), then "
-                 "one char per PE, %d bytes in all",
-                 len, head[1], CkNumPes(), (int)sizeof(head) + CkNumPes());
+                 "one char per PE, %d bytes in all, or 4 more with a give-up time",
+                 len, head[1], CkNumPes(), listEnd);
     return;
   }
-  CkRescaleRequest(head[0], (const char*)data + sizeof(head), reply);
+  if (len > listEnd) memcpy(&giveUp, (const char*)data + listEnd, sizeof(giveUp));
+  CkRescaleRequest(head[0], (const char*)data + sizeof(head), reply, ntohl(giveUp));
 }
 
 }  // namespace

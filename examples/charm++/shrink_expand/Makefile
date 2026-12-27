@@ -48,6 +48,7 @@ else
 test: all
 	sh test.sh rescale $(call run, $(SERVER) +p1 +rescalable)
 	sh test.sh supersede $(call run, $(SERVER) +p1 +rescalable -hold 2)
+	sh test.sh expire $(call run, $(SERVER) +p1 +rescalable -hold 2)
 	sh test.sh refuse-flag $(call run, $(SERVER) +p1)
 endif
 else ifeq ($(TESTRUN_PROCS),2)

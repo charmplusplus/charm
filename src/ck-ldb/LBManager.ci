@@ -20,6 +20,8 @@ module LBManager {
     entry void objLoadsCollected(CkReductionMsg* m);
     // A rescale request (CkRescaleRequest), announced to every PE.
     entry void RescaleAnnounced(int seq, std::vector<char> keep);
+    // A request that was not carried out by its give-up time; announced: it was pending.
+    entry void RescaleExpired(int seq, bool announced);
     entry void RescaleHomesInformed(CkReductionMsg* m);
     entry void RescaleSectionStage();
     initnode void initnodeFn();

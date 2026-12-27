@@ -45,11 +45,12 @@ void CkRescaleOrderPoint(const CkCallback &done);
 // The outcome in a CkRescaleReply, besides CK_RESCALE_CARRIED_OUT.
 #define CK_RESCALE_SUPERSEDED 4
 #define CK_RESCALE_REFUSED 5
+#define CK_RESCALE_EXPIRED 6
 
 // The data of the CkDataMsg that CkRescaleRequest's reply callback receives.
 struct CkRescaleReply {
-  int outcome;       // CK_RESCALE_CARRIED_OUT, CK_RESCALE_SUPERSEDED or
-                     // CK_RESCALE_REFUSED
+  int outcome;       // CK_RESCALE_CARRIED_OUT, CK_RESCALE_SUPERSEDED,
+                     // CK_RESCALE_REFUSED or CK_RESCALE_EXPIRED
   int seq;           // the request's number, as CkRescaleRequest returned it
   int step;          // the load balancing step of the outcome, or -1
   int postponements; // the steps at which the request was postponed
@@ -64,7 +65,8 @@ struct CkRescaleReply {
 // postponement, and the request is refused after +rescale_max_postponements
 // (default 10) of them. Returns the request's number (1, 2, ...). reply is
 // sent once, with CK_RESCALE_CARRIED_OUT, CK_RESCALE_SUPERSEDED (a newer
-// request replaced this one before its rescale point) or CK_RESCALE_REFUSED.
+// request replaced this one before its rescale point), CK_RESCALE_REFUSED or
+// CK_RESCALE_EXPIRED.
 // PE 0 must stay. If targetNumPes is larger than the number of PEs kept,
 // processes that wait to join (CkRescaleWaiting) become the last PEs; the
 // request is refused if too few wait. It must not be smaller. The step
@@ -75,7 +77,15 @@ struct CkRescaleReply {
 // +rescale_test_evacuate the step only empties the PEs, which stay. Aborts off PE 0 and before startup has
 // finished. The manual, section "No-restart rescale", lists the refusals and
 // the rule for programs.
-int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply);
+//
+// giveUpAfter > 0 is for PEs that will be taken away: the seconds after which
+// a rescale is too late. No number of postponements refuses such a request.
+// If it has not been carried out by then, it is withdrawn
+// (CK_RESCALE_EXPIRED) and the callbacks of CkRescaleOnExpired are sent. They
+// are sent then also if it was refused, unless a newer request was accepted.
+// A rescale point in progress at that time is finished first.
+int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply,
+                     double giveUpAfter = 0);
 
 // On PE 0: the number of processes that wait to join this job. They were
 // started with the same program and options plus +newcomer, and both they and
@@ -101,6 +111,12 @@ int CkRescaleArmed();
 // in its pup when unpacking (thisProxy is not yet valid in its migration
 // constructor).
 void CkRescaleOnRequest(const CkCallback &cb);
+
+// On this PE: cb is sent, with a CkDataMsg holding the request's number (an
+// int), when a request with a giveUpAfter was not carried out in time. The
+// program writes a disk checkpoint at its next safe point and exits.
+// Registrations are kept and lost as those of CkRescaleOnRequest.
+void CkRescaleOnExpired(const CkCallback &cb);
 
 // Runtime internals, called from init.C.
 // First pass of _initCharm: registers Charm++'s check of the rescale point
