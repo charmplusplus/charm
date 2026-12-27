@@ -200,15 +200,21 @@ LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps
 # the first step and +LBDiffusionWithinTolerance 0.10 leaves alone; MetisLB for
 # step 0, DiffusionLB after it; and chains that start with DiffusionLB (with
 # +LBLoop in the loopback line under test).
+# The rows of the cap and of costcomm.cfg run in at most 2 processes (":2").
+# There, PackedMap starts every element in process 0. With 4 processes of
+# one PE, process 0 starts at 3 times the mean load, which a per-step cap of
+# 0.5 cannot bring below 1.5 in step 0. Processes 0 and 1 then also share both
+# ends of the ring, where a move changes no traffic between processes, so
+# costcomm.cfg prices it at nothing.
 LBS += DiffusionLB:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBDebug,2:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBSyncResume:-expect,improve,-tol,1.5
-LBS += DiffusionLB,+LBDiffusionBeta,1.5,+LBDiffusionMaxMoveFrac,0.5:-expect,improve,-tol,1.5
+LBS += DiffusionLB,+LBDiffusionBeta,1.5,+LBDiffusionMaxMoveFrac,0.5:-expect,improve,-tol,1.5:2
 LBS += DiffusionLB:-expect,improve,-tol,1.5,-ghosts,0
 LBS += DiffusionLB:-expect,improve,-tol,1.5,-ghosts,2
 LBS += DiffusionLB,+LBCostConfig,costs.cfg:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBCostConfig,costly.cfg:-expect,random,-inprocess,1
-LBS += DiffusionLB,+LBCostConfig,costcomm.cfg:-expect,random,-inprocess,1
+LBS += DiffusionLB,+LBCostConfig,costcomm.cfg:-expect,random,-inprocess,1:2
 LBS += DiffusionLB:-expect,improve,-tol,1.01,-maxmig,0,-map,process,-inprocess,1,-profile,uniform,-nonmig,0
 LBS += DiffusionLB:-expect,improve,-tol,1.01,-maxmig,0,-n,100,-map,spread,-skew,2,-inprocess,1,-profile,uniform,-nonmig,0
 LBS += DiffusionLB,+LBDiffusionWithinTolerance,0.10:-expect,dummy,-n,100,-map,spread,-skew,2,-inprocess,1,-profile,uniform,-nonmig,0
@@ -244,8 +250,10 @@ LBS += DiffusionLB,+LBSyncResume:-expect,improve,-tol,1.5,-trigger,1,-steps,4
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
+# An optional third field caps the run's processes (TESTRUN_PROCS) at that number.
+lbcap = $(if $(word 3,$(subst :, ,$(1))),TESTRUN_PROCS=$$(( $${TESTRUN_PROCS:-1} < $(word 3,$(subst :, ,$(1))) ? $${TESTRUN_PROCS:-1} : $(word 3,$(subst :, ,$(1))) )))
 define lbline
-	$(call run, ./lbsweep +p4 $(call lbargs,2,$(1)) $(EXTRA) +balancer $(call lbargs,1,$(1)))
+	$(call lbcap,$(1)) $(call run, ./lbsweep +p4 $(call lbargs,2,$(1)) $(EXTRA) +balancer $(call lbargs,1,$(1)))
 
 endef
 
