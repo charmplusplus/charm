@@ -604,12 +604,16 @@ class RootLevel : public LevelLogic
             int& g2 = underloaded[underloaded_idx].first;
             float& l2 = underloaded[underloaded_idx].second;
             float transfer = std::min(l1 - avg_grp_load, avg_grp_load - l2);
-            solution.emplace_back(g1, g2, (CmiInt8)llround((double)FLOAT_TO_INT_MULT * transfer));
-            //#if DEBUG__TREE_LB_L1
-            if (_lb_args.debug() > 0)
-              CkPrintf("[%d] Root: moving %f load from %d to %d\n", CkMyPe(), transfer,
-                       g1, g2);
-            //#endif
+            // A transfer that rounds to 0 is left out: a token set of load 0 can
+            // reach the destination before its decision and end its count early.
+            const CmiInt8 n = (CmiInt8)llround((double)FLOAT_TO_INT_MULT * transfer);
+            if (n > 0)
+            {
+              solution.emplace_back(g1, g2, n);
+              if (_lb_args.debug() > 0)
+                CkPrintf("[%d] Root: moving %f load from %d to %d\n", CkMyPe(), transfer,
+                         g1, g2);
+            }
             l2 += transfer;
             /// underloaded[underloaded_idx].second += transfer;
             if (l2 >= avg_grp_load - epsilon) underloaded_idx += 1;
