@@ -12470,7 +12470,7 @@ the transport does:
   (a get's destination) is then host memory, as for a host region without a
   stream; error-checking builds abort on device memory. Through a device
   region a stream works as in Device Memory below.
-- **Device regions** (cell M123). A put or get through a target of an
+- **Device regions** (cell M123 msgDeviceSupported). A put or get through a target of an
   array element's region of device memory is a message too, and the copies
   between host and device memory are made where the data is. A put waits
   for the work queued on its stream (the default stream if none), and a
@@ -12494,7 +12494,7 @@ the transport does:
   before it returns, as at ``AtSync`` (Device Memory, Migration). An element
   that owns a device region and that the balancer migrates at a step it did
   not join (it had not called ``AtSync`` or ``AtSync(0)`` when the balancer
-  ordered the move; also under ``+LBAsync``) aborts (cell M122), unless the
+  ordered the move; also under ``+LBAsync``) aborts (cell M122 msgDeviceUnjoined), unless the
   move leaves from the element's own ``ReadyMigrate(true)``: an element that
   closes its window with ``ReadyMigrate(false)`` before its device work on
   the region, and calls ``ReadyMigrate(true)`` once that work is done, may
@@ -12504,14 +12504,14 @@ the transport does:
   the step, make the region host memory, or give the region to a group or
   nodegroup owner. Deleting an origin, alone or with its array, while one of its
   device transfers has not completed (its ``.local`` or ``.done`` has not
-  fired) aborts (cell M123): the runtime system still waits for its stream
+  fired) aborts (cell M123 msgDeviceSupported): the runtime system still waits for its stream
   or copies its data. Each device put costs two copies between host and device
   memory and two host copies, besides the message (the staged path's
   costs).
 - **Migration.** An array element owner, and an origin that holds no direct
   attachment, migrate at any time, except an owner of a device region that
   the balancer moves at a step it did not join, which is moved only from its
-  own ``ReadyMigrate(true)`` after its device work on the region (cell M122,
+  own ``ReadyMigrate(true)`` after its device work on the region (cell M122 msgDeviceUnjoined,
   "Device regions" above; the runtime system cannot check that the work is
   done). A migration then waits (a hold) while the element has a counter
   action that has fired and not started, or is queued at the counter's
@@ -12544,7 +12544,7 @@ the transport does:
 - **Deleting an owner.** A put or signal that reaches an owner element after
   its deletion is dropped (deleting an owner is legal); its region's destroy
   does not wait for it. A get that reaches a deleted owner aborts, naming the
-  origin (cell M120), and so, in most orders, does a get through a target of
+  origin (cell M120 msgGetUnanswered), and so, in most orders, does a get through a target of
   an array that is destroyed before the get completes, or before it is
   issued. In one order the get is lost with no abort, and its ``.done`` never
   runs: the owner's deletion destroys its regions, and that destroy reaches
@@ -12557,7 +12557,7 @@ the transport does:
   and the origin. A region and its counter may still be destroyed in either
   order without waiting: the counter's destroy completes after the region's.
 - **Size.** One put or get moves at most ``INT_MAX`` bytes less about 1 KiB
-  of headers (just under 2 GiB); a larger one aborts (cell M121). Split a
+  of headers (just under 2 GiB); a larger one aborts (cell M121 msgTooBig). Split a
   larger transfer into several, or run without the option.
 - **Costs.** Every put is a message carrying its data, copied twice (into the
   message on the origin's PE and into the region on the owner's PE) instead

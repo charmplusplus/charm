@@ -1433,7 +1433,7 @@ run). The choice is static, made from the owner's kind alone on both sides
 (`msgKind`: at the origin from the target's owner, at the owner from its
 record, `msgOwner`): a target goes by messages when its owner is an array
 element, through its host and its device regions alike (device regions:
-"Device regions" below, stage S1b; until then cell M94 refused them, now
+"Device regions" below, stage S1b; until then cell M94 msgDeviceRefused refused them, now
 retired). The regions of group branches, nodegroup branches and chares,
 device regions included, and all their targets, stay direct.
 
@@ -1447,9 +1447,9 @@ and the put's bytes, and send it with `sendData`: an array message to
 policy `CkArray_IfNotThere_abortdeleted`, as the control messages: the
 element's home decides, and a message for an element its home knows was
 deleted is passed to the entry's `ifDeleted` hook (`dataDeleted`, which counts
-it, or aborts for a get: `getToDeleted`, rule M120, Kale's decision Q207, as
+it, or aborts for a get: `getToDeleted`, rule M120 msgGetUnanswered, Kale's decision Q207, as
 `handleOwnerData` does for a get that finds a newer owner at the index).
-Rule M120 also aborts at the origin (`getUnanswered`, one function for every
+Rule M120 msgGetUnanswered also aborts at the origin (`getUnanswered`, one function for every
 site): in `getMsg` when the owner's array is destroyed on the get's PE
 (`sendData` would drop the request), and in `CkPersistentArrayGone` for a get
 in `msgGets` whose target's entry (`CkMsgGet::key`) is not yet ended by its
@@ -1457,7 +1457,7 @@ region's destroy. A destroy that reached the origin is not checked: one the
 program started and waited for has waited for the get, whose reply is then on
 its way; one started by the owner's deletion, or not waited for before the
 array's destruction, gives up when the owner's record goes (`stagedDone`), and
-the get is then lost with no abort (rule-unchecked, M120's row). Tests: `region_async -destroy-get` and `-gone-get`. A hook that returns has the message dropped
+the get is then lost with no abort (rule-unchecked, M120 msgGetUnanswered's row). Tests: `region_async -destroy-get` and `-gone-get`. A hook that returns has the message dropped
 (`CkArray::abortDeleted` frees it; also for messages the home held when it
 learned of the death, `abortDeletedHeld`); the control messages' hook always
 aborts. A message for an array destroyed on the sending PE is dropped there. The
@@ -1629,8 +1629,8 @@ holds (`raiseStepHold`, `heldAsync` set), for these causes:
 | `Pending`, `Queued` (existing causes, now raised outside a step too) | `CmiCounterMove` aborts while a round's action is pending; a queued action is dropped by the pack | `ckCounterFired`, `queuedActionHandler`, the poll | P3, M24: `region_async` (a neighbor migrates with `ckMigrate` right after a put whose `.local` counter's round fired; `-prio` queues it) |
 | `Gets` | a reply writes into the origin's memory (`dst`) | `handleGetReply`, the poll | P3, M24: `region_async` (the same migration, right after a get) |
 | `Destroying` (outside a step only) | the pack aborts while a destroy is in progress; the destroy's replies come to this PE | `regionConvDone`, `counterConvDone`, the poll | P3: `region_async` (each element migrates at once after starting its destroys) |
-| `Transfers`, from `msgCopies` in `heldBy` (also at a step) | a device copy of a message in flight: the owner's into or out of its region, or the origin's of a put's source; its completion needs the record, its counters and the region on this PE | `runCopy` (from `copyHandler`) | P3, M24 (device regions, M123): `region_async -gate owner`, `-gate ownerget` (the owner's copies in and out) and `-gate origin-done` (a put's source; without the hold the migration leaves inside `ckMigrate`, and a source the destructor scribbles reaches the owner) |
-| `Gets`, until a reply's copy into device memory completes | the copy writes into the origin's memory | `runCopy` (`getComplete`) | P3, M24 (M123): `region_async -gate get` (released at the reply, the element leaves before the copy) |
+| `Transfers`, from `msgCopies` in `heldBy` (also at a step) | a device copy of a message in flight: the owner's into or out of its region, or the origin's of a put's source; its completion needs the record, its counters and the region on this PE | `runCopy` (from `copyHandler`) | P3, M24 (device regions, M123 msgDeviceSupported): `region_async -gate owner`, `-gate ownerget` (the owner's copies in and out) and `-gate origin-done` (a put's source; without the hold the migration leaves inside `ckMigrate`, and a source the destructor scribbles reaches the owner) |
+| `Gets`, until a reply's copy into device memory completes | the copy writes into the origin's memory | `runCopy` (`getComplete`) | P3, M24 (M123 msgDeviceSupported): `region_async -gate get` (released at the reply, the element leaves before the copy) |
 
 `heldBy` counts the gets waiting, so `CkPersistentPack` aborts for a get
 issued in `ckAboutToMigrate`, after the hold was checked. A hold outside a
@@ -1700,14 +1700,14 @@ write (`msgHostPointer`, from `putMsg` and `getMsg`; direct mode checks it
 in reconverse; tests `region_errors msg_device_src` and `msg_device_dst`).
 One transfer moves at most `INT_MAX` bytes less the `DataHdr` and 1 KiB for
 the other headers (`kMsgMaxBytes`; `checkMsgBytes` aborts above that with
-M121's message, in `newDataMsg` for a put and in `getMsg` for a get, whose
+M121 msgTooBig's message, in `newDataMsg` for a put and in `getMsg` for a get, whose
 reply carries the bytes), and a large put is copied twice: into the message
 at the origin and into the region at the owner's PE, where every put into
 that owner lands. `CheckRounds` sees only contributions through attachments.
 A rescale (M30) still refuses live regions (stage S4). The run-time switch
 between modes (S2, S3) is a later stage.
 
-**Device regions** (stage S1b; cell M123). A put or get through a target of
+**Device regions** (stage S1b; cell M123 msgDeviceSupported). A put or get through a target of
 an array element's device region is a message too; the copies between host
 and device memory are made where the data is, each as a
 `CmiDeviceCopyNotify` in the PE's device batch of reconverse (its "Copies of
@@ -1770,7 +1770,7 @@ copy's completion.
   migration finish theirs before returning (rule-unchecked). An element
   the balancer migrates at a step it did not join (it did not call `AtSync`
   or `AtSync(0)`; M40's step, with or without `+LBAsync`) cannot follow that
-  rule, and its migration aborts when it owns a device region (cell M122,
+  rule, and its migration aborts when it owns a device region (cell M122 msgDeviceUnjoined,
   Kale's decision Q224), unless the move leaves from the element's own safe
   point (Kale's decision Q228): its window was closed (`ReadyMigrate(false)`)
   when the move was parked, and its `ReadyMigrate(true)`, the program's word
@@ -1804,14 +1804,14 @@ copy's completion.
   join: passes), and `region_async -async-held` (`AtSync(0)` joiners under
   GreedyCentralLB whose moves leave after the resume, packed outside a
   step: pass; on the earlier code, which read the element's step flag at
-  the departure, M122 refused them; `-late`, whose elements make their
+  the departure, M122 msgDeviceUnjoined refused them; `-late`, whose elements make their
   device regions only after the order, failed on a record made then), and
   `region_safepoint` (an element that did not join, whose move is parked at
   the order, by `takeDeferredMove` (`-posted`, `+LBAsync`) or by
   `resumeDeferredMigration` (`-hold`), and leaves from its
   `ReadyMigrate(true)`: pass, checking the region's bytes at the new PE;
-  each aborted with M122 before Q228).
-- **An origin deleted early** (M123, rule-checked): a put's wait for its
+  each aborted with M122 msgDeviceUnjoined before Q228).
+- **An origin deleted early** (M123 msgDeviceSupported, rule-checked): a put's wait for its
   stream and copy of its source, and a reply's copy into the destination,
   are the origin's (`originCopies`, counted apart from the owner's copies,
   which a deleted owner may legally have); `CkPersistentElementDeleted`
@@ -1830,7 +1830,7 @@ copy's completion.
   when the gate opens), `streamorder` (a put reads its source only after the
   work queued on its stream, also at an offset inside the piece, and a
   0-byte put's `.local` and a 0-byte get's `.done` follow their stream) and
-  `origin-gone` (M123's abort),
+  `origin-gone` (M123 msgDeviceSupported's abort),
   `region_device` and `region_errors migrate_owner_device` under the option,
   and `cuda/persistent`'s `test-messages`, `test-2nodes-messages` and
   `test-mock-messages`.
