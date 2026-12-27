@@ -31,10 +31,11 @@ restarting of Charm++ programs. ...
 #include <ckmessage.h>
 #include "CkCheckpointStatus.decl.h"
 
-// loop over all CkLocMgr and do "code"
+// loop over all CkLocMgr and do "code"; an entry whose group was destroyed
+// (~IrrGroup sets it to NULL, as for a whole array) is skipped
 #define  CKLOCMGR_LOOP(code)	\
-  for(i=0;i<numGroups;i++) {	\
-    IrrGroup *obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();	\
+  for (int ckLoopI = 0, ckLoopN = CkpvAccess(_groupIDTable)->size(); ckLoopI < ckLoopN; ckLoopI++) {	\
+    IrrGroup *obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[ckLoopI]).getObj();	\
     if(obj && obj->isLocMgr())  {	\
       CkLocMgr *mgr = (CkLocMgr*)obj;	\
       code	\

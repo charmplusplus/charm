@@ -119,7 +119,11 @@ returns the PE itself when there is one PE.
 
 The group entries below restore the elements. Each step ends in a barrier
 or reduction over the group, so every PE finishes one step before any PE
-starts the next. `diePe` is the failed PE, or -1 for a rollback.
+starts the next. `diePe` is the failed PE, or -1 for a rollback. These
+steps and the checkpoint's pack loop over the group table
+(`CKLOCMGR_LOOP` in `ckcheckpoint.h`, `resetReductionMgr`) and skip an
+entry whose group was destroyed: `~IrrGroup` sets it to NULL, as for a
+whole array and its location manager after `CkArray::ckDestroy`.
 
 1. `restart(diePe)`: sets `thisFailedPe` and `inRestarting`, marks a failed
    PE unavailable to the load balancer (`resetLB`, skipped when there is
@@ -283,7 +287,8 @@ only with `__FAULT__`.
   `-rollbacks N`), migration before the checkpoint and after the rollback
   (`-lbfirst`), a `pup_buffer` array restored by the rollback, and the
   migration, insertion and deletion refusals, the insertion also by an
-  array bound to the workers after the checkpoint (`testrestriction`).
+  array bound to the workers after the checkpoint (`testrestriction`), and
+  a whole array destroyed before the checkpoint (`-destroyarray`).
 
 ## The disk checkpoint
 

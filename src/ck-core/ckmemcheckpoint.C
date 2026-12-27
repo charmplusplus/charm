@@ -114,21 +114,6 @@ bool killFlag;
 double killTime=0.0;
 #endif
 
-#ifdef CKLOCMGR_LOOP
-#undef CKLOCMGR_LOOP
-#endif
-// loop over all CkLocMgr and do "code"
-#define  CKLOCMGR_LOOP(code)	{	\
-  int numGroups = CkpvAccess(_groupIDTable)->size(); 	\
-  for(int i=0;i<numGroups;i++) {	\
-    IrrGroup *obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();	\
-    if(obj->isLocMgr())  {	\
-      CkLocMgr *mgr = (CkLocMgr*)obj;	\
-      code	\
-    }	\
-  }	\
- }
-
 /// checkpoint buffer for processor system data, remove static to make icpc 10.1 pass with -O
 //make procChkptBuf an array of two to store both previous and current checkpoint
 CpvDeclare(CkProcCheckPTMessage**, procChkptBuf);
@@ -1004,6 +989,7 @@ void CkMemCheckPT::resetReductionMgr()
   for(int i=0;i<numGroups;i++) {
     CkGroupID gID = (*CkpvAccess(_groupIDTable))[i];
     IrrGroup *obj = CkpvAccess(_groupTable)->find(gID).getObj();
+    if (obj == nullptr) continue;  // destroyed
     obj->flushStates();
     obj->ckJustMigrated();
   }

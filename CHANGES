@@ -181,7 +181,9 @@ Since beta1:
   (#4351); a message to a mainchare or singleton chare that a restart
   did not restore aborts with a message (#4475); a restart no longer
   crashes when a mainchare's migration constructor creates a singleton
-  chare, as ChaNGa's does (#4593).
+  chare, as ChaNGa's does (#4593). With the syncft build option, an
+  in-memory checkpoint or rollback after a whole array was destroyed no
+  longer crashes.
 
 - Fixed, arrays and groups: reductions after out-of-order inactive
   messages and after insertion (#4476, #4479); a multicast tree freed

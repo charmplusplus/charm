@@ -20,6 +20,8 @@ test: all testrestriction
 	$(call run, ./memckpt_rollback +p4 -lbfirst +balancer RotateLB )
 	$(call run, ./memckpt_rollback +p4 -meta +balancer RotateLB +MetaLB )
 	$(call run, ./memckpt_rollback +p4 -meta -emptype +balancer RotateLB +MetaLB )
+	$(call run, ./memckpt_rollback +p1 -destroyarray )
+	$(call run, ./memckpt_rollback +p4 -destroyarray )
 
 # A migration, an insertion or a deletion between the checkpoint and the
 # rollback must abort the rollback. testrun skips (exit 0, "Skipping the test")

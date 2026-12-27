@@ -371,8 +371,6 @@ void CkCheckpointMgr::CountMigrations(void)
 #if CMK_LBDB_ON
   CkSyncBarrier* barrier = CkSyncBarrier::object();
   if (barrier && barrier->stepInFlight()) inStep++;
-  int i;
-  const int numGroups = CkpvAccess(_groupIDTable)->size();
   CKLOCMGR_LOOP(inStep += mgr->lbStepHolds(););
 #endif
   long long counts[3] = {CkpvAccess(peMigrations).started, CkpvAccess(peMigrations).finished,
@@ -797,8 +795,6 @@ void CkPupArrayElementsData(PUP::er &p, int notifyListeners)
 // also used by the in-memory checkpoint, which does not need __FAULT__
 #if __FAULT__ || CMK_MEM_CHECKPOINT
 int  CkCountArrayElements(){
-    int numGroups = CkpvAccess(_groupIDTable)->size();
-    int i;
     ElementCounter  counter;
     CKLOCMGR_LOOP(mgr->iterate(counter););
   int numElements = counter.getCount();
@@ -886,8 +882,6 @@ static bool checkpointOne(const char* dirname, CkCallback& cb, bool requestStatu
 
 void CkRemoveArrayElements()
 {
-  int i;
-  int numGroups = CkpvAccess(_groupIDTable)->size();
   CKLOCMGR_LOOP(mgr->flushAllRecs(););
 /*  GroupTable *gTbl = CkpvAccess(_groupTable);
   for(i=0; i<numGroups; i++){
