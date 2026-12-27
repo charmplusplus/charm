@@ -371,6 +371,13 @@ One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M4
 | M90 | distLbDiskCkpt |
 | M91 | boundArrayDestroy |
 | M92 | boundDestroyMigrating |
+| M102 | positionNotFinite |
+| M103 | positionKeySlots |
+| M104 | slotsDumpSim |
+| M105 | slotsTreeLB |
+| M106 | userDataMigration |
+| M107 | lateSlotClaim |
+| M108 | slotsCheckpoint |
 | M119 | resumedEpochJoin |
 | P1 | deviceRegionLocal |
 | P2 | regionsDiskCkpt |
