@@ -247,9 +247,11 @@ Since beta1:
   unfilled buffers or lost that ResumeFromSync; it now aborts likewise,
   as does deleting the element by a direct call (an [inline] or [local]
   entry method, ckLocal(), an inline callback, TRAM's local delivery).
-  Every bound element whose ResumeFromSync came in that time gets it;
-  only one per index did before. Quiescence is no longer detected
-  between the gets and the element's arrival.
+  Inserting an element of a bound array at that index on that PE in
+  that time aborts too ([combo M95]). Every bound element whose
+  ResumeFromSync came in that time gets it; only one per index did
+  before. Quiescence is no longer detected between the gets and the
+  element's arrival.
 
 - Fixed, regions: after the origins' array was destroyed and the owner
   migrated at a load-balancing step, destroying a counter before its
