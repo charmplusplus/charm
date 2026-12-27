@@ -50,6 +50,11 @@
  *            Probe releases the gets, and Main destroys A whole from the
  *            reduction the element contributes in ResumeFromSync (the other
  *            remedy).
+ *   insert-bound  array B is bound to A and has no element; once A's element
+ *            has unpacked with its gets parked, the Probe on dst inserts B's
+ *            element 0 there: the insertion must abort with the message of
+ *            cell M95 (insert a bound element after the migration has
+ *            completed).
  *
  * In one process the migration needs no gets (pup_buffer passes the
  * pointer): every mode deletes the element after its arrival and passes.
@@ -65,14 +70,19 @@
 /*readonly*/ int srcPe;
 /*readonly*/ int dstPe;
 
-enum Mode { PLAIN, OWNER, ELEMENT, INLINE, INLINE_BOUND, JUSTMIGRATED, QUIET, RESUMED, NMODES };
-static const char* modeNames[NMODES] = {"plain",        "owner",        "element", "inline",
-                                        "inline-bound", "justmigrated", "quiet",   "resumed"};
+enum Mode { PLAIN, OWNER, ELEMENT, INLINE, INLINE_BOUND, JUSTMIGRATED, QUIET, RESUMED, INSERT_BOUND, NMODES };
+static const char* modeNames[NMODES] = {"plain",        "owner",        "element", "inline",      "inline-bound",
+                                        "justmigrated", "quiet",        "resumed", "insert-bound"};
 static const size_t N = 1 << 20;
 
 static void* zeroAlloc(size_t n) {
   void* b = nullptr;
-  if (posix_memalign(&b, 64, n) != 0) CkAbort("pup_buffer_destroy: no memory\n");
+#ifdef _WIN32
+  b = malloc(n);  // Windows runs one process: no gets, alignment does not matter
+#else
+  if (posix_memalign(&b, 64, n) != 0) b = nullptr;
+#endif
+  if (b == nullptr) CkAbort("pup_buffer_destroy: no memory\n");
   memset(b, 0, n);
   return b;
 }
@@ -82,6 +92,14 @@ static bool landed(const char* d, int tag) {
   for (size_t i = 0; i < N; i++)
     if (d[i] != pattern(i, tag)) return false;
   return true;
+}
+
+// A run that stops making progress (a lost resume or arrival) aborts naming
+// its phase instead of running into the CI time limit. No check waits for it,
+// and a passing run ends long before it.
+static const char* phase = "start";
+static void watchdog(void*, double) {
+  CkAbort("pup_buffer_destroy %s: no progress after 120 s (phase: %s)\n", modeNames[mode], phase);
 }
 
 class Main : public CBase_Main {
@@ -99,7 +117,8 @@ public:
     for (int k = 0; k < NMODES; k++)
       if (which == modeNames[k]) mode = k;
     if (mode < 0)
-      CkAbort("usage: pup_buffer_destroy plain|owner|element|inline|inline-bound|justmigrated|quiet|resumed\n");
+      CkAbort("usage: pup_buffer_destroy plain|owner|element|inline|inline-bound|justmigrated|quiet|resumed|"
+              "insert-bound\n");
     if (CkNumPes() < 2) {
       CkPrintf("pup_buffer_destroy %s: needs 2 PEs or more; nothing to test\n", modeNames[mode]);
       CkExit();
@@ -114,30 +133,34 @@ public:
     a = CProxy_A::ckNew(0, ao);
     a[0].insert(0, srcPe);
     a.doneInserting();
-    if (mode == INLINE_BOUND) {
+    if (mode == INLINE_BOUND || mode == INSERT_BOUND) {
       CkArrayOptions bo;
       bo.setBounds(1);
       bo.bindTo(a);
       b = CProxy_A::ckNew(1, bo);
-      b[0].insert(1, srcPe);
+      if (mode == INLINE_BOUND) b[0].insert(1, srcPe);  // insert-bound: inserted on dst later
       b.doneInserting();
     }
     CkPrintf("pup_buffer_destroy %s: %d PEs in %d processes, element from PE %d to PE %d\n", modeNames[mode],
              CkNumPes(), CkNumNodes(), srcPe, dstPe);
+    CcdCallFnAfter(watchdog, nullptr, 120000.0);
     CkStartQD(CkCallback(CkIndex_Main::created(), thisProxy));
   }
 
   void created() {
     if (mode != QUIET) {
+      phase = "parking the gets";
       probe.park();
       return;
     }
     // quiet: nothing parked; the whole-array destroy comes at quiescence
+    phase = "move, then quiescence";
     a[0].move(dstPe);
     CkStartQD(CkCallback(CkIndex_Main::quietDestroy(), thisProxy));
   }
 
   void parked() {
+    phase = "move";
     if (mode == OWNER || mode == RESUMED) a[0].step();  // RotateLB moves it from src to dst
     else a[0].move(dstPe);
   }
@@ -148,9 +171,11 @@ public:
     gets = gets || g;
     switch (mode) {
       case ELEMENT:  // the element sent itself ckDestroy from the same pup
+        phase = "the element's ckDestroy message waiting for the gets";
         if (gets) probe[dstPe].releaseWhenBuffered(a.ckGetArrayID(), id);
         return;
       case JUSTMIGRATED:  // its ckJustMigrated deletes it once the data has landed
+        phase = "ckDestroy from ckJustMigrated";
         if (gets) {
           released = true;
           probe[dstPe].releaseParked();
@@ -159,7 +184,13 @@ public:
       case QUIET:
         return;
       case RESUMED:  // the step's resume waits for the data
+        phase = "the step's resume waiting for the gets";
         if (gets) CkStartQD(CkCallback(CkIndex_Main::resumeHeld(), thisProxy));
+        return;
+      case INSERT_BOUND:  // B's element inserted beside A's while its gets are parked
+        phase = "insertion of B's element on the element's new PE";
+        probe[dstPe].insertSibling(b.ckGetArrayID());
+        CkStartQD(CkCallback(CkIndex_Main::insertReached(), thisProxy));
         return;
       case INLINE:
       case INLINE_BOUND:
@@ -169,6 +200,7 @@ public:
         destroyWhole(a);
         break;
     }
+    phase = "deletion with the gets parked";
     CkStartQD(CkCallback(CkIndex_Main::destroyReached(), thisProxy));
   }
 
@@ -178,12 +210,23 @@ public:
       CkAbort("pup_buffer_destroy %s: the deletion reached the element's PE with its gets parked and did not abort\n",
               modeNames[mode]);
     released = true;
+    phase = "deleted, waiting for quiescence";
     probe.release();
     CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
   }
 
+  // insert-bound: the insertion has been handled on the element's new PE
+  void insertReached() {
+    if (gets)
+      CkAbort("pup_buffer_destroy insert-bound: the insertion reached the element's PE with its gets parked and did "
+              "not abort\n");
+    CkPrintf("pup_buffer_destroy insert-bound: PASS (no gets: one process; B's element inserted after the arrival)\n");
+    CkExit();
+  }
+
   // quiet: every migration has completed
   void quietDestroy() {
+    phase = "destroy at quiescence";
     destroyWhole(a);
     CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
   }
@@ -193,12 +236,14 @@ public:
     if (resumedEarly)
       CkAbort("pup_buffer_destroy resumed: ResumeFromSync ran before the element's zero-copy pup data landed\n");
     released = true;
+    phase = "released, waiting for ResumeFromSync";
     probe[dstPe].checkParkedRelease();
   }
 
   // resumed: the reduction the element contributed in ResumeFromSync
   void stepResumed() {
     if (gets && !released) resumedEarly = true;
+    phase = "destroy from the reduction contributed in ResumeFromSync";
     destroyWhole(a);
     CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
   }
@@ -210,6 +255,7 @@ public:
               justMigrated ? "run" : "not run");
     if (pe != dstPe) CkAbort("pup_buffer_destroy: element deleted on PE %d, not %d\n", pe, dstPe);
     reports++;
+    phase = "deleted, waiting for quiescence";
     if (mode == ELEMENT || mode == JUSTMIGRATED) CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
   }
 
@@ -261,6 +307,9 @@ public:
   }
   // inline, inline-bound: a direct call into the element, which runs at once
   void destroyInline(CkArrayID aid) { CProxy_A(aid)[0].destroyNow(); }
+  // insert-bound: on the element's new PE, while its gets are parked; the
+  // insertion message is handled here
+  void insertSibling(CkArrayID bid) { CProxy_A(bid)[0].insert(1, CkMyPe()); }
 };
 
 class A : public CBase_A {

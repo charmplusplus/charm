@@ -11,6 +11,7 @@ mainmodule pup_buffer_destroy {
     entry [reductiontarget] void parked();
     entry void arriving(int pe, bool gets, CmiUInt8 id);
     entry void destroyReached();
+    entry void insertReached();
     entry void quietDestroy();
     entry void resumeHeld();
     entry [reductiontarget] void stepResumed();
@@ -26,6 +27,7 @@ mainmodule pup_buffer_destroy {
     entry void releaseParked();
     entry void releaseWhenBuffered(CkArrayID aid, CmiUInt8 id);
     entry void destroyInline(CkArrayID aid);
+    entry void insertSibling(CkArrayID bid);
   };
 
   array [1D] A {

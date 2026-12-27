@@ -10,7 +10,8 @@
  * [combo M124].
  *
  * Usage: pup_buffer_step <mode>   (period, migrateme: +balancer RotateLB;
- *        atsync0, justmigrated_step, bound_resume: +balancer NextPeLB;
+ *        atsync0, justmigrated_step, bound_resume, resume_migrate,
+ *        resume_migrate_bound: +balancer NextPeLB;
  *        dist: +balancer NextPeDistLB +LBSyncResume)
  *
  * Element 0 of array A, with N bytes in pup_buffer (the unpacking allocator
@@ -72,6 +73,19 @@
  *            resume must have reached both (they are no longer in the step).
  *            At quiescence after the release, each element of the three
  *            arrays must have had ResumeFromSync exactly once.
+ *   resume_migrate  as justmigrated_step, but the element calls ckMigrate to
+ *            the next PE from the ResumeFromSync that waited for its arrival:
+ *            the migration is made (not refused), and the element's next
+ *            arrival ends the run. (In one process, with no gets, it calls
+ *            migrateMe there instead.)
+ *   resume_migrate_bound  as bound_resume, but on the new PE the first of
+ *            A's and B's ResumeFromSync calls ckMigrate while the other's
+ *            resume still waits: the run must abort with the message of cell
+ *            M124 for a resume that waits (the remedy covers an element with
+ *            no bound AtSync partner).
+ *
+ * In every mode, an element that arrived from another process must have had
+ * ckJustMigrated before its ResumeFromSync.
  *
  * In one process the migrations need no gets (pup_buffer passes the
  * pointer), and every mode passes with nothing parked.
@@ -99,16 +113,25 @@ enum Mode {
   JUSTMIGRATED_STEP,
   DIST,
   BOUND_RESUME,
+  RESUME_MIGRATE,
+  RESUME_MIGRATE_BOUND,
   NMODES
 };
 static const char* modeNames[NMODES] = {"period",       "atsync0",           "inline_migrate", "migrateme",
-                                        "justmigrated", "justmigrated_step", "dist",           "bound_resume"};
+                                        "justmigrated", "justmigrated_step", "dist",           "bound_resume",
+                                        "resume_migrate", "resume_migrate_bound"};
 static const char* arrayNames[3] = {"A", "B", "C"};  // by the elements' tag
+static bool boundMode() { return mode == BOUND_RESUME || mode == RESUME_MIGRATE_BOUND; }
 static const size_t N = 1 << 20;
 
 static void* zeroAlloc(size_t n) {
   void* b = nullptr;
-  if (posix_memalign(&b, 64, n) != 0) CkAbort("pup_buffer_step: no memory\n");
+#ifdef _WIN32
+  b = malloc(n);  // Windows runs one process: no gets, alignment does not matter
+#else
+  if (posix_memalign(&b, 64, n) != 0) b = nullptr;
+#endif
+  if (b == nullptr) CkAbort("pup_buffer_step: no memory\n");
   memset(b, 0, n);
   return b;
 }
@@ -136,6 +159,7 @@ class Main : public CBase_Main {
   int heldPe = -1, arrivals = 0;
   int resumes[3] = {0, 0, 0};  // bound_resume: ResumeFromSync calls per array
   bool gets = false;
+  bool resumedOnce = false;  // resume_migrate
 
   void done() {
     state = DONE;
@@ -153,7 +177,7 @@ public:
       if (which == modeNames[k]) mode = k;
     if (mode < 0)
       CkAbort("usage: pup_buffer_step period|atsync0|inline_migrate|migrateme|justmigrated|justmigrated_step|dist|"
-              "bound_resume\n");
+              "bound_resume|resume_migrate|resume_migrate_bound\n");
     if (CkNumPes() < 2) {
       CkPrintf("pup_buffer_step %s: needs 2 PEs or more; nothing to test\n", modeNames[mode]);
       CkExit();
@@ -166,7 +190,7 @@ public:
     a = CProxy_A::ckNew(0, CkArrayOptions());
     a[0].insert(0, srcPe);
     a.doneInserting();
-    if (mode == BOUND_RESUME) {
+    if (boundMode()) {
       CkArrayOptions bo;
       bo.bindTo(a);
       b = CProxy_A::ckNew(1, bo);
@@ -188,8 +212,8 @@ public:
     phase = "first move";
     if (mode == PERIOD) probe.startLB();
     else if (mode == ATSYNC0) a[0].joinTwice();
-    else if (mode == DIST || mode == JUSTMIGRATED_STEP) a[0].syncOnce();
-    else if (mode == BOUND_RESUME) {
+    else if (mode == DIST || mode == JUSTMIGRATED_STEP || mode == RESUME_MIGRATE) a[0].syncOnce();
+    else if (boundMode()) {
       phase = "A's and B's elements joining the step";
       a[0].syncAsync();
       b[0].syncAsync();
@@ -214,15 +238,15 @@ public:
 
   void boundStepped() {
     if (resumes[2] != 1)
-      CkAbort("pup_buffer_step bound_resume: C's element had %d ResumeFromSync calls when the step was over, not 1\n",
-              resumes[2]);
+      CkAbort("pup_buffer_step %s: C's element had %d ResumeFromSync calls when the step was over, not 1\n",
+              modeNames[mode], resumes[2]);
     if (!gets) {  // one process: A's and B's elements resumed with the step
       boundDone();
       return;
     }
     if (resumes[0] + resumes[1] != 0)
-      CkAbort("pup_buffer_step bound_resume: ResumeFromSync before the zero-copy pup data landed (A %d, B %d)\n",
-              resumes[0], resumes[1]);
+      CkAbort("pup_buffer_step %s: ResumeFromSync before the zero-copy pup data landed (A %d, B %d)\n",
+              modeNames[mode], resumes[0], resumes[1]);
     phase = "step resumed with the gets parked";
     probe[dstPe].checkResumeParked(a.ckGetArrayID(), b.ckGetArrayID(), true);
   }
@@ -236,9 +260,8 @@ public:
   void boundDone() {
     for (int t = 0; t < 3; t++)
       if (resumes[t] != 1)
-        CkAbort("pup_buffer_step bound_resume: array %s's element had %d ResumeFromSync calls by quiescence, not 1 "
-                "(%s)\n",
-                arrayNames[t], resumes[t], gets ? "after the release of the parked gets" : "no gets");
+        CkAbort("pup_buffer_step %s: array %s's element had %d ResumeFromSync calls by quiescence, not 1 (%s)\n",
+                modeNames[mode], arrayNames[t], resumes[t], gets ? "after the release of the parked gets" : "no gets");
     state = DONE;
     quiet();
   }
@@ -247,19 +270,20 @@ public:
   void resumedEl(int tag, int pe) {
     const int want = tag == 2 ? 0 : dstPe;
     if (pe != want)
-      CkAbort("pup_buffer_step bound_resume: array %s's element resumed on PE %d, not %d\n", arrayNames[tag], pe,
-              want);
+      CkAbort("pup_buffer_step %s: array %s's element resumed on PE %d, not %d\n", modeNames[mode], arrayNames[tag],
+              pe, want);
     if (++resumes[tag] > 1)
-      CkAbort("pup_buffer_step bound_resume: array %s's element had a second ResumeFromSync\n", arrayNames[tag]);
+      CkAbort("pup_buffer_step %s: array %s's element had a second ResumeFromSync\n", modeNames[mode],
+              arrayNames[tag]);
   }
 
   // From the element's unpacking pup; g: it came from another process.
   void arriving(int pe, bool g, CmiUInt8 id) {
     arrivals++;
     gets = gets || g;
-    if (mode == BOUND_RESUME) {
+    if (boundMode()) {
       if (pe != dstPe || arrivals > 2)
-        CkAbort("pup_buffer_step bound_resume: arrival %d, on PE %d; expected A's and B's elements on PE %d\n",
+        CkAbort("pup_buffer_step %s: arrival %d, on PE %d; expected A's and B's elements on PE %d\n", modeNames[mode],
                 arrivals, pe, dstPe);
       if (arrivals == 2) {
         phase = "A's and B's elements unpacked";
@@ -295,7 +319,8 @@ public:
       phase = "the next step's order with the gets parked";  // must abort
       return;
     }
-    // dist, justmigrated_step: the step's resume reaches the element in the window
+    // dist, justmigrated_step, resume_migrate: the step's resume reaches the
+    // element in the window
     probe[pe].checkParked();
   }
 
@@ -318,21 +343,34 @@ public:
     probe.release();
   }
 
-  // dist, justmigrated_step: the element's ResumeFromSync, on the PE the step
-  // moved it to
+  // dist, justmigrated_step, resume_migrate: the element's ResumeFromSync, on
+  // the PE the step moved it to
   void resumed(int pe) {
     if (pe != dstPe) CkAbort("pup_buffer_step %s: ResumeFromSync on PE %d, not %d\n", modeNames[mode], pe, dstPe);
-    if (gets && state != RELEASED)
+    if (gets && (state == WAIT || state == HELD))
       CkAbort("pup_buffer_step %s: the step resumed the element before its zero-copy pup data landed\n",
               modeNames[mode]);
+    if (mode == RESUME_MIGRATE) {  // it migrates on from ResumeFromSync; its next arrival ends the run
+      if (resumedOnce) CkAbort("pup_buffer_step resume_migrate: a second ResumeFromSync\n");
+      resumedOnce = true;
+      return;
+    }
     done();
   }
 
   void quiet() {
-    const char* what = !gets                  ? "no gets: one process"
-                       : mode == BOUND_RESUME ? "each bound element resumed once, after its zero-copy gets"
-                       : mode == DIST         ? "the step's resume waited for the zero-copy gets"
-                                              : "the second move came after the zero-copy gets";
+    if (mode == RESUME_MIGRATE && (!resumedOnce || arrivals != 2))
+      CkAbort("pup_buffer_step resume_migrate: %d arrivals, ResumeFromSync %s\n", arrivals,
+              resumedOnce ? "run" : "not run");
+    const char* what = !gets           ? "no gets: one process"
+                       : boundMode()   ? "each bound element resumed once, after its zero-copy gets"
+                       : mode == DIST  ? "the step's resume waited for the zero-copy gets"
+                       : mode == RESUME_MIGRATE
+                           ? "the step's resume waited for the zero-copy gets; ckMigrate from ResumeFromSync was made"
+                       : mode == JUSTMIGRATED
+                           ? "ckMigrate from ckJustMigrated made once the first arrival's zero-copy gets landed; the "
+                             "second arrival is not waited for"
+                           : "the second move came after the zero-copy gets";
     CkPrintf("pup_buffer_step %s: PASS (%d arrivals; %s)\n", modeNames[mode], arrivals, what);
     CkExit();
   }
@@ -346,7 +384,7 @@ public:
   NextPeLB(CkMigrateMessage* m) : CBase_NextPeLB(m) {}
   void work(LDStats* stats) override {
     const int n = (int)stats->nprocs();
-    const int shift = mode == BOUND_RESUME ? 0 : 1;
+    const int shift = boundMode() ? 0 : 1;
     for (size_t i = 0; i < stats->objData.size(); i++) stats->to_proc[i] = (stats->from_proc[i] + shift) % n;
   }
 };
@@ -445,17 +483,22 @@ public:
   }
 };
 
+// resume_migrate_bound: the first ResumeFromSync of the bound pair on this PE
+// orders the migration
+static thread_local bool pairMigrationOrdered = false;
+
 class A : public CBase_A {
   char* d = nullptr;
   int hops = 0;  // arrivals so far
   int tag = 0;   // 0 for array A; bound_resume: 1 for B, 2 for C
   bool fromOtherProcess = false;
+  bool justMigrated = false;  // not pupped: false after every unpack
 
 public:
   A(int t) : tag(t) {
     d = (char*)zeroAlloc(N);
     for (size_t i = 0; i < N; i++) d[i] = pattern(i);
-    usesAtSync = mode == ATSYNC0 || mode == DIST || mode == JUSTMIGRATED_STEP || mode == BOUND_RESUME;
+    usesAtSync = mode == ATSYNC0 || mode == DIST || mode == JUSTMIGRATED_STEP || mode == RESUME_MIGRATE || boundMode();
   }
   A(CkMigrateMessage* m) : CBase_A(m) {}
   ~A() { free(d); }
@@ -472,11 +515,31 @@ public:
   void syncOnce() { AtSync(); }
   void syncAsync() { AtSync(0); }
   void ResumeFromSync() {
-    if (mode == DIST || mode == JUSTMIGRATED_STEP) mainProxy.resumed(CkMyPe());
-    if (mode == BOUND_RESUME) mainProxy.resumedEl(tag, CkMyPe());
+    // a resume that waited for the arrival comes after ckJustMigrated
+    if (fromOtherProcess && !justMigrated)
+      CkAbort("pup_buffer_step %s: array %s's element resumed on PE %d before its ckJustMigrated\n", modeNames[mode],
+              arrayNames[tag], CkMyPe());
+    if (mode == DIST || mode == JUSTMIGRATED_STEP || mode == RESUME_MIGRATE) mainProxy.resumed(CkMyPe());
+    if (boundMode()) mainProxy.resumedEl(tag, CkMyPe());
+    // resume_migrate: from the resume that waited for the arrival (with gets:
+    // inside the arrival's work), ckMigrate is made. In one process this
+    // resume is called from the PE's barrier client loop
+    // (CkSyncBarrier::resumeClients), which a direct migration of the element
+    // would leave on a freed client: migrateMe, the remedy the abort names.
+    if (mode == RESUME_MIGRATE && hops == 1) {
+      if (fromOtherProcess) ckMigrate((CkMyPe() + 1) % CkNumPes());
+      else migrateMe((CkMyPe() + 1) % CkNumPes());
+    }
+    // resume_migrate_bound: the same with a bound partner whose resume still
+    // waits: must abort
+    if (mode == RESUME_MIGRATE_BOUND && fromOtherProcess && tag != 2 && !pairMigrationOrdered) {
+      pairMigrationOrdered = true;
+      ckMigrate((CkMyPe() + 1) % CkNumPes());
+    }
   }
   void ckJustMigrated() {
     if (!landed(d)) CkAbort("pup_buffer_step: ckJustMigrated before the element's data landed\n");
+    justMigrated = true;
     // a migration at once from here; nothing may touch the element after it.
     // justmigrated_step: before the step's ResumeFromSync, which waits for
     // this arrival (with gets; in one process the resume comes later)

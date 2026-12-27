@@ -315,7 +315,8 @@ migration, at the memory cost of broadcasts kept until spring cleaning.
   an `[inline]` entry method (also of a bound partner) abort; a deletion by
   a message, from `ckJustMigrated`, at quiescence, and from a reduction
   contributed in `ResumeFromSync` find the element arrived (its destructor
-  checks its data and `ckJustMigrated`).
+  checks its data and `ckJustMigrated`); the insertion of a bound element on
+  the new PE in the window aborts ([combo M95], `CkArray::insertElement`).
 - tests/charm++/zerocopy/pup_buffer_step: with the gets parked, a second
   migration ordered by a periodic step (`SetLBPeriod`, RotateLB), by a step
   joined twice with `AtSync(0)` (the test's CentralLB `NextPeLB`), by
@@ -324,7 +325,10 @@ migration, at the memory cost of broadcasts kept until spring cleaning.
   and `ckMigrate` from `ckJustMigrated` with no resume waiting is made at
   once; a step's resume waits for the data, under the test's DistBaseLB
   `NextPeDistLB` with `+LBSyncResume`, and for bound arrays each element is
-  resumed once. The element's pup aborts if packed with its data not landed.
+  resumed once, after its `ckJustMigrated`; a `ckMigrate` from the
+  `ResumeFromSync` that waited is made, and aborts when a bound partner's
+  resume still waits. The element's pup aborts if packed with its data not
+  landed.
 - tests/charm++/rescale: lbrescale `-zcpup`, every Cell with `pup_buffer`
   data moved at the first step with the gets parked: the rescale point is
   postponed once (`migrations and post messages`), then carried out.

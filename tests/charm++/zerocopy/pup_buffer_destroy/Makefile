@@ -15,6 +15,7 @@ STEP = +balancer RotateLB
 RUN_PROCS = TESTRUN_PROCS=3
 DESTROY_MSG = Destroy of the array of A (group [0-9]*) on PE [0-9]* while elements that migrated here with zero-copy pup (pup_buffer) data are still arriving (1 of this array): .*\[combo M124\]
 INLINE_MSG = ckDestroy of .* by a direct call .* while its migration's zero-copy pup data is still arriving here: .*\[combo M124\]
+INSERT_MSG = The insertion of element .* of a bound array was handled on PE [0-9]* while the element it is bound to.* is still arriving with zero-copy pup data.*\[combo M95\]
 
 # $(1) processes, $(2) PEs, mode $(3) with options $(4): must exit nonzero and
 # print $(5) (the abort is in the process of the element's new PE).
@@ -46,6 +47,7 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	TESTRUN_PROCS=1 $(call run, +p4 ./pup_buffer_destroy owner $(STEP) )
 	TESTRUN_PROCS=1 $(call run, +p4 ./pup_buffer_destroy inline )
 	TESTRUN_PROCS=1 $(call run, +p4 ./pup_buffer_destroy inline-bound )
+	TESTRUN_PROCS=1 $(call run, +p4 ./pup_buffer_destroy insert-bound )
 	$(call expect_abort,2,2,plain,,$(DESTROY_MSG))
 	$(call expect_abort,3,3,plain,,$(DESTROY_MSG))
 	$(call expect_abort,3,3,owner,$(STEP),$(DESTROY_MSG))
@@ -53,6 +55,8 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(call expect_abort,3,3,inline,,$(INLINE_MSG))
 	$(call expect_abort,2,2,inline-bound,,$(INLINE_MSG))
 	$(call expect_abort,3,3,inline-bound,,$(INLINE_MSG))
+	$(call expect_abort,2,2,insert-bound,,$(INSERT_MSG))
+	$(call expect_abort,3,3,insert-bound,,$(INSERT_MSG))
 endif
 endif
 
