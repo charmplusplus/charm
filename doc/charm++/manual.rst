@@ -4207,6 +4207,11 @@ Below are the descriptions about the compiler and runtime options:
         processors at runtime. The load balancer may use this
         measurement to perform speed-aware load balancing.
 
+   -  | *+LBTestPESpeedValue* ``<s>``
+      | For tests: as *+LBTestPESpeed*, but every PE reports the speed
+        ``s`` instead of a measured one, so that the balancers' decisions
+        do not depend on how fast the machine ran.
+
    -  | *+LBTestDevices* ``<k>``
       | For tests, on a build without GPUs: the central strategies see
         the PEs in ``k`` groups of consecutive PEs, as if each group
