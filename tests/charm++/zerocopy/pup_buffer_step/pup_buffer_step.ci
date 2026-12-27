@@ -35,6 +35,7 @@ mainmodule pup_buffer_step {
     entry void resumedEl(int tag, int pe);
     entry void stepHeld();
     entry void resumed(int pe);
+    entry void resumeQuiet();
     entry void quiet();
   };
 

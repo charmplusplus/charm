@@ -9426,7 +9426,7 @@ remedy and ``[combo M124]``:
 
 - **Deleting the element.** Delete it (``ckDestroy()``), or an element of a
   bound array at the same index, by a message (``proxy[i].ckDestroy()``,
-  which waits for the data), or from its ``ckJustMigrated`` on. Deleting it
+  which waits for the data), or from its ``ckJustMigrated``. Deleting it
   by a direct call before then aborts. ``ckDestroyLater`` called by such a
   call aborts the same way if its message runs before the data has landed:
   that message is not one of the element's messages, which wait.
@@ -9441,13 +9441,16 @@ remedy and ``[combo M124]``:
   reaches the element's new PE after the element has been unpacked there and
   before its arrival is complete aborts there. One that reaches the new PE
   before the element's migration message is not detected, and the element's
-  migration does not complete.
+  migration does not complete. A destroy that ``CkExit`` handles there (for
+  example one sent just before calling ``CkExit()``) is skipped, since the
+  program is exiting.
 - **Migrating it again.** Migrate it again only once its data has arrived
   (from its ``ckJustMigrated`` on) and, if it migrated at a load-balancing
   step, after that step's ``ResumeFromSync``. Balance with blocking
   ``AtSync()`` steps, and migrate the element by a message (``migrateMe``,
-  which waits for the data; also from ``ResumeFromSync``). Do not call
-  ``ckMigrate`` from ``ResumeFromSync``; use ``migrateMe``. Periodic load
+  which waits for the data), under the rules for mixing ``migrateMe`` with
+  load balancing (:numref:`lbarray`): a reduction after ``ResumeFromSync``
+  before any element migrates. Periodic load
   balancing (``+LBPeriod``, ``LBManager::SetLBPeriod``), steps joined ahead
   with ``AtSync(0)`` or ``AtSyncStart(0)`` while the element is ready to
   migrate, a ``ckMigrate`` by a direct call, and a ``ckMigrate`` from

@@ -5180,8 +5180,10 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   {
     const CmiUInt8 zid = rec->getID();
     bool parked = false;
+#if CMK_LBDB_ON  // only a load balancing step parks a resume
     for (const auto& m : managers)
       if (CkMigratable* el = m.second->getEltFromArrMgr(zid)) parked = parked || el->resumeParked;
+#endif
     if (parked || zcPupArrivalsBegun.count(zid) == 0)
     {
       char d[128] = "an array element";
@@ -5195,8 +5197,8 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
               "migrates again only after its previous migration has completed (its ckJustMigrated has run) and, "
               "after a load balancing step, after its ResumeFromSync: balance with blocking AtSync() steps (or pup "
               "the data by value, PUParray, under periodic load balancing or steps joined with AtSync(0)), and "
-              "migrate it by a message (migrateMe, also from ResumeFromSync), not by a direct call (ckMigrate) "
-              "before then. This protects an element that uses AtSync, or is bound to one that does; pup the data "
+              "migrate it by a message (migrateMe, under the manual's rules for mixing it with load balancing: a "
+              "reduction after ResumeFromSync first), not by a direct call (ckMigrate) before then. This protects an element that uses AtSync, or is bound to one that does; pup the data "
               "of any other element that load balancing migrates by value\n",
               d, CkMyPe(), toPe,
               parked ? "the ResumeFromSync of the load balancing step it migrated here in (its own or a bound "

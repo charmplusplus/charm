@@ -73,12 +73,12 @@
  *            resume must have reached both (they are no longer in the step).
  *            At quiescence after the release, each element of the three
  *            arrays must have had ResumeFromSync exactly once.
- *   resume_migrate  as justmigrated_step, but the element calls migrateMe to
- *            the next PE from the ResumeFromSync that waited for its arrival:
- *            its message waits for the end of the arrival's work, the
- *            migration is made, and the element's next arrival ends the run.
- *            (A ckMigrate from ResumeFromSync is refused on every route: M129
- *            resumeDirectMove.)
+ *   resume_migrate  as justmigrated_step; after the ResumeFromSync that
+ *            waited for the arrival, Main orders migrateMe to the next PE at
+ *            quiescence (the manual's rule: the program's own
+ *            synchronization after ResumeFromSync before an element moves).
+ *            The element, its data landed, migrates, and its next arrival
+ *            ends the run.
  *   resume_migrate_bound  as bound_resume, but on the new PE the first of
  *            A's and B's ResumeFromSync calls ckMigrate while the other's
  *            resume still waits: the run must abort with the message of cell
@@ -352,13 +352,17 @@ public:
     if (gets && (state == WAIT || state == HELD))
       CkAbort("pup_buffer_step %s: the step resumed the element before its zero-copy pup data landed\n",
               modeNames[mode]);
-    if (mode == RESUME_MIGRATE) {  // it migrates on from ResumeFromSync; its next arrival ends the run
+    if (mode == RESUME_MIGRATE) {  // it migrates on once every PE is out of the step; its next arrival ends the run
       if (resumedOnce) CkAbort("pup_buffer_step resume_migrate: a second ResumeFromSync\n");
       resumedOnce = true;
+      phase = "resumed: migrateMe at quiescence";
+      CkStartQD(CkCallback(CkIndex_Main::resumeQuiet(), thisProxy));
       return;
     }
     done();
   }
+
+  void resumeQuiet() { a[0].move((dstPe + 1) % CkNumPes()); }
 
   void quiet() {
     if (mode == RESUME_MIGRATE && (!resumedOnce || arrivals != 2))
@@ -368,7 +372,7 @@ public:
                        : boundMode()   ? "each bound element resumed once, after its zero-copy gets"
                        : mode == DIST  ? "the step's resume waited for the zero-copy gets"
                        : mode == RESUME_MIGRATE
-                           ? "the step's resume waited for the zero-copy gets; migrateMe from ResumeFromSync was made"
+                           ? "the step's resume waited for the zero-copy gets; migrateMe after it was made"
                        : mode == JUSTMIGRATED
                            ? "ckMigrate from ckJustMigrated made once the first arrival's zero-copy gets landed; the "
                              "second arrival is not waited for"
@@ -523,11 +527,6 @@ public:
               arrayNames[tag], CkMyPe());
     if (mode == DIST || mode == JUSTMIGRATED_STEP || mode == RESUME_MIGRATE) mainProxy.resumed(CkMyPe());
     if (boundMode()) mainProxy.resumedEl(tag, CkMyPe());
-    // resume_migrate: from the resume that waited for the arrival (with gets:
-    // inside the arrival's work), migrateMe; its message waits for the end of
-    // the arrival's work. A direct ckMigrate from ResumeFromSync is refused
-    // on every route (M129 resumeDirectMove).
-    if (mode == RESUME_MIGRATE && hops == 1) migrateMe((CkMyPe() + 1) % CkNumPes());
     // resume_migrate_bound: a ckMigrate with a bound partner whose resume
     // still waits: must abort with M124's message (emigrate, before the pack)
     if (mode == RESUME_MIGRATE_BOUND && fromOtherProcess && tag != 2 && !pairMigrationOrdered) {

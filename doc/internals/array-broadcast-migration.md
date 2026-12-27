@@ -119,7 +119,9 @@ zcPupWindow, feature-combinations.md):
   of theirs waits for the data). A destroy that reaches
   the PE before the migration message deletes the array's branch there (and
   the manager with its last array), and the migration is not completed;
-  that order is not detected.
+  that order is not detected. A destroy handled while the PE is in `CkExit`
+  (`_ckInCkExit()`, for example one sent from `ResumeFromSync` just before
+  `CkExit()`) returns without destroying: the program is exiting.
 - A deletion of the element by a direct call before its arrival's work has
   begun (`ArrayElement::ckDestroy`; `ckDestroyLater` from a direct call
   reaches it too, its message not being an array message). An element
@@ -137,8 +139,9 @@ zcPupWindow, feature-combinations.md):
   manual step's, a step joined ahead with `AtSync(0)`, a `ckMigrate` by a
   direct call, and a `ckMigrate` or `ReadyMigrate(true)` from
   `ckJustMigrated` while the step's resume waits. `migrateMe` sends the
-  element a message, which waits, also from the `ResumeFromSync` that the
-  walk gives. A `ckMigrate` from `ResumeFromSync` is refused on every route
+  element a message, which waits; a program that mixes it with load
+  balancing follows the manual's rules for that (a reduction after
+  `ResumeFromSync` first). A `ckMigrate` from `ResumeFromSync` is refused on every route
   (M129 resumeDirectMove, #4710); while another element of the record still
   has its resume parked, this check aborts it first. The check is one test,
   `bufferedActiveRgetMsgs` empty, on the common path: `resumeParked` is set
@@ -326,9 +329,9 @@ migration, at the memory cost of broadcasts kept until spring cleaning.
   and `ckMigrate` from `ckJustMigrated` with no resume waiting is made at
   once; a step's resume waits for the data, under the test's DistBaseLB
   `NextPeDistLB` with `+LBSyncResume`, and for bound arrays each element is
-  resumed once, after its `ckJustMigrated`; a `migrateMe` from the
-  `ResumeFromSync` that waited is made, and a `ckMigrate` there aborts when
-  a bound partner's resume still waits. The element's pup aborts if packed with its data not
+  resumed once, after its `ckJustMigrated`; after the resume that waited,
+  a `migrateMe` ordered at quiescence is made, and a `ckMigrate` from
+  `ResumeFromSync` aborts when a bound partner's resume still waits. The element's pup aborts if packed with its data not
   landed.
 - tests/charm++/rescale: lbrescale `-zcpup`, every Cell with `pup_buffer`
   data migrated at the first step with the gets parked: the rescale point is

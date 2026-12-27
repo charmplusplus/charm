@@ -92,6 +92,7 @@ bool _isNotifyChildInRed;
 #endif
 
 extern int _messageBufferingThreshold;
+bool _ckInCkExit();
 
 // A policy that holds a message for a missing element rather than create one:
 // buffer, and abortdeleted, which also holds it unless the element's home
@@ -504,7 +505,7 @@ void ArrayElement::ckDestroy(void)
               "inline callback, TRAM's local delivery; ckDestroyLater from one) while its migration's zero-copy "
               "pup data is still arriving here: the gets may still write into its buffers, and the deletion may "
               "remove the location record that the arrival needs [combo M124]. Delete it by a message "
-              "(proxy[index].ckDestroy(), which waits for the data), or from its ckJustMigrated on\n",
+              "(proxy[index].ckDestroy(), which waits for the data), or from its ckJustMigrated\n",
               CkDescribeObject(this, d, sizeof(d)), _chareTable[ckGetChareType()]->name, CkMyPe());
   }
   CK_ARRAYLISTENER_LOOP(thisArray->listeners, l->ckElementDied(this));
@@ -2026,6 +2027,9 @@ void CkArray::ckDestroy()
   const int arriving = zcPupArrivingElements();
   if (arriving > 0 || !locMgr->zcPupArrivalsBegun.empty())
   {
+    // CkExit's scheduler does not return to its caller, and the process
+    // exits: skip the destroy rather than free what the arrival still uses
+    if (_ckInCkExit()) return;
     const char* type = "array element";
     for (const auto& pending : locMgr->bufferedActiveRgetMsgs)
       if (CkMigratable* el = getEltFromArrMgr(pending.first))
