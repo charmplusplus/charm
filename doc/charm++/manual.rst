@@ -12432,7 +12432,7 @@ the transport does:
 - **Which targets.** A target goes by messages when its owner is an array
   element and it names a counter alone or a region of host memory. In this
   release an array element cannot own a region of device memory under the
-  option: creating one aborts (feature-combination cell M94); run without
+  option: creating one aborts (feature-combination cell M94 msgDeviceRefused); run without
   the option, make the region host memory, or give it to a group or
   nodegroup owner. The regions and counters of group, nodegroup and chare
   owners, which never migrate, stay direct (zero-copy), device regions
@@ -12497,7 +12497,7 @@ the transport does:
 - **Deleting an owner.** A put or signal that reaches an owner element after
   its deletion is dropped (deleting an owner is legal); its region's destroy
   does not wait for it. A get that reaches a deleted owner aborts, naming the
-  origin (cell M120), and so, in most orders, does a get through a target of
+  origin (cell M120 msgGetUnanswered), and so, in most orders, does a get through a target of
   an array that is destroyed before the get completes, or before it is
   issued. In one order the get is lost with no abort, and its ``.done`` never
   runs: the owner's deletion destroys its regions, and that destroy reaches
@@ -12510,7 +12510,7 @@ the transport does:
   and the origin. A region and its counter may still be destroyed in either
   order without waiting: the counter's destroy completes after the region's.
 - **Size.** One put or get moves at most ``INT_MAX`` bytes less about 1 KiB
-  of headers (just under 2 GiB); a larger one aborts (cell M121). Split a
+  of headers (just under 2 GiB); a larger one aborts (cell M121 msgTooBig). Split a
   larger transfer into several, or run without the option.
 - **Costs.** Every put is a message carrying its data, copied twice (into the
   message on the origin's PE and into the region on the owner's PE) instead

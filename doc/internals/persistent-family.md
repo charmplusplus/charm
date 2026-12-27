@@ -1429,7 +1429,7 @@ run). The choice is static, made from the owner's kind alone on both sides
 (`msgKind`: at the origin from the target's owner, at the owner from its
 record, `msgOwner`): a target goes by messages when its owner is an array
 element. Under the option an array element owns no region of device memory:
-`newRegion` aborts at its creation (cell M94, Kale's decision Q209, until
+`newRegion` aborts at its creation (cell M94 msgDeviceRefused, Kale's decision Q209, until
 stage S1b), since its host regions would go by messages while the device
 region kept it from migrating outside a step. So every target of an array
 element goes by messages; the regions of group branches, nodegroup branches
@@ -1445,9 +1445,9 @@ and the put's bytes, and send it with `sendData`: an array message to
 policy `CkArray_IfNotThere_abortdeleted`, as the control messages: the
 element's home decides, and a message for an element its home knows was
 deleted is passed to the entry's `ifDeleted` hook (`dataDeleted`, which counts
-it, or aborts for a get: `getToDeleted`, rule M120, Kale's decision Q207, as
+it, or aborts for a get: `getToDeleted`, rule M120 msgGetUnanswered, Kale's decision Q207, as
 `handleOwnerData` does for a get that finds a newer owner at the index).
-Rule M120 also aborts at the origin (`getUnanswered`, one function for every
+Rule M120 msgGetUnanswered also aborts at the origin (`getUnanswered`, one function for every
 site): in `getMsg` when the owner's array is destroyed on the get's PE
 (`sendData` would drop the request), and in `CkPersistentArrayGone` for a get
 in `msgGets` whose target's entry (`CkMsgGet::key`) is not yet ended by its
@@ -1455,7 +1455,7 @@ region's destroy. A destroy that reached the origin is not checked: one the
 program started and waited for has waited for the get, whose reply is then on
 its way; one started by the owner's deletion, or not waited for before the
 array's destruction, gives up when the owner's record goes (`stagedDone`), and
-the get is then lost with no abort (rule-unchecked, M120's row). Tests: `region_async -destroy-get` and `-gone-get`. A hook that returns has the message dropped
+the get is then lost with no abort (rule-unchecked, M120 msgGetUnanswered's row). Tests: `region_async -destroy-get` and `-gone-get`. A hook that returns has the message dropped
 (`CkArray::abortDeleted` frees it; also for messages the home held when it
 learned of the death, `abortDeletedHeld`); the control messages' hook always
 aborts. A message for an array destroyed on the sending PE is dropped there. The
@@ -1600,7 +1600,7 @@ and `release_in_pup` in both modes, and `destroy_in_pup_migrateme`, a
 `migrateMe` under the option, in the PR tier).
 
 **Migration at any time.** `msgOwner`: an array element under the option
-(it owns no device region, M94). `CkPersistentBeforeMigrate` refuses a migration outside a
+(it owns no device region, M94 msgDeviceRefused). `CkPersistentBeforeMigrate` refuses a migration outside a
 blocking step only for a record with direct attachments (`handles`) or one
 that owns live regions or counters and is not a `msgOwner`; the refusal
 names its cell (`asyncCell`, from the destination PE and the arrays that
@@ -1694,7 +1694,7 @@ destination, which `memcpy` cannot read or write (`msgHostPointer`, from
 `putMsg` and `getMsg`; direct mode checks it in reconverse; tests
 `region_errors msg_device_src` and `msg_device_dst`). One transfer moves at
 most `INT_MAX` bytes less the `DataHdr` and 1 KiB for the other headers (`kMsgMaxBytes`; `checkMsgBytes`
-aborts above that with M121's message, in `newDataMsg` for a put and in
+aborts above that with M121 msgTooBig's message, in `newDataMsg` for a put and in
 `getMsg` for a get, whose reply carries the bytes), and a large put is copied twice:
 into the message at the origin and into the region at the owner's PE, where
 every put into that owner lands. `CheckRounds` sees only contributions through
