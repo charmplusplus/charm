@@ -151,6 +151,10 @@ env:
   # load_balancing/array_destroy: a step starts and completes after an array
   # was destroyed on a PE during a step there, or before its doneInserting();
   # of several such destructions, only the release of the last starts it.
+  # load_balancing/resume_recheck: under TreeLB, a PE that lost every
+  # registration during a step and recorded the next step's kick fires that
+  # step after its resume (its location managers deleted, or an array bound to
+  # them created during the step).
   # readonly_zc: readonlies of at least 1 MiB are broadcast at startup by gets
   # down the node spanning tree; every byte checked on every PE, small ones
   # still in the message; 2 and 6 processes cross the network.
@@ -214,6 +218,7 @@ env:
     tests/charm++/load_balancing/model_load
     tests/charm++/load_balancing/resume_once
     tests/charm++/load_balancing/array_destroy
+    tests/charm++/load_balancing/resume_recheck
     tests/charm++/xarray_section_reduction
     tests/charm++/jacobi3d-coro
     tests/charm++/ckcoro

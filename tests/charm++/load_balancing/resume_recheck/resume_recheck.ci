@@ -1,0 +1,43 @@
+mainmodule resume_recheck {
+  readonly CProxy_Main mainProxy;
+  readonly int scenario;
+
+  // Places every element of an array on one PE.
+  group PeMap : CkArrayMap {
+    entry PeMap(int pe);
+  };
+
+  // Asks PE 1 whether its barrier still has the first step in flight.
+  group Probe {
+    entry Probe();
+    entry void inStep();
+  };
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry void ready();
+    entry void resumed(int id, int pe, int steps);
+    entry void releasedQuiet();
+    entry void kickedQuiet();
+    entry void probed();
+    entry void stepQuiet();
+  };
+
+  // The AtSync elements: E1, and in destroy E2.
+  array [1D] Elem {
+    entry Elem(int id);
+    entry void step();
+  };
+
+  // A migratable element that does not use AtSync, whose buffered move holds
+  // the first step open on PE 1.
+  array [1D] Holder {
+    entry Holder();
+    entry void release();
+  };
+
+  // bound: an array bound to the array of E1, created during the first step.
+  array [1D] Bound {
+    entry Bound();
+  };
+};
