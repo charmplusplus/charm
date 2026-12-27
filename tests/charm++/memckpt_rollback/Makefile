@@ -45,6 +45,8 @@ testrestriction: all
 	$(call refusal,-insert,inserted)
 	$(call refusal,-delete,deleted)
 	$(call refusal,-bind,inserted)
+	$(call refusal,-destroybound,deleted)
+	$(call refusal,-destroyafter,deleted)
 
 testp: all
 	$(call run, ./memckpt_rollback +p$(P) )

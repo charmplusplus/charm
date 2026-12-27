@@ -10332,10 +10332,17 @@ Preconditions:
   with elements). Creating an array bound to an existing one
   (``CkArrayOptions::bindTo``) with elements counts as insertion, even
   though its elements join the location records of the existing array's
-  elements. The runtime counts both and aborts a rollback after
+  elements. Destroying a whole array with elements
+  (``CProxy_CkArray(a.ckGetArrayID()).ckDestroy()``) counts as deletion,
+  also when another array bound to it keeps its elements' location
+  records. The runtime counts both and aborts a rollback after
   either with the message ``CharmFT> rollback refused: N array elements
   inserted on PE p since the last in-memory checkpoint`` or ``... deleted
-  on PE p ...``.
+  on PE p ...``. An array destroyed before the checkpoint is supported
+  when it is destroyed on every PE before the checkpoint starts (start
+  the checkpoint at quiescence after ``ckDestroy``, for example); a PE
+  that writes its elements into the checkpoint before it destroys them
+  refuses the rollback as above.
 - The program must have stopped its own message traffic. The rollback
   starts only when the runtime detects quiescence (see
   :numref:`sec:qd`), so a program that keeps sending messages delays it

@@ -1961,6 +1961,13 @@ void CkArray::ckDestroy()
   // to send messages to remote PEs with reclaimRemote messages.
   locMgr->setDuringDestruction(true);
 
+#if CMK_MEM_CHECKPOINT
+  // A bound array keeps these elements' records, so CkLocMgr::reclaim returns
+  // before it counts the deletions; a rollback is refused after one (P9).
+  if (!CkInRestarting() && locMgr->servesBoundArrays())
+    for (size_t i = 0; i < localElemVec.size(); i++) CkMemCheckPTNoteDeletion();
+#endif
+
   // ckDestroy deletes the CkMigratable, which also removes it from this vector
   while (!localElemVec.empty())
   {

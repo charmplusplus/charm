@@ -183,7 +183,8 @@ Since beta1:
   crashes when a mainchare's migration constructor creates a singleton
   chare, as ChaNGa's does (#4593). With the syncft build option, an
   in-memory checkpoint or rollback after a whole array was destroyed no
-  longer crashes.
+  longer crashes, and a rollback after a bound array was destroyed whole
+  is refused as a deletion, as other deletions are (it crashed).
 
 - Fixed, arrays and groups: reductions after out-of-order inactive
   messages and after insertion (#4476, #4479); a multicast tree freed

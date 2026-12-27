@@ -123,7 +123,11 @@ starts the next. `diePe` is the failed PE, or -1 for a rollback. These
 steps and the checkpoint's pack loop over the group table
 (`CKLOCMGR_LOOP` in `ckcheckpoint.h`, `resetReductionMgr`) and skip an
 entry whose group was destroyed: `~IrrGroup` sets it to NULL, as for a
-whole array and its location manager after `CkArray::ckDestroy`.
+whole array and its location manager after `CkArray::ckDestroy`. The
+array must be destroyed on every PE before the checkpoint starts (start
+it at quiescence after `ckDestroy`, for example): a PE that packs its
+elements before it destroys them counts them as deletions afterwards and
+refuses the rollback (P9, below).
 
 1. `restart(diePe)`: sets `thisFailedPe` and `inRestarting`, marks a failed
    PE unavailable to the load balancer (`resetLB`, skipped when there is
@@ -209,6 +213,14 @@ each departure (`CkMemCheckPTNoteMigration`),
 `CkLocMgr::createLocal` counts each creation that is neither a migration's
 arrival nor a restore, and `CkLocMgr::registerNewElement` 
 counts an inserted element that joins an existing record.
+`CkLocMgr::reclaim` counts each deletion outside a migration and a
+restore. It returns before the count while another array bound to the
+same location manager still holds the record, so `CkArray::ckDestroy`
+counts every local element of an array destroyed whole while a bound
+array survives (an element may then be counted twice, which only
+matters as nonzero). A bound element deleted alone, as AMPI's
+`MPI_Comm_free` deletes one per rank, stays uncounted: its record
+stays, and the rollback restores the element.
 The pack in `startArrayCheckpoint` resets the three counts, so the
 elements created before the first checkpoint are not counted, and
 `rollback` aborts on any PE where one is nonzero:
@@ -278,7 +290,8 @@ only with `__FAULT__`.
   life) and `pupElementsFor` with `rebuild`, `CkLocMgr::reclaim` (deletion
   count; no home notice while restarting).
 - src/ck-core/ckarray.C: `CkArray::flushStates`,
-  `CkArrayBroadcaster::flushState`, `CkArray::restampBroadcast`.
+  `CkArrayBroadcaster::flushState`, `CkArray::restampBroadcast`,
+  `CkArray::ckDestroy` (deletion count of a bound array destroyed whole).
 - src/ck-core/ckreduction.C: `CkReductionMgr::flushStates`, the
   `CkInRestarting` checks in `contributorDied` and `contributorArriving`.
 - src/arch/common/conv-mach-syncft.{h,sh}, CMakeLists.txt, buildcmake: the
@@ -287,8 +300,12 @@ only with `__FAULT__`.
   `-rollbacks N`), migration before the checkpoint and after the rollback
   (`-lbfirst`), a `pup_buffer` array restored by the rollback, and the
   migration, insertion and deletion refusals, the insertion also by an
-  array bound to the workers after the checkpoint (`testrestriction`), and
-  a whole array destroyed before the checkpoint (`-destroyarray`).
+  array bound to the workers after the checkpoint, the deletion also by a
+  bound array destroyed whole (`-destroybound`) and by a one-element array
+  destroyed whole, which leaves PEs without its elements to go on into the
+  restart chain (`-destroyafter`) (`testrestriction`), and a whole array
+  destroyed before the checkpoint (`-destroyarray`, created before the
+  workers so that its NULL entries come first in the group table).
 
 ## The disk checkpoint
 
