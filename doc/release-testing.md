@@ -85,6 +85,12 @@ crashes on them at `-O1`.
 Download the release asset, check its `sha256sum`, and build `LIBS` from it
 with `--with-production` in a directory that is not a git checkout.
 
+The asset is made with `./package-tarball.sh <tag>` in a clone whose
+submodules are initialized: charm at the tag with `contrib/reconverse` and
+`miniapps` at their recorded commits, under `charm-<version>/`. The same tag
+gives the same bytes on any machine, so the checksum of a second run can be
+compared with the asset's.
+
 ## 6. GPU channel run
 
 No CI runner has a GPU: the `reconverse-cuda` workflow only builds with
