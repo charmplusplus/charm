@@ -71,8 +71,8 @@ private:
   bool lbStepBlocked;
   int lbStepBlockedWait;
   // This PE's resume came while the element's zero-copy pup data was still
-  // arriving: the arrival hands the step back (resumeIfParked). Not pupped
-  // (cell M124 zcPupWindow).
+  // arriving: the arrival hands the step back (resumeIfParked). Not pupped: a
+  // migration while it is set aborts (cell M124 zcPupWindow).
   bool resumeParked;
 protected:
   bool usesAtSync;//You must set this in the constructor to use AtSync().

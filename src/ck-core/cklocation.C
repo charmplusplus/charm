@@ -5172,6 +5172,37 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     rec->requestStay();  // checked before the holds: a request to stay replaces a pending one
     return;
   }
+  // Its migration's zero-copy pup data still arriving here, or a step's resume
+  // waiting for that arrival's work (cell M124 zcPupWindow): the pack would
+  // send buffers the gets have not filled, or the resume would be lost. A
+  // resume waits (resumeParked) only while the id is in bufferedActiveRgetMsgs.
+  if (!bufferedActiveRgetMsgs.empty() && bufferedActiveRgetMsgs.count(rec->getID()) != 0)
+  {
+    const CmiUInt8 zid = rec->getID();
+    bool parked = false;
+    for (const auto& m : managers)
+      if (CkMigratable* el = m.second->getEltFromArrMgr(zid)) parked = parked || el->resumeParked;
+    if (parked || zcPupArrivalsBegun.count(zid) == 0)
+    {
+      char d[128] = "an array element";
+      for (const auto& m : managers)
+        if (CkMigratable* el = m.second->getEltFromArrMgr(zid))
+        {
+          CkDescribeObject(el, d, sizeof(d));
+          break;
+        }
+      CkAbort("Migration of %s from PE %d to PE %d while %s [combo M124]. An element whose pup uses pup_buffer "
+              "migrates again only after its previous migration has completed (its ckJustMigrated has run) and, "
+              "after a load balancing step, after its ResumeFromSync: balance with blocking AtSync() steps (or pup "
+              "the data by value, PUParray, under periodic load balancing or steps joined with AtSync(0)), and "
+              "migrate it by a message (migrateMe) or from ResumeFromSync, not by a direct call before then\n",
+              d, CkMyPe(), toPe,
+              parked ? "the ResumeFromSync of the load balancing step it migrated here in (its own or a bound "
+                       "element's) waits for its arrival with zero-copy pup data"
+                     : "its zero-copy pup (pup_buffer) data is still arriving here: the pack would send buffers "
+                       "the gets have not filled");
+    }
+  }
 
   // regions, counters and attachments migrate only at a blocking AtSync step
   std::vector<int> absent;
