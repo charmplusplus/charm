@@ -5,9 +5,11 @@
  * message waits for the gets; a whole-array destroy and a deletion by a
  * direct call in that window abort with [combo M124]; a destroy after the
  * step's ResumeFromSync or at quiescence, and a deletion from ckJustMigrated,
- * find the element arrived.
+ * find the element arrived. A whole-array destroy that the PE handles in that
+ * window while it is in CkExit is skipped.
  *
- * Usage: pup_buffer_destroy <mode>   (owner, resumed: +balancer RotateLB)
+ * Usage: pup_buffer_destroy <mode>   (owner, resumed, resumed_exit: +balancer
+ *        RotateLB)
  *
  * Element 0 of array A starts on PE src (1, or 0 with 2 PEs) and migrates to
  * PE dst = src + 1. Its pup carries N bytes with pup_buffer, whose unpacking
@@ -50,6 +52,13 @@
  *            Probe releases the gets, and Main destroys A whole from the
  *            reduction the element contributes in ResumeFromSync (the other
  *            remedy).
+ *   resumed_exit  as resumed, but the element's ResumeFromSync, the resume
+ *            that waited and is given at the end of the arrival, sends the
+ *            whole-array destroy itself and calls CkExit() at once. CkExit
+ *            handles the destroy inside the arrival's work, where the PE
+ *            skips it instead of aborting with M124: the run must exit 0.
+ *            The element first checks that its ckJustMigrated ran and its
+ *            data landed, and prints PASS before the destroy is handled.
  *   insert-bound  array B is bound to A and has no element; once A's element
  *            has unpacked with its gets parked, the Probe on dst inserts B's
  *            element 0 there: the insertion must abort with the message of
@@ -75,9 +84,10 @@
 /*readonly*/ int dstPe;
 
 enum Mode { PLAIN, OWNER, ELEMENT, INLINE, INLINE_BOUND, JUSTMIGRATED, QUIET, RESUMED, INSERT_BOUND, CREATE_BOUND,
-            NMODES };
+            RESUMED_EXIT, NMODES };
 static const char* modeNames[NMODES] = {"plain",        "owner",        "element", "inline",       "inline-bound",
-                                        "justmigrated", "quiet",        "resumed", "insert-bound", "create-bound"};
+                                        "justmigrated", "quiet",        "resumed", "insert-bound", "create-bound",
+                                        "resumed_exit"};
 static const size_t N = 1 << 20;
 
 static void* zeroAlloc(size_t n) {
@@ -124,7 +134,7 @@ public:
       if (which == modeNames[k]) mode = k;
     if (mode < 0)
       CkAbort("usage: pup_buffer_destroy plain|owner|element|inline|inline-bound|justmigrated|quiet|resumed|"
-              "insert-bound|create-bound\n");
+              "insert-bound|create-bound|resumed_exit\n");
     if (CkNumPes() < 2) {
       CkPrintf("pup_buffer_destroy %s: needs 2 PEs or more; nothing to test\n", modeNames[mode]);
       CkExit();
@@ -167,7 +177,7 @@ public:
 
   void parked() {
     phase = "move";
-    if (mode == OWNER || mode == RESUMED) a[0].step();  // RotateLB moves it from src to dst
+    if (mode == OWNER || mode == RESUMED || mode == RESUMED_EXIT) a[0].step();  // RotateLB moves it from src to dst
     else a[0].move(dstPe);
   }
 
@@ -190,6 +200,7 @@ public:
       case QUIET:
         return;
       case RESUMED:  // the step's resume waits for the data
+      case RESUMED_EXIT:
         phase = "the step's resume waiting for the gets";
         if (gets) CkStartQD(CkCallback(CkIndex_Main::resumeHeld(), thisProxy));
         return;
@@ -259,10 +270,12 @@ public:
     CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
   }
 
-  // resumed: at quiescence with the gets parked; the step's resume waits
+  // resumed, resumed_exit: at quiescence with the gets parked; the step's
+  // resume waits
   void resumeHeld() {
     if (resumedEarly)
-      CkAbort("pup_buffer_destroy resumed: ResumeFromSync ran before the element's zero-copy pup data landed\n");
+      CkAbort("pup_buffer_destroy %s: ResumeFromSync ran before the element's zero-copy pup data landed\n",
+              modeNames[mode]);
     released = true;
     phase = "released, waiting for ResumeFromSync";
     probe[dstPe].checkParkedRelease();
@@ -347,6 +360,7 @@ class A : public CBase_A {
   int tag = 0;
   char* d = nullptr;
   bool arrived = false, justMigrated = false;
+  bool fromOtherProcess = false;  // unpacked here from another process: its data came by gets
   CkRegion r;
   CkCounter c;
 
@@ -354,7 +368,7 @@ public:
   A(int t) : tag(t) {
     d = (char*)zeroAlloc(N);
     for (size_t i = 0; i < N; i++) d[i] = pattern(i, tag);
-    usesAtSync = mode == OWNER || mode == RESUMED;
+    usesAtSync = mode == OWNER || mode == RESUMED || mode == RESUMED_EXIT;
     if (mode == OWNER) {
       r = CkRegion::alloc(4096);
       c = CkCounter(1);
@@ -372,6 +386,26 @@ public:
   void step() { AtSync(); }
   void ResumeFromSync() {
     if (mode == RESUMED) contribute(CkCallback(CkReductionTarget(Main, stepResumed), mainProxy));
+    if (mode != RESUMED_EXIT) return;
+    // the resume that waited for the arrival: destroy A whole, then CkExit
+    // at once, whose scheduler handles the destroy inside the arrival's work
+    if (!arrived || CkMyPe() != dstPe)
+      CkAbort("pup_buffer_destroy resumed_exit: ResumeFromSync on PE %d, %s\n", CkMyPe(),
+              arrived ? "not the element's new PE" : "without a migration");
+    const bool dataLanded = landed(d, tag);
+    if (!justMigrated || !dataLanded)
+      CkAbort("pup_buffer_destroy resumed_exit: ResumeFromSync with ckJustMigrated %s and the data %s\n",
+              justMigrated ? "run" : "not run", dataLanded ? "landed" : "not landed");
+    CProxy_CkArray(thisArrayID).ckDestroy();
+    if (fromOtherProcess)
+      CkPrintf("pup_buffer_destroy resumed_exit: PASS (the element arrived on PE %d from another process with "
+               "zero-copy gets, and its ckJustMigrated ran and its data landed before its ResumeFromSync, which sent "
+               "the whole-array destroy and called CkExit)\n",
+               CkMyPe());
+    else
+      CkPrintf("pup_buffer_destroy resumed_exit: PASS (no gets: one process; its ckJustMigrated ran before its "
+               "ResumeFromSync, which sent the whole-array destroy and called CkExit)\n");
+    CkExit();
   }
   void ckJustMigrated() {
     if (!landed(d, tag)) CkAbort("pup_buffer_destroy: ckJustMigrated before the element's data landed\n");
@@ -394,6 +428,7 @@ public:
     if (p.isPacking()) d = nullptr;  // the runtime frees it once the new PE has it
     if (p.isUnpacking()) {
       arrived = true;
+      fromOtherProcess = CkNodeOf(from) != CkMyNode();
       if (tag == 0) {  // A's element; B's (tag 1) moves with it
         if (mode == ELEMENT) thisProxy[thisIndex].ckDestroy();
         mainProxy.arriving(CkMyPe(), CkNodeOf(from) != CkMyNode(), CkMigratable::ckGetID());
