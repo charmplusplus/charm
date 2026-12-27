@@ -44,8 +44,8 @@ static std::atomic<bool> holdSeen{false};
 static std::atomic<bool> killed{false};
 static std::atomic<bool> noticeSeen{false};
 static std::atomic<int> dieWithHome{-1};  // the next element made dies at once
-// early deaths: elements [diesFirst, diesFirst + n) die in their constructor the first
-// time they are made on this PE
+// early deaths: elements [diesFirst, diesFirst + n) die the first time they are made on
+// this PE: in their constructor, or after a move (diesMoving)
 static thread_local int diesFirst = -1;
 static thread_local std::vector<char> diesLeft;
 static thread_local bool diesMoving = false;  // on arrival at the next PE instead
@@ -259,7 +259,7 @@ Elem::Elem()
   mainProxy.constructed(CkMyPe());
   const int home = dieWithHome.exchange(-1);
   if (home == -1) return;
-  // The home answers this PE's location request when it hears of the creation. That
+  // The home answers this PE's creation request when it hears of the creation. That
   // answer waits here until the home has handled the death notice too.
   ckDestroy();
   driver[home].noticeHandled();

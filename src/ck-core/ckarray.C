@@ -2564,6 +2564,16 @@ void CkArray::requestDemandCreation(const CkArrayIndex& idx, int ctor, int pe, i
   }
   else
   {
+    // This PE's own request, or demandCreationDied's: what waited may have been served
+    // since it was sent, and then no element must be made.
+    auto pending = pendingDemandCreations.find(idx);
+    if (bufferedCreationMsgs.count(idx) == 0 &&
+        (pending == pendingDemandCreations.end() || !pending->second.askersWait))
+    {
+      if (pending != pendingDemandCreations.end() && !pending->second.approved)
+        pendingDemandCreations.erase(pending);
+      return;
+    }
     const int at = locMgr->lookupID(idx, id) ? locMgr->whichPe(id) : -1;
     if (at != -1)
     {

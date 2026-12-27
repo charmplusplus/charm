@@ -547,8 +547,8 @@ kept too: the home made it, perhaps for a newer life than the answer's.
 A death notice can overtake the creation update of the same life (messages between
 two PEs are not ordered). The home then drops the update when it comes, so what the
 update would have ended ends with the notice: the home's approval of a demand
-creation (`CkArray::demandCreationDied`), which is given again if another request
-came meanwhile; and the wait of a `createhere` or `createhome` message that reached
+creation (`CkArray::demandCreationDied`), which is given again if another PE's
+request waits or the home holds messages; and the wait of a `createhere` or `createhome` message that reached
 the home before both, for an id whose index the home did not know
 (`CkArray::handleUnknownByID`, released by `CkLocMgr::reclaimRemote`). The notice
 says whether the element was demand-created, since an approval that stands may be
@@ -567,7 +567,9 @@ without registering; and while a life is on record with the home
 (`CkLocMgr::homeRecordsLife`) no creation is approved, since a late update of that
 life would end the approval and allow a second element. A request that is not approved
 is kept, and served when the death notice comes (`demandCreationDied`), if a message
-still waits.
+still waits. This covers lives created by an approval. An element inserted explicitly
+at an index that is also demand-created, and deleted at once, can still end another
+life's approval.
 
 Bound arrays: a record can stand on a PE without this array's element. A message
 held there for that element follows the record when it leaves, and goes to the home
@@ -579,8 +581,7 @@ between processes the destination cannot tell, and the landing aborts if an inse
 made a record there first (combo M95, `CkLocMgr::immigrateWithDevice`). A creating
 message that meets a landing is held, as for a single array.
 
-The
-state bit is reserved in the value word, and the device-payload split of
+The state bit is reserved in the value word, and the device-payload split of
 Aditya's branch is where the first writer belongs. A PE of that process that
 reads an arriving entry parks the message in its own buffered queue and
 registers as a waiter; the landing (W3) clears the state and wakes the waiters.
