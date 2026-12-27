@@ -503,16 +503,85 @@ has the destination process mark the entry as arriving when it learns of the
 move (from the balancer's decision, or from the migration message's first
 fragment on branches that stream payloads): value {destination PE, epoch+1,
 state = arriving}. The first version does not write this state. Across
-processes nothing learns of a move before the migration message lands (the
-balancer's global update is compiled out and payloads are not split), and the
-bounce is the one described above. Within one process the destination does
+processes only the home's process hears of a move before the landing (the home is
+told at departure; the balancer's global update is compiled out), and for the
+others the bounce is the one described above. Within one process the destination does
 learn of it, from the source's W2: a message that reaches the destination PE
-before the landing finds its own PE in the shared entry and requeues itself
-there (`CkArray::sendToPe` to this PE with queue delivery; with inline delivery
-it is buffered under the id and the landing flushes it). The requeue repeats
-until the scheduler reaches the migration message, which is in the same queue;
-the TLA+ check of this version (PR #4123) shows the loop and that it ends. The
-state bit is reserved in the value word, and the device-payload split of
+before the landing finds its own PE in the shared entry and is held there under
+the id, whatever its hop count (`CkArray::recvMsg` redirects a much-forwarded
+message to the home only when the entry names another PE; `CkArray::sendToPe`);
+the landing releases it. A message with a
+creation policy (`createhere`, `createhome`) is held too, since creating the
+element then would make a second one.
+
+A message is held this way when the entry is this process's own write (not
+`byMessage`): then a landing is certain. An entry that names this PE and came by
+message can be out of date, or ahead of the landing. Three orders lead there.
+An element dies on a PE of its home's process before the home handles its
+creation update, which then writes the dead life's PE into the cleared entry. Or
+a location reply older than this process's forwarding entry clears it (the
+conflict rule), and the next reply names the PE the element has left. Or the home
+hears of a move between processes, at departure, before the element lands. What
+the PE does depends on where the home is:
+
+- The home is in another process: the message goes to the home, at any hop count.
+- The home is in this process: the home would follow the same entry back here, so
+  the message is held under the id with this rank's waiter bit set, and the next
+  location written for the id releases it: the landing, or a later life's update
+  (which the home installs once it has handled the death notice). Messages with
+  another policy than `buffer` go to the home, since they are waiting for a
+  decision there (create, or abort) and not for a location; they pass between the
+  two PEs until the home has handled the notice.
+
+Until 12-2026 the message was held without the bit, and lost if the element was
+created or landed elsewhere (test `objid_heldmsg`).
+
+For this to work the home's process must not take back an entry that a death
+cleared. A by-index update is therefore written only by the home PE there, which
+judges it by its life tag; another PE of the home's process that receives one (the
+home's answer to its request by index) takes the index binding from it and sends
+what it holds to where the table points now, or to the home
+(`CkLocMgr::updateLocation`). If the index already has an id there, the binding is
+kept too: the home made it, perhaps for a newer life than the answer's.
+
+A death notice can overtake the creation update of the same life (messages between
+two PEs are not ordered). The home then drops the update when it comes, so what the
+update would have ended ends with the notice: the home's approval of a demand
+creation (`CkArray::demandCreationDied`), which is given again if another PE's
+request waits or the home holds messages; and the wait of a `createhere` or `createhome` message that reached
+the home before both, for an id whose index the home did not know
+(`CkArray::handleUnknownByID`, released by `CkLocMgr::reclaimRemote`). The notice
+says whether the element was demand-created, since an approval that stands may be
+for a later life; the flag moves with the element (`CkLocRec::demandCreated`), which
+can die on another PE than the one it was created on. A message held for an id the
+home does not know prints a warning after 5 s and then every 10 s.
+
+A PE that holds creating messages sends the home one request
+(`CkArray::requestDemandCreation`), which asks both for the location and for the
+creation; the home handles both at once. As two messages, an element that
+registered and died between them left the second waiting for a location that nothing
+would report. In the home's process the home also sees elements in the shared table
+before they register, and sees them gone before their death notice. So: the messages
+the home itself holds go to the location the table shows, since the element may die
+without registering; and while a life is on record with the home
+(`CkLocMgr::homeRecordsLife`) no creation is approved, since a late update of that
+life would end the approval and allow a second element. A request that is not approved
+is kept, and served when the death notice comes (`demandCreationDied`), if a message
+still waits. This covers lives created by an approval. An element inserted explicitly
+at an index that is also demand-created, and deleted at once, can still end another
+life's approval.
+
+Bound arrays: a record can stand on a PE without this array's element. A message
+held there for that element follows the record when it leaves, and goes to the home
+when it dies. An element of a bound array must not be inserted while its sibling is
+migrating to the PE: the landing would replace the record the insertion made (until
+12-2026 the run then crashed). For a move within a process the shared table shows the
+move, and the insertion aborts (combo M96, `CkArray::insertElement`). After a move
+between processes the destination cannot tell, and the landing aborts if an insertion
+made a record there first (combo M95, `CkLocMgr::immigrateWithDevice`). A creating
+message that meets a landing is held, as for a single array.
+
+The state bit is reserved in the value word, and the device-payload split of
 Aditya's branch is where the first writer belongs. A PE of that process that
 reads an arriving entry parks the message in its own buffered queue and
 registers as a waiter; the landing (W3) clears the state and wakes the waiters.

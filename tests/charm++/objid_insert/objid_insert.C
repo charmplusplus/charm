@@ -86,8 +86,8 @@
 // requester's bufferedCreationMsgs entry was never flushed, so only the home
 // PE's own revive arrived. The packed kind never hit it because the source
 // has the id and forwards the small message to the home. Fixed alongside this
-// test: bufferForCreation now also requests the location by index, which the
-// home answers once the element exists.
+// test: the request now asks for the location as well, which the home answers once
+// the element exists.
 //
 // -n, phase 4b and phase 6 were added for the three regressions Aditya found
 // in PR 1a (#4017): a message that reaches the home by id did not trigger

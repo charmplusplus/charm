@@ -3823,7 +3823,8 @@ void CkLocMgr::grantTranche(CmiUInt8 base, CmiUInt8 len)
 }
 
 void CkLocMgr::deferInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIndex& idx,
-                              const int listenerData[CK_ARRAYLISTENER_MAXLEN])
+                              const int listenerData[CK_ARRAYLISTENER_MAXLEN],
+                              bool homeApproved)
 {
   // Once per process (a static shared by its PEs); informational.
   static std::atomic<bool> warned{false};
@@ -3851,6 +3852,7 @@ void CkLocMgr::deferInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIn
   d.msg = msg;
   d.idx = idx;
   for (int i = 0; i < CK_ARRAYLISTENER_MAXLEN; ++i) d.listenerData[i] = listenerData[i];
+  d.homeApproved = homeApproved;
   deferredInsertions.push_back(d);
 }
 
@@ -3867,7 +3869,7 @@ void CkLocMgr::resumeDeferredInsertions()
       CkFreeMsg(d.msg);
       continue;
     }
-    mgr->insertElement(d.msg, d.idx, d.listenerData);
+    mgr->insertElement(d.msg, d.idx, d.listenerData, d.homeApproved);
   }
 }
 
@@ -4129,6 +4131,7 @@ CkLocMgr::~CkLocMgr()
   lbmgr->UnregisterOM(myLBHandle);
 #endif
   map->unregisterArray(mapHandle);
+  for (DeferredInsertion& d : deferredInsertions) CkFreeMsg(d.msg);
   delete compressor;
   delete cache;  // the CkLocCache branch CkCreateArray made for this manager
 }
@@ -4551,32 +4554,46 @@ void CkLocMgr::updateLocation(const CkArrayIndex& idx, const CkLocEntry& e)
   // At the home the life tag tells the lives of a re-created element apart
   // (section 3.5): an update of a life known dead is dropped here.
   if (e.life != 0 && homePe(idx) == CkMyPe() && !homeNoteLocation(idx, e)) return;
-  // Set the mapping from idx to id, noting an older id this process had bound to it
-  CmiUInt8 retired = 0;
-  const bool hasRetired = insertID(idx, e.id, &retired);
+  const int home = homePe(idx);
+  const bool homesProcess = home != CkMyPe() && CkNodeOf(home) == CkMyNode();
+  // Set the mapping from idx to id, noting an older id this process had bound to it.
+  // In the home's process the home has bound it, perhaps to a newer id since.
+  CmiUInt8 retired = 0, id = e.id;
+  const bool hasRetired =
+      !(homesProcess && lookupID(idx, id)) && insertID(idx, e.id, &retired);
 
-  // Update the location information
-  cache->applyLocation(e);
+  // Update the location information. A PE of the home's process other than the home
+  // does not write it: the table is the home's, which judges updates by life, and
+  // this one (the home's answer to a request by index) may be older than a death.
+  // What waits here goes where the table says now, or to the home.
+  int pe = e.pe;
+  if (homesProcess)
+  {
+    pe = cache->getPe(id);
+    if (pe == -1) pe = home;
+  }
+  else
+    cache->applyLocation(e);
 
   // Messages held under the retired id: re-address to e.id here, where both are known.
   if (hasRetired)
-    for (auto& m : managers) m.second->releaseRetiredMsgs(retired, e.id, e.pe);
+    for (auto& m : managers) m.second->releaseRetiredMsgs(retired, e.id, pe);
 
   // Any location requests that we had to buffer because we didn't know how the index
   // mapped to the id can now be replied to.
   auto itr = bufferedLocationRequests.find(idx);
   if (itr != bufferedLocationRequests.end())
   {
-    for (int pe : itr->second)
+    for (int asker : itr->second)
     {
-      DEBN(("%d Replying to buffered ID/location req to pe %d\n", CkMyPe(), pe));
-      if (pe != CkMyPe())
-        thisProxy[pe].updateLocation(idx, e);
+      DEBN(("%d Replying to buffered ID/location req to pe %d\n", CkMyPe(), asker));
+      if (asker != CkMyPe())
+        thisProxy[asker].updateLocation(idx, e);
     }
     bufferedLocationRequests.erase(itr);
   }
 
-  notifyListeners(idx, e.id, e.pe);
+  notifyListeners(idx, id, pe);
 }
 
 /*************************** LocMgr: DELETION *****************************/
@@ -4620,10 +4637,15 @@ void CkLocMgr::reclaim(CkLocRec* rec)
       died.epoch = epoch;
       died.life = rec->getLife();
       homeNoteDeath(rec->getIndex(), died);
+      for (auto& m : managers) m.second->demandCreationDied(rec->getIndex(), false);
     }
     else if (!duringDestruction)
       thisProxy[home].reclaimRemote(rec->getIndex(), rec->getID(), CkMyPe(), epoch,
-                                    rec->getLife());
+                                    rec->getLife(), rec->demandCreated);
+    // Held here for an element of a bound array that was not created while this
+    // record stood: nothing here would release it any more.
+    if (!duringDestruction && hasBufferedMsgs(rec->getID()))
+      notifyArrays(rec->getID(), home);
   }
   delete rec;
 }
@@ -4663,8 +4685,9 @@ bool CkLocMgr::homeNoteLocation(const CkArrayIndex& idx, const CkLocEntry& e)
   return false;
 }
 
-void CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died)
+bool CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died)
 {
+  bool reported = false;  // this life's creation update (or a later one) has come
   if (died.life != 0) deadLives.insert(died.life);
   // Clear the entry while it names where the life died, or any location the home
   // recorded for it, unless a PE of this process wrote it about itself (its W5 and
@@ -4677,6 +4700,7 @@ void CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died)
     for (size_t i = 0; i < lives.size(); ++i)
       if (lives[i].life == died.life)
       {
+        reported = true;
         cache->erase(died.id, lives[i].pe, lives[i].epoch, true);
         lives.erase(lives.begin() + i);
         break;
@@ -4691,6 +4715,7 @@ void CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died)
     for (auto& m : managers) m.second->abortDeletedHeld(died.id, idx);
   }
   homeReinstall(idx, died.id);
+  return reported;
 }
 
 void CkLocMgr::homeReinstall(const CkArrayIndex& idx, CmiUInt8 id)
@@ -4745,7 +4770,7 @@ bool CkLocMgr::hasBufferedMsgs(CmiUInt8 id) const
 // TODO: Rename to something more basic. This is just clearing entries from the
 // cache. Will be called by reclaim remote, but maybe other things as well.
 void CkLocMgr::reclaimRemote(const CkArrayIndex& idx, CmiUInt8 id, int deletedOnPe,
-                             int epoch, CmiUInt8 life)
+                             int epoch, CmiUInt8 life, bool demandCreated)
 {
   DEBC((AA "Our element %s died on PE %d\n" AB, idx2str(idx), deletedOnPe));
 
@@ -4759,7 +4784,13 @@ void CkLocMgr::reclaimRemote(const CkArrayIndex& idx, CmiUInt8 id, int deletedOn
   died.pe = deletedOnPe;
   died.epoch = epoch;
   died.life = life;
-  homeNoteDeath(idx, died);
+  // The updates of a life not reported yet will be dropped when they come
+  // (homeNoteLocation), so the approval of its creation ends here.
+  const bool approvalEnds = !homeNoteDeath(idx, died) && demandCreated;
+  for (auto& m : managers) m.second->demandCreationDied(idx, approvalEnds);
+  // Messages that came before this notice and could not be handled without the index
+  // (CkArray::handleUnknownByID) are handled again.
+  if (cache->getPe(id) == -1 && hasBufferedMsgs(id)) notifyArrays(id, CkMyPe());
 }
 
 void CkLocMgr::removeFromTable(const CmiUInt8 id)
@@ -5376,6 +5407,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
                                                     bufSize,
                                                     newEpoch, life, gpuBufSize > 0,
                                                     (int)nGpuBufs);
+  msg->demandCreated = rec->demandCreated;
 #if CMK_LBDB_ON
   // The kind of arrival the balancer counts this as, from the step that ordered
   // it (see CkLocRec::lbOrderedTo). The order is taken here, so the record's
@@ -5475,6 +5507,9 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     itr->second->deleteElt(id);
   }
   duringMigration = false;
+  // Held here for an element of a bound array not created yet: it will be created
+  // where its siblings are.
+  if (hasBufferedMsgs(id)) notifyArrays(id, toPe);
 
   CkLocEntry moved;
   moved.id = id;
@@ -5606,11 +5641,19 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
 
   insertID(idx, msg->id);
 
+  if (elementNrec(msg->id) != nullptr)
+    CkAbort("Array element %s arrived on PE %d after an element of an array bound to its"
+            " array was inserted there. Do not insert a bound element while the other"
+            " elements of its index may be migrating; insert it before, or after the"
+            " migration has completed [combo M95].",
+            idx2str(idx), CkMyPe());
+
   // Create a record for this element. The record tells the balancer of an
   // arrival it holds its barrier for; an asynchronous one is reported below,
   // once the element has registered.
   CkLocRec* rec = createLocal(idx, true, msg->ignoreArrival || msg->asyncArrival || msg->persistentArrival,
                               false /* home told on departure */, msg->epoch, msg->life);
+  rec->demandCreated = msg->demandCreated;
 #if CMK_LBDB_ON
   // Reported once the owner's origins have acknowledged their access updates
   // (CkPersistentArrived), with the move ledger's ack below.

@@ -148,6 +148,13 @@ env:
   # it elsewhere (also as that PE's only AtSync element, and with AtSync(0)),
   # under CentralLB, DistBaseLB and TreeLB, and when another element inserts it
   # during a resume.
+  # load_balancing/array_destroy: a step starts and completes after an array
+  # was destroyed on a PE during a step there, or before its doneInserting();
+  # of several such destructions, only the release of the last starts it.
+  # load_balancing/resume_recheck: under TreeLB, a PE that lost every
+  # registration during a step fires the next step after its resume, when it
+  # recorded that step's kick (its location managers deleted, or an array bound
+  # to them created during the step) or its only element joined that step early.
   # readonly_zc: readonlies of at least 1 MiB are broadcast at startup by gets
   # down the node spanning tree; every byte checked on every PE, small ones
   # still in the message; 2 and 6 processes cross the network.
@@ -177,6 +184,7 @@ env:
     tests/charm++/objid_loctable
     tests/charm++/objid_recreate
     tests/charm++/objid_detour
+    tests/charm++/objid_heldmsg
     tests/charm++/objid_bindasync
     tests/charm++/objid_boundmany
     tests/charm++/objid_homebuffer
@@ -210,6 +218,8 @@ env:
     tests/charm++/load_balancing/ckpt_async
     tests/charm++/load_balancing/model_load
     tests/charm++/load_balancing/resume_once
+    tests/charm++/load_balancing/array_destroy
+    tests/charm++/load_balancing/resume_recheck
     tests/charm++/xarray_section_reduction
     tests/charm++/jacobi3d-coro
     tests/charm++/ckcoro
@@ -369,7 +379,7 @@ jobs:
           submodules: true
       # libfftw3-dev: the fft-trans miniapp, once it is no longer excluded.
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libfftw3-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev libfftw3-dev
       - name: build
         id: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
@@ -460,7 +470,7 @@ jobs:
         with:
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         id: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
@@ -533,7 +543,7 @@ jobs:
         with:
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         run: ./build AMPI reconverse-linux-x86_64 syncft -j4 -g
       - name: test (single process)
@@ -574,7 +584,7 @@ jobs:
         with:
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         id: build
         run: ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand -j4 -g
@@ -607,7 +617,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libopenmpi-dev openmpi-bin
+        run: .github/ci/apt-install.sh cmake libfabric-dev libopenmpi-dev openmpi-bin
       - name: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
       - name: build test
@@ -654,7 +664,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g --build-shared
       - name: pingpong (static Charm++ libraries; 1 and 2 processes)
@@ -687,7 +697,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         # --enable-tracing: tests/charm++/objloads needs libtrace-utilization.
         id: build
@@ -953,7 +963,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build (error checking on)
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g --enable-error-checking
       - name: build stress tests
@@ -1027,7 +1037,8 @@ jobs:
             relink.script \
             src/scripts/commitid.sh \
             src/scripts/testrun \
-            .github/ci/run-tests.sh
+            .github/ci/run-tests.sh \
+            .github/ci/apt-install.sh
 
   # AMPI tier: TCharm and AMPI on reconverse, with migratable threads and
   # isomalloc. tests/ampi is driven by its own Makefile, which on reconverse
@@ -1058,7 +1069,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libjpeg-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev libjpeg-dev
       - name: build LIBS (Charm++, TCharm, AMPI and the libraries)
         run: ./build LIBS reconverse-linux-x86_64 -j4 -g
       - name: tests/ampi (single process)
