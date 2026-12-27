@@ -184,7 +184,14 @@ Since beta1:
   destruction or by an array created bound to its arrays, fires the
   next step after its resume when that step's kick reached it, or an
   element joined it there, during the step; before, it never fired
-  it, and the step hung (test: load_balancing/resume_recheck).
+  it, and the step hung (test: load_balancing/resume_recheck). An
+  element migrated or destroyed directly while its own ResumeFromSync
+  runs (ckMigrate, ckEmigrate, ckDestroy, or Charm.jl's migrate and
+  Charm.finish in Charm.resume) aborts with a message that names
+  thisProxy[thisIndex].ckDestroy() and ckDestroyLater(), messages, as
+  the way to delete it there; before, the barrier's resume of the PE's
+  other elements could read freed memory and crash (test:
+  load_balancing/resume_direct_move).
 
 - Fixed, checkpoint: PEs that write later keep the directory name
   (#4324); a disk checkpoint waits for a zero-copy migration's gets
