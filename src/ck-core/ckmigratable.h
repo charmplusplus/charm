@@ -30,6 +30,12 @@ private:
     LOAD_BALANCE
   } local_state;
   bool can_reset;
+  // This element's ResumeFromSync calls now running (ckResumeFromSync); one can
+  // nest in another when, with no balancer, a step finishes inside it.
+  // ~CkMigratable refuses the element's removal while it is above 0 (M129).
+  // Not pupped: the element cannot move while it is above 0.
+  int resumeFromSyncDepth = 0;
+  friend void ckResumeFromSync(CkMigratable* el);
   // +LBAsync state. lbStepPending is set when AtSyncStart joins a step and
   // cleared when that step resumes clients here; waitParked records that
   // AtSyncWait found the step still running and stopped the element. lbWaitEpoch
