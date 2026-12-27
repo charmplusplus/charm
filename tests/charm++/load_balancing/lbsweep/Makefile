@@ -261,15 +261,16 @@ LBS += DiffusionLB:-expect,improve,-tol,1.5,-trigger,1,-steps,4
 # -inprocess 1 row pins the relabel between processes: the keys of -sfckey 1
 # run against the index, so chunk c of the curve holds the objects of process
 # C-1-c, and without the relabel every object would change process (in 2
-# processes; in one process the row only balances). The rows in 2, 3 and 4
-# processes are further down.
+# processes; in one process the row only balances). The +LBNoSyncResume row
+# ends its steps on arrival counts, the others on the move ledger. The rows in
+# 2, 3 and 4 processes are further down.
 LBS += SFCLB:-expect,sfc,-tol,1.3
 LBS += SFCLB:-expect,sfc,-tol,1.05,-profile,uniform,-steps,4
-LBS += SFCLB,+LBSyncResume:-expect,sfc,-tol,1.3,-trigger,1,-steps,4
+LBS += SFCLB:-expect,sfc,-tol,1.3,-trigger,1,-steps,4
 LBS += SFCLB:-expect,sfc,-tol,1.7,-n,24
 LBS += SFCLB:-expect,sfc,-tol,1.1,-nonmig,0,-leave,1,-profile,tail,-steps,4
 LBS += SFCLB:-expect,sfc,-tol,1.3,-profile,zero
-LBS += SFCLB,+LBSyncResume:-expect,sfc,-tol,1.3
+LBS += SFCLB,+LBNoSyncResume:-expect,sfc,-tol,1.3
 LBS += SFCLB:-expect,sfc,-tol,1.3,-cells,4x4x4
 LBS += SFCLB:-expect,sfc,-tol,1.05,-cells,4x4x4,-profile,uniform,-steps,4
 LBS += SFCLB:-expect,sfc,-tol,1.3,-sfckey,1
@@ -395,6 +396,8 @@ test: lbsweep sync_resume_check
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 -needmove 0 +LBNoSyncResume +balancer DistributedLB)
 	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +balancer DiffusionLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer DiffusionLB)
+	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +balancer SFCLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer SFCLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 4 +LBSyncResume +balancer RotateLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 4 -setasync 1 +balancer GreedyCentralLB)
 	$(call src_aborts,-mode 0 -steps 4 -setasync 1 +LBNoSyncResume +balancer GreedyCentralLB,CkLBSetAsync(true) cannot be combined with +LBNoSyncResume \[combo M93\])
@@ -405,10 +408,10 @@ test: lbsweep sync_resume_check
 	# in the one-process run, 2 x 2 in the two-process run (where TreeLB's
 	# default tree balances step 0 within each process). CentralLB with the
 	# single trigger (mode 4) and with every element calling AtSync; TreeLB;
-	# DiffusionLB, whose step ends on DistBaseLB's move ledger by default and
-	# on arrival counts under +LBNoSyncResume. DistributedLB cannot use -hold:
-	# it starts its own CkStartQD in the step, and one detection runs every
-	# pending callback (qd.C), the test's too.
+	# DiffusionLB and SFCLB, whose steps end on DistBaseLB's move ledger by
+	# default and on arrival counts under +LBNoSyncResume. DistributedLB cannot
+	# use -hold: it starts its own CkStartQD in the step, and one detection runs
+	# every pending callback (qd.C), the test's too.
 	$(call run, ./sync_resume_check +p4 -mode 4 -steps 3 -expectsync 3 -hold 0 +balancer GreedyCentralLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer GreedyCentralLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer GreedyCentralLB)
@@ -416,6 +419,8 @@ test: lbsweep sync_resume_check
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer TreeLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer DiffusionLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer DiffusionLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 3 -hold 0 +balancer SFCLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 3 -expectsync 0 -hold 0 +LBNoSyncResume +balancer SFCLB)
 ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	# -stall 1: element 0 holds its move with ReadyMigrate(false); the stall
 	# reports of PE 0 (the held move) and PE 1 (the missing arrival) must print.
@@ -628,7 +633,7 @@ endif
 ifeq ($(filter 2,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.3 +balancer SFCLB)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.05 -profile uniform -steps 4 +balancer SFCLB)
-	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.3 -trigger 1 -steps 4 +balancer SFCLB +LBSyncResume)
+	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.3 -trigger 1 -steps 4 +balancer SFCLB)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.1 -nonmig 0 -leave 1 -profile tail -steps 4 +balancer SFCLB)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.7 -n 24 +balancer SFCLB)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.3 -cells 4x4x4 +balancer SFCLB)
@@ -694,11 +699,11 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# SFCLB in three processes of two PEs (one holds no element at the start),
 	# four of one PE (two hold none) and four of two PEs.
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect sfc -tol 1.3 +balancer SFCLB)
-	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect sfc -tol 1.3 -trigger 1 -steps 4 +balancer SFCLB +LBSyncResume)
+	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect sfc -tol 1.3 -trigger 1 -steps 4 +balancer SFCLB)
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect sfc -tol 1.1 -nonmig 0 -leave 3 -profile tail -steps 4 +balancer SFCLB)
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect sfc/improve -tol 1.3 +balancer SFCLB +balancer GreedyRefineCentralLB)
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect sfc -tol 1.3 +balancer SFCLB)
-	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect sfc -tol 1.3 -trigger 1 -steps 4 +balancer SFCLB +LBSyncResume)
+	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect sfc -tol 1.3 -trigger 1 -steps 4 +balancer SFCLB)
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect sfc -tol 1.1 -nonmig 0 -leave 1 -profile tail -steps 4 +balancer SFCLB)
 	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -expect sfc -tol 1.7 -n 48 +balancer SFCLB)
 	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -expect sfc -tol 1.3 -cells 4x4x4 +balancer SFCLB)

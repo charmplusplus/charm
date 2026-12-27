@@ -26,14 +26,12 @@ public:
   SFCLB(CkMigrateMessage* m);
   void pup(PUP::er& p) override;
 
-  void ReceiveStats(int stp, int pe, int syncBit, double fixedLoad, int fixedCount,
-                    std::vector<SfcObj> objs);
+  void ReceiveStats(int stp, int pe, double fixedLoad, int fixedCount, std::vector<SfcObj> objs);
   void treeUp(int stp, int seq, int kind, std::vector<char> data);
   void treeDown(int stp, int seq, int kind, std::vector<char> data);
   void ReceiveTokens(int stp, int fromProc, std::vector<SfcToken> tokens);
   void ReceivePlacements(int stp, int fromProc, std::vector<SfcMove> moves);
-  void ReceiveOrders(std::vector<SfcMove> moves, int arrivals, int syncBit,
-                     std::vector<char> avail);
+  void ReceiveOrders(std::vector<SfcMove> moves, int arrivals, std::vector<char> avail);
 
   // A collective's state on PE 0, between rounds; public for SFCLB.C's helpers.
   struct Known
@@ -76,7 +74,6 @@ private:
   };
   int stepNo;
   int statsReceived;
-  int rootSync;
   std::vector<std::vector<SfcObj>> statsByRank;
   std::vector<double> fixedLoad;  // per rank
   std::vector<int> fixedCount;    // per rank
@@ -84,7 +81,6 @@ private:
   std::vector<double> prefix;     // load before each of objs
 
   // ---- root: the step, as every root sees it ---------------------------------
-  int stepSync;
   bool unitLoads;      // every migratable object weighs 1 (all loads 0)
   double totalLoad;    // W
   double totalObjs;    // N

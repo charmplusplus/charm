@@ -77,7 +77,7 @@ Changes on the 'recharm' branch for the release after 9.0.
   +LBSFCRounds; only objects that change process are sent to another
   root. It honours set_avail_vector, moves elements that do not call
   AtSync when one element's AtSync starts the step, works under
-  +LBAsync, +LBSyncResume and +MetaLB, and restarts from a disk
+  +LBAsync, +LBNoSyncResume and +MetaLB, and restarts from a disk
   checkpoint. Non-migratable load is not compensated between
   processes. It builds on the load-balancing simulator's SFC
   strategies. Manual: "SFCLB: Space-Filling-Curve Load Balancing";

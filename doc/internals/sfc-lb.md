@@ -40,10 +40,12 @@ with neither does it look the object up in the load database, for its
 statistics and the strategy (`DistBaseLB` reads the statistics in
 `gpuLoadsReady` and runs the strategy from a later message) is left out of the
 curve, since its `LBObj` is gone or belongs to another object. An object with a
-key or a position that left stays in the curve, and `DistBaseLB` turns an
-order for it into `MissMigrate` (M112); if its new PE's statistics hold it
-too, it is counted twice in that step's loads, and no wrong move follows,
-since the order from the PE it left becomes `MissMigrate`. SFCLB keeps no copy of the slots of its own. The
+key or a position that left stays in the curve, and `DistBaseLB` drops an
+order for it (M112: `LBManager::Migrate` finds no such element on the PE; the
+move ledger never records it, and under `+LBNoSyncResume` the destination gets
+`MissMigrate`); if its new PE's statistics hold it too, it is counted twice
+in that step's loads, and no wrong move follows, since the order from the PE
+it left is dropped. SFCLB keeps no copy of the slots of its own. The
 accessors read the slot offsets from a Cpv, so the strategy runs on the PE's
 own thread; `DistBaseLB` has no helper-thread path (`strategyOffThreadOk` is a
 `CentralLB` member). An object with none of the three
@@ -113,11 +115,10 @@ since a process can be a step ahead of its parent.
 
 1. **Statistics** (`Strategy`, `ReceiveStats`). Every PE sends its root its
    migratable objects (handle, load, key source: key or position) and its
-   fixed load and count, with its bit for resuming the step on every PE
-   together (`LBManager::stepSyncBit`).
+   fixed load and count.
 2. **Box** (collective 1). Each root contributes the bounding box of its
-   positions, its load and object count, the number of objects of each key
-   kind and the sync bit; PE 0 checks the key kinds and adds the availability
+   positions, its load and object count and the number of objects of each
+   key kind; PE 0 checks the key kinds and adds the availability
    vector (empty when every PE is available). Each root then computes its
    objects' keys, sorts them, and computes the shares and targets.
 3. **Histogram rounds** (two collectives per round, at most `+LBSFCRounds`,
@@ -142,12 +143,13 @@ since a process can be a step ahead of its parent.
    back to its sender's root as a placement, one message per sender.
 7. **Orders** (root to PE). Once a root has cut its chunk and has every
    placement for its outgoing tokens, it sends each of its PEs the moves of
-   its objects, the number of objects that arrive on it, the sync bit and the
-   availability vector. The PE records the vector (`setDecidedAvail`), so that
+   its objects, the number of objects that arrive on it and the availability
+   vector. The PE records the vector (`setDecidedAvail`), so that
    `get_avail_vector` in every process returns the vector of the last step,
-   sets the step's sync resume when the bit is set, and hands the moves to
-   `DistBaseLB::ProcessMigrationDecision`, which ends the step on the move
-   ledger (under `+LBSyncResume` or a sync bit) or on the arrival count.
+   and hands the moves to `DistBaseLB::ProcessMigrationDecision`, which ends
+   the step on the move ledger (the default, where every PE resumes the step
+   together) or on the arrival count (under `+LBNoSyncResume`, where each PE
+   resumes on its own).
 
 Messages per step, with N processes and P PEs: P statistics messages, 2(N - 1)
 per collective (2 + 2 x rounds collectives), one token and one placement message
@@ -261,8 +263,9 @@ every K steps between steps of another balancer) does not exist yet.
 The step starts the usual way: the `AtSync` barrier of every PE, which a PE
 without an `AtSync` client reaches through `CkSyncBarrier::kick`. SFCLB
 therefore also moves elements that do not call `AtSync` (`usesAtSync` false),
-when one element's `AtSync` starts the step, as SpECTRE does; lbsweep's
-`-trigger 1` runs that pattern.
+when one element's `AtSync` starts the step, as SpECTRE does; the step resumes
+every PE together, as every step does by default, so no PE resumes while one of
+those elements is still on its way. lbsweep's `-trigger 1` runs that pattern.
 
 ## Limits
 
@@ -312,9 +315,13 @@ or the later rounds' samples lose their phase. Two rows pin the relabels: `-sfck
 (the keys run against the index, so without the relabel between processes
 every object changes process) and `sfc/rotate/sfc` with `+LBLoop` in one
 process (after RotateLB the PE ranges must go to the PEs that now hold them).
-A loopback row runs SFCLB and RotateLB in turn. `async_arrival` runs SFCLB under `+LBAsync`, `+LBSyncResume` and
-`+MetaLB` and with moves that are not made; `persistent` runs it with a region
-owner's sync bit; `ckpt_async` restarts it from a checkpoint.
+A loopback row runs SFCLB and RotateLB in turn. `sync_resume_check` checks that
+every SFCLB step resumes every PE together by default and none does under
+`+LBNoSyncResume`, and with a move held by `ReadyMigrate(false)` that no PE
+resumes before it lands. `async_arrival` runs SFCLB under `+LBAsync`,
+`+LBNoSyncResume` and `+MetaLB` and with moves that are not made; `persistent`
+runs it with a region owner that migrates at its steps; `ckpt_async` restarts
+it from a checkpoint.
 
 ## The simulator
 

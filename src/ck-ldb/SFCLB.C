@@ -23,7 +23,7 @@ namespace {
 // The collectives of a step, in the order they run.
 enum
 {
-  kBox = 0,     // bounding box, total load and object count, key kinds, sync bit
+  kBox = 0,     // bounding box, total load and object count, key kinds
   kProbes = 1,  // probes of a histogram round
   kHist = 2,    // the load and count below each probe
   kPairs = 3    // (process, chunk, objects) overlaps, for the relabel
@@ -34,7 +34,6 @@ struct BoxPart
   double lo[3], hi[3];
   double load, objs;
   double keyObjs, posObjs, idxObjs;
-  int sync;
 };
 
 struct StartInfo
@@ -232,7 +231,6 @@ void SFCLB::initState()
   t0 = 0.0;
   stepNo = -1;
   statsReceived = 0;
-  rootSync = stepSync = 0;
   unitLoads = false;
   totalLoad = totalObjs = 0.0;
   round = 0;
@@ -273,19 +271,16 @@ void SFCLB::Strategy(const DistBaseLB::LDStats* const stats)
               (unsigned long long)od.objID(), od.omID().id.idx, CkMyPe());
     mine.push_back(o);
   }
-  thisProxy[procRoot].ReceiveStats(step(), CkMyPe(), LBManager::stepSyncBit() ? 1 : 0, fixed,
-                                   fixedN, mine);
+  thisProxy[procRoot].ReceiveStats(step(), CkMyPe(), fixed, fixedN, mine);
 }
 
-void SFCLB::ReceiveStats(int stp, int pe, int syncBit, double fl, int fc,
-                         std::vector<SfcObj> objsIn)
+void SFCLB::ReceiveStats(int stp, int pe, double fl, int fc, std::vector<SfcObj> objsIn)
 {
   if (statsReceived == 0)
   {
     statsByRank.assign(procSize, std::vector<SfcObj>());
     fixedLoad.assign(procSize, 0.0);
     fixedCount.assign(procSize, 0);
-    rootSync = 0;
     stepNo = stp;
   }
   CkAssert(stp == stepNo);
@@ -294,7 +289,6 @@ void SFCLB::ReceiveStats(int stp, int pe, int syncBit, double fl, int fc,
   statsByRank[r] = std::move(objsIn);
   fixedLoad[r] = fl;
   fixedCount[r] = fc;
-  rootSync |= syncBit;
   if (++statsReceived < procSize) return;
   statsReceived = 0;
   startStep();
@@ -352,7 +346,6 @@ static std::vector<char> combineParts(int kind, const std::vector<std::vector<ch
         acc.keyObjs += b.keyObjs;
         acc.posObjs += b.posObjs;
         acc.idxObjs += b.idxObjs;
-        acc.sync |= b.sync;
       }
       return packBlob(acc);
     }
@@ -571,7 +564,6 @@ void SFCLB::startStep()
     b.hi[a] = -std::numeric_limits<double>::infinity();
   }
   b.load = b.objs = b.keyObjs = b.posObjs = b.idxObjs = 0.0;
-  b.sync = rootSync;
   for (const std::vector<SfcObj>& v : statsByRank)
     for (const SfcObj& o : v)
     {
@@ -600,7 +592,6 @@ void SFCLB::onDown(int seq, int kind, std::vector<char>& data)
     {
       StartInfo s;
       unpackBlob(data, s);
-      stepSync = s.box.sync;
       avail = s.avail;
       totalObjs = s.box.objs;
       totalLoad = s.box.load;
@@ -1107,7 +1098,7 @@ void SFCLB::maybeSendOrders()
   }
   std::vector<char> av = avail;
   for (int r = 0; r < procSize; r++)
-    thisProxy[procRoot + r].ReceiveOrders(ordersByRank[r], arrivalsByRank[r], stepSync, av);
+    thisProxy[procRoot + r].ReceiveOrders(ordersByRank[r], arrivalsByRank[r], av);
   endRootStep();
 }
 
@@ -1123,12 +1114,12 @@ void SFCLB::endRootStep()
 
 // ---- every PE: its moves -------------------------------------------------------
 
-void SFCLB::ReceiveOrders(std::vector<SfcMove> moves, int arrivals, int syncBit,
-                          std::vector<char> availIn)
+// The moves go through DistBaseLB, which ends the step on the move ledger
+// (default) or on the arrival count (under +LBNoSyncResume).
+void SFCLB::ReceiveOrders(std::vector<SfcMove> moves, int arrivals, std::vector<char> availIn)
 {
   if (availIn.empty()) availIn.assign(CkNumPes(), 1);
   lbmgr->setDecidedAvail(availIn.data());
-  if (syncBit) lbmgr->setStepSyncResume();
   LBMigrateMsg* msg = new ((int)moves.size(), 0, 0, 0) LBMigrateMsg;
   msg->n_moves = (int)moves.size();
   for (size_t k = 0; k < moves.size(); k++)

@@ -158,7 +158,7 @@ test: async_arrival
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +LBAsync +balancer DiffusionLB +randomized_msgq)
 	$(call run, ./async_arrival 60 0 1 0 1 +p4 +MetaLB +balancer DiffusionLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +balancer SFCLB)
-	$(call run, ./async_arrival 4 0 1 +p4 +LBSyncResume +balancer SFCLB)
+	$(call run, ./async_arrival 4 0 1 +p4 +LBNoSyncResume +balancer SFCLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBAsync +balancer SFCLB)
 	$(call run, ./async_arrival 4 1 1 +p4 +LBAsync +balancer SFCLB)
 	$(call run, ./async_arrival 4 0 0 +p4 +balancer SFCLB +randomized_msgq)
