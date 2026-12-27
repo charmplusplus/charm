@@ -32,8 +32,8 @@ mainmodule heldmsg {
     entry void createTwice(int idx, int home);
     entry void noticeHandled();
     // landing, with and without a bound sibling
-    entry void place(int idx, int to, bool bound);
-    entry void sendWhileLanding(int idx, bool bound);
+    entry void place(int idx, int to, int what);
+    entry void sendWhileLanding(int idx, int what);
     entry void letItLand();
     entry void checkBoth(int idx);
     // refused: a bound insertion while its sibling arrives from another process

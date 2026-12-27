@@ -587,9 +587,6 @@ class CkArray : public CkReductionMgr
   // it is approved if that element dies first (demandCreationDied).
   struct DemandRequest { int ctor = -1, pe = -1; };
   std::unordered_map<CkArrayIndex, DemandRequest, IndexHasher> pendingDemandCreations;
-  // Held insertions of bound elements that the landing has released and whose
-  // retryInsertion has yet to run: a message must not create the element meanwhile.
-  std::unordered_set<CkArrayIndex, IndexHasher> releasedInsertions;
 
   CkMagicNumber<ArrayElement> magic;  // To detect heap corruption
   CkLocMgr* locMgr;
@@ -797,14 +794,10 @@ public:
                      int listenerData[CK_ARRAYLISTENER_MAXLEN], bool homeApproved = false);
   void insertElement(CkMarshalledMessage&&, const CkArrayIndex& idx,
                      int listenerData[CK_ARRAYLISTENER_MAXLEN]);
-  /// insertElement again, sent by the landing of a sibling that the insertion waited for
-  void noteReleasedInsertion(const CkArrayIndex& idx) { releasedInsertions.insert(idx); }
   /// Home: the element of an approved demand creation died before its creation
   /// update came; approve the creation again if a request waits.
   void demandCreationDied(const CkArrayIndex& idx);
   void warnUnknownHeldAfter(CmiUInt8 id, double since, double seconds);
-  void retryInsertion(CkMarshalledMessage&&, const CkArrayIndex& idx,
-                     int listenerData[CK_ARRAYLISTENER_MAXLEN]);
 
   /// Broadcast communication:
   void sendBroadcast(CkMessage* msg);

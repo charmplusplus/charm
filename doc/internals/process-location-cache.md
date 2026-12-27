@@ -558,17 +558,13 @@ home does not know prints a warning after 5 s and then every 10 s.
 
 Bound arrays: a record can stand on a PE without this array's element. A message
 held there for that element follows the record when it leaves, and goes to the home
-when it dies. An insertion that reaches the destination of a sibling's move before
-the landing waits for it (`CkLocMgr::holdInsertion`), since a second record would be
-replaced by the landing's. The process's own write says that the migration message is
-on its way, so the wait ends with that message; a wait over 5 s prints a warning, and
-again every 10 s. The insertion runs as a message after the landing; until then a
-message that would create the element on demand is held as well
-(`CkArray::releasedInsertions`). That covers moves within a process, which the shared table
-shows. After a move between processes the destination cannot tell, and the landing
-aborts with the message of combo M95 (feature-combinations.md) if an insertion made a
-record there first (until 12-2026 it deleted that
-record, which the inserted element still used).
+when it dies. An element of a bound array must not be inserted while its sibling is
+migrating to the PE: the landing would replace the record the insertion made (until
+12-2026 the run then crashed). For a move within a process the shared table shows the
+move, and the insertion aborts (combo M96, `CkArray::insertElement`). After a move
+between processes the destination cannot tell, and the landing aborts if an insertion
+made a record there first (combo M95, `CkLocMgr::immigrateWithDevice`). A creating
+message that meets a landing is held, as for a single array.
 
 The
 state bit is reserved in the value word, and the device-payload split of

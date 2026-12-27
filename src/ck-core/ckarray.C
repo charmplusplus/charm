@@ -1204,17 +1204,6 @@ void CkArray::insertElement(CkMarshalledMessage&& m, const CkArrayIndex& idx,
   insertElement((CkArrayMessage*)m.getMessage(), idx, listenerData);
 }
 
-void CkArray::retryInsertion(CkMarshalledMessage&& m, const CkArrayIndex& idx,
-                             int listenerData[CK_ARRAYLISTENER_MAXLEN])
-{
-  releasedInsertions.erase(idx);
-  if (insertElement((CkArrayMessage*)m.getMessage(), idx, listenerData)) return;
-  // The element destroyed itself in its constructor: what waited for the insertion
-  // is handled again, while a sibling's record stands here to hold it.
-  CmiUInt8 id;
-  if (locMgr->lookupID(idx, id) && !locMgr->isRemote(id)) sendBufferedMsgs(id, CkMyPe());
-}
-
 /// This method is called by ck.C or the user to add an element.
 bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
                             int listenerData[CK_ARRAYLISTENER_MAXLEN], bool homeApproved)
@@ -1235,10 +1224,11 @@ bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
   if (!homeApproved && locMgr->servesBoundArrays() && locMgr->lookupID(idx, siblingId) &&
       locMgr->isRemote(siblingId) && locMgr->isHereOrLanding(siblingId))
   {
-    // The sibling is on its way here: a record made now would be replaced by the
-    // landing's. The landing sends retryInsertion.
-    locMgr->holdInsertion(this, m, idx, listenerData, siblingId);
-    return false;
+    // A record made now would be replaced by the landing's.
+    CkAbort("Element %s of a bound array is being inserted on PE %d while the element it is"
+            " bound to is migrating to that PE. Do not insert a bound element while the other"
+            " elements of its index may be migrating; insert it before, or after the migration"
+            " has completed [combo M96].", idx2str(idx), CkMyPe());
   }
 
   // A demand creation at a sibling's record (sendToPe) needed no approval
@@ -2164,14 +2154,11 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
       // Otherwise the element is on its way here (its landing releases what is held,
       // and creating it now would make a second one), or it is bound to a sibling
       // that has already been created here.
-      if (landing || holdsIfNotThere(msg->array_ifNotThere()) ||
-          (!releasedInsertions.empty() &&
-           releasedInsertions.count(locMgr->lookupIdx(id)) != 0))
+      if (landing || holdsIfNotThere(msg->array_ifNotThere()))
       {
         // Directly buffer. Since we are the location of a sibling, we don't need to make
         // a location request. (abortdeleted too: an element in transit to this PE, or a
-        // bound element, whose deletion no home records.) So is a message that would
-        // create a bound element whose own insertion is about to run (retryInsertion).
+        // bound element, whose deletion no home records.)
         bufferedIDMsgs[id].push_back(msg);
         return;
       }

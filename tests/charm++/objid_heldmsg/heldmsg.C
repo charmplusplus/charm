@@ -23,8 +23,11 @@
 //   packed. A [createhere] message handled there must wait for the element, not
 //   create a second one.
 // bound arrays (sib is bound to lead): a message held for sib[i] on lead[i]'s PE must
-//   follow when lead[i] leaves or dies before sib[i] is created; and an insertion of
-//   sib[i] during lead[i]'s landing must join the landed element.
+//   follow when lead[i] leaves or dies before sib[i] is created; and a [createhere]
+//   message to sib[i] during lead[i]'s landing must create it beside the landed element.
+// With the argument "refusedlocal": sib[i] is inserted on the destination PE while lead[i]
+//   is on its way there from a PE of the same process. The insertion must abort with the
+//   message of combo M96.
 // With the argument "refused" (needs PE 2 in another process): sib[i] is inserted on the
 //   destination PE while lead[i] is on its way there from another process, whose table
 //   that PE does not see. The landing must abort with the message of combo M95.
@@ -58,6 +61,7 @@ static void waitFor(const std::atomic<bool>& flag, const char* name)
     if (CkWallTimer() - start > 60) CkAbort("objid_heldmsg: PE %d: no %s in 60 s\n", CkMyPe(), name);
 }
 
+enum { ALONE, SIB_CREATE, SIB_INSERT };  // Driver::place
 enum { HOLD, CREATE, SIB, NKINDS };
 static const int Seconds = 60;  // a message that circulates prevents quiescence
 
@@ -172,24 +176,24 @@ public:
   }
   void noticeHandled() { noticeSeen = true; }
 
-  void place(int idx, int to, bool bound)
+  void place(int idx, int to, int what)
   {
     packing = releasePack = false;
-    CProxy_Elem& a = bound ? lead : arr;
+    CProxy_Elem& a = what == ALONE ? arr : lead;
     a[idx].insert(CkMyPe());
-    thisProxy[to].sendWhileLanding(idx, bound);
+    thisProxy[to].sendWhileLanding(idx, what);
     a[idx].moveTo(to, true);
   }
-  void sendWhileLanding(int idx, bool bound)
+  void sendWhileLanding(int idx, int what)
   {
     waitFor(packing, "packing");
-    if (bound)
-    {
-      sib[idx].insert(CkMyPe());
-      sib[idx].create();             // must not create a second element
-    }
+    // queued here, handled next
+    if (what == ALONE)
+      arr[idx].create();
+    else if (what == SIB_CREATE)
+      sib[idx].create();
     else
-      arr[idx].create();              // queued here, handled next
+      sib[idx].insert(CkMyPe());
     thisProxy[CkMyPe()].letItLand();  // then the element may leave
   }
   void letItLand() { releasePack = true; }
@@ -257,7 +261,7 @@ Elem::Elem()
 class Main : public CBase_Main
 {
   int hits[NKINDS], hitPe[NKINDS], made = 0, sibMade = 0, phase = 0, idx = 0, turn = 0;
-  bool created = false, refused = false, early = false;
+  bool created = false, refused = false, refusedLocal = false, early = false;
   static const int PerPe = 200;  // early deaths: messages sent by each PE
   int third = 2;  // the PE that may be in another process
   const char* what = "";
@@ -297,6 +301,7 @@ public:
   Main(CkArgMsg* m)
   {
     refused = m->argc > 1 && strcmp(m->argv[1], "refused") == 0;
+    refusedLocal = m->argc > 1 && strcmp(m->argv[1], "refusedlocal") == 0;
     early = m->argc > 1 && strcmp(m->argv[1], "early") == 0;
     delete m;
     mainProxy = thisProxy;
@@ -336,6 +341,14 @@ public:
           begin("refused", homedAt(lead, 0));
           driver[1].placeAcross(idx, third);
           phase = 100;  // reached only if the landing does not abort
+          next();
+          return;
+        }
+        if (refusedLocal)
+        {
+          begin("refusedlocal", homedAt(lead, 0));
+          driver[1].place(idx, 0, SIB_INSERT);
+          phase = 100;  // reached only if the insertion does not abort
           next();
           return;
         }
@@ -398,7 +411,7 @@ public:
           expect(CREATE, 0);
         }
         begin("landing", homedAt(arr, 2));
-        driver[1].place(idx, 0, false);
+        driver[1].place(idx, 0, ALONE);
         next();
         return;
       case 4:
@@ -451,8 +464,8 @@ public:
         return;
       case 12:
         expect(SIB, third);
-        begin("insertion during a sibling's landing", homedAt(lead, 1));
-        driver[1].place(idx, 0, true);
+        begin("creation during a sibling's landing", homedAt(lead, 1));
+        driver[1].place(idx, 0, SIB_CREATE);
         next();
         return;
       case 13:
@@ -470,8 +483,8 @@ public:
         if (sibMade != 1)
           CkAbort("objid_heldmsg: %s: %d bound elements made, not 1\n", what, sibMade);
         if (turn++ > 0) break;
-        begin("insertion during a sibling's landing on its home", homedAt(lead, 0, 1));
-        driver[1].place(idx, 0, true);
+        begin("creation during a sibling's landing on its home", homedAt(lead, 0, 1));
+        driver[1].place(idx, 0, SIB_CREATE);
         phase = 13;
         next();
         return;
