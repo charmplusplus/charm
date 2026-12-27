@@ -187,15 +187,13 @@ void DistBaseLB::LoadBalance() {
 #endif  
 }
 
-// At a step resumed on every PE together (LBManager::syncResumeStep:
-// +LBSyncResume, which +LBAsync forces, or the bit DistributedLB gathers in its
-// first reduction and DiffusionLB through its process roots) a step ends on
-// the move ledger:
+// At a step resumed on every PE together (LBManager::syncResumeStep, the
+// default unless +LBNoSyncResume is given) a step ends on the move ledger:
 // each source PE holds its share of the global resume until every move it
 // issued has been acked by the element's registration at its destination
 // (ProcessMigrationDecision), and the global resume therefore waits for every
-// arrival. Without the global resume each PE resumes on its own, so a
-// destination must count its own arrivals in.
+// arrival. Under +LBNoSyncResume each PE resumes on its own, so a destination
+// must count its own arrivals in.
 static bool useMoveLedger() { return LBManager::Object()->syncResumeStep(); }
 
 void DistBaseLB::Migrated(int waitBarrier) {

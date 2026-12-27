@@ -97,6 +97,6 @@ class Jacobi2DAMR:public AmrUserData {
 class main : public Chare {
  public:
   main(CkArgMsg* args) {
-    CProxy_AmrCoordinator::ckNew( new _DMsg);
+    CProxy_AmrCoordinator::ckNew(new _DMsg, 0);  // the coordinator creates the arrays: PE 0
   }
 };

@@ -52,17 +52,16 @@ goes between neighbour roots, or from a root to the PEs of its process.
 
 1. **Statistics.** On every PE `DistBaseLB` calls `Strategy`. On PE 0 it
    aborts if any PE is marked unavailable (cell M88). Every PE sends its
-   object records, its communication records (with one process, none) and its
-   bit for resuming the step on every PE together (`LBManager::stepSyncBit`)
-   to its root (`ReceiveStats`). The root orders them by PE, ORs the bits,
+   object records and its communication records (with one process, none)
+   to its root (`ReceiveStats`). The root orders them by PE,
    counts the bytes its objects sent to each process (`countCommToProcs`) and
    resets its state for the step.
 2. **Load dimension and graph** (`runStep`, SDAG). Each root adds its
-   process's host and device totals, its PE count and its bit to those of
+   process's host and device totals and its PE count to those of
    its children in the tree into an `LBCriticality` (one device per
-   process; sums and maxima, the bits ORed) and sends them to its parent
+   process; sums and maxima) and sends them to its parent
    (`stepUp`). PE 0 chooses the dimension with `lbResolveDeviceDim` and
-   sends the dimension, the mean process load in it and the bit down the
+   sends the dimension and the mean process load in it down the
    tree (`stepDown`). The step's own counter, `stepNo`, is the reference
    number of both, so a child's report for the next step waits for the next
    step. At the first step each root also sends PE 0 its neighbour
@@ -103,11 +102,11 @@ goes between neighbour roots, or from a root to the PEs of its process.
 6. **Orders** (`maybeSendOrders`), once the root has placed its objects and
    received one placement message from each neighbour. Each PE of the process
    gets one `ReceiveOrders` message: the moves of its objects, decided by its
-   own root or, for an object that leaves, by the neighbour that took it; the
-   number of objects that arrive on it; and the step's bit, which it sets
-   (`setStepSyncResume`) before it passes the moves to
+   own root or, for an object that leaves, by the neighbour that took it, and
+   the number of objects that arrive on it, which it passes to
    `DistBaseLB::ProcessMigrationDecision`. That ends the step on the move
-   ledger (`+LBSyncResume`, `+LBAsync`, or the bit) or on the arrival count.
+   ledger (default, and under `+LBAsync`) or on the arrival count (under
+   `+LBNoSyncResume`).
    A move whose object is gone before it is made is counted at its
    destination through `MissMigrate` (sent by `ProcessMigrationDecision`), and
    one whose object goes after it was ordered through `BaseLB::MoveDropped`.
@@ -284,15 +283,39 @@ Non-migratable objects stay where they are. The migratable ones, staying and
 arriving, are taken by decreasing host time: first each one that fits on its
 current PE under the cap, the process mean times one plus
 `+LBDiffusionWithinTolerance` (default 0.03); then each of the others on the
-least loaded PE (fewest objects on a tie, which spreads arriving objects with
-no measured load). A process whose PEs are all under the cap moves nothing
-inside itself, and the largest PE load is at most the larger of the cap and
-the mean plus the heaviest object. When every load is zero (no
-instrumentation, no loads set), the cap is zero, every object stays, and
-nothing moves; DiffusionLB does not count objects as units as the greedy
-CentralLB balancers do. Host time is the
-measure because the PEs of a process share its devices: a move inside a
-process does not change device time.
+least loaded PE, or on its own PE when that PE is among the least loaded. On a
+tie in load the PE with fewer objects placed on it or still to be placed
+there wins: that spreads arriving objects with no measured load, and keeps an
+arriving object off the PE of an object that would stay. A process whose PEs
+are all under the cap moves nothing inside itself, and the largest PE load is
+at most the larger of the cap and the mean plus the heaviest object (a PE
+among the least loaded is at most the mean).
+
+So an object that does not fit on its PE moves only when the move lowers the
+larger of the two PEs' loads: when the destination, before the object, is
+lighter than the object's own PE. Without this rule, with one object per PE or
+fewer, the cap is below the load of an object (or of the heavier ones), none
+fits, and each went to the least loaded PE in the order of decreasing load:
+the heaviest to the lowest-numbered empty PE. Any change in the measured
+loads then permuted the objects although no placement was better. SpECTRE on
+Anvil, with 48 or 64 elements on 8 or 16 processes of 8 PEs, moved 18 to 43
+elements inside their processes at every step; on lbsweep's rows for this
+case (under "Tests") nothing moves after the first step.
+
+The rule covers PEs that hold one object or fewer. With more objects per PE
+than that, the cap and the order by measured load still decide, and moves
+that follow noise in the measured loads remain: an object that fits nowhere
+under the cap goes to a PE that its measured load makes the lightest, and a
+small change in the loads changes which one. On lbsweep with 15 or 23
+elements of equal load in one process of 8 PEs, reported 5% high on every
+fourth PE (`-noise 0.05`), several elements still move at every step, with
+this rule and without it (7 per step in the runs measured).
+
+When every load is zero (no instrumentation, no loads set), the cap is zero,
+every object stays, and nothing moves; DiffusionLB does not count objects as
+units as the greedy CentralLB balancers do. Host time is the measure because
+the PEs of a process share its devices: a move inside a process does not
+change device time.
 
 The cap has its own tolerance, separate from the threshold between processes
 (`+LBDiffusionMinImbalance`, default 0.10), because the two multiply. The
@@ -358,7 +381,12 @@ processes (`-inprocess 1`), processes already even against each other where
 only moves inside a process may happen and none after the first step (`-map
 process -inprocess 1 -maxmig 0`), processes even against each other whose
 first two PEs are 8% above and below the mean (`-map spread -skew 2`: the
-default within-process tolerance evens them, 0.10 leaves them), four
+default within-process tolerance evens them, 0.10 leaves them), fewer
+elements than PEs with uniform loads that every fourth PE reports 5% high
+(`-n 7 -noise 0.05`, in one process of 8 PEs and in two of 4) and one element
+per PE with loads that change at every step (`-n 8 -profile ramp`, in one
+process), where nothing may move after the first step, the placement within
+a process on fixed inputs (`-withincheck 1`), four
 processes with `+LBDiffusionNumNbors 1` whose last two are reached only
 through added edges (a path), two groups of processes with no bytes between them and
 all the load in one (`-clusters 2`: load must cross the added edge in step
@@ -373,12 +401,11 @@ the graph builder on fixed inputs (`-graphcheck 1`: two groups with no
 bytes between them, processes that send nothing with and without room
 around them, a process whose partner has no room left; connected,
 symmetric, at most `+LBDiffusionNumNbors` neighbours by communication, the
-added edges marked), chains that start with DiffusionLB (with
-`+LBSyncResume`, and with `+LBLoop` back to it), manual load balancing with
+added edges marked), chains that start with DiffusionLB (under the default
+move ledger, with `+LBNoSyncResume`, and with `+LBLoop` back to it), manual load balancing with
 `CkStartLB` on every PE (`-manual 2`), and the refusal of an unavailable PE.
-`tests/charm++/load_balancing/async_arrival` runs DiffusionLB under
-`+LBSyncResume`, `+LBAsync`, asynchronous arrivals, elements destroyed or
+`tests/charm++/load_balancing/async_arrival` runs DiffusionLB under the default,
+`+LBNoSyncResume`, `+LBAsync`, asynchronous arrivals, elements destroyed or
 moved elsewhere with a move still to be made, and `+MetaLB`.
 `tests/charm++/persistent` (`region_migrate owner_sync -anylb`) moves owners
-of regions with outside origins without `+LBSyncResume`, which needs the sync
-bit.
+of regions with outside origins under the default synchronized resume.

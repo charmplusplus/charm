@@ -14,11 +14,13 @@ LBDatabase::LBDatabase() {
 
 void LBDatabase::CollectStatsOn(void){
   if (!StatsOn()) {
+#if CMK_LBDB_ON
     auto *activeRec = CkActiveLocRec();
     if (activeRec) {
       const LDObjHandle &runObj = activeRec->getLdHandle();
       LbObj(runObj)->StartTimer();
     }
+#endif
     TurnStatsOn();
   }
 }
@@ -38,9 +40,17 @@ LDOMHandle LBDatabase::RegisterOM(LDOMid userID, void* userPtr, LDCallbacks cb) 
 }
 
 void LBDatabase::UnregisterOM(LDOMHandle omh) {
+  // An OM deleted while registering (its array destroyed before its
+  // doneInserting reached this PE, or during a step here before the PE's
+  // resume) releases its registration, or the barrier would stay off. The
+  // caller is a location manager's destructor: the barrier fires, if it can,
+  // from the scheduler.
+  const bool registering = oms[omh.handle]->RegisteringObjs();
   delete oms[omh.handle];
   oms[omh.handle] = nullptr;
   omCount--;
+  if (registering && --omsRegistering == 0)
+    syncBarrier->turnOnFromScheduler();
 }
 
 void LBDatabase::RegisteringObjects(LDOMHandle omh) {
@@ -373,7 +383,7 @@ int LBDatabase::Migrate(LDObjHandle h, int dest)
     // planned from and this decision, and its slot is empty or now holds
     // another object. That is legal for a CentralLB, DistBaseLB or TreeLB
     // balancer, which tells the destination to stop expecting it (MissMigrate;
-    // a DistBaseLB one under +LBSyncResume instead never records the move in
+    // a DistBaseLB one under synchronized resume instead never records the move in
     // its ledger); HybridBaseLB stops with an error. See the manual's note on
     // deleting elements during a load balancing step.
     return 0;

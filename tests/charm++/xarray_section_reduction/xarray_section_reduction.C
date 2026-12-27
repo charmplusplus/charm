@@ -20,6 +20,12 @@
 // receives both results instead of the members' callbacks). After round 0 the
 // owner migrates to another PE, where its pup calls resetSection and
 // setReductionClient again; the later rounds check the same values.
+//
+// With -proxycookie the members contribute with a copy of the section proxy's
+// cookie (proxy.ckGetSectionInfo()), delivered by an array broadcast, instead
+// of the cookie of a multicast. That cookie names only the first sub-section,
+// so the section's home PE must abort.
+//
 // A watchdog aborts the run after 20 s without progress.
 
 #include "xarray_section_reduction.decl.h"
@@ -31,6 +37,7 @@
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ CProxy_Owner ownerProxy;
 /*readonly*/ int migrateRoot;
+static int proxyCookie;
 
 static const int kNumArrays = 2;
 static const int kArraySize[kNumArrays] = {7, 5};
@@ -134,6 +141,7 @@ public:
     migrateRoot = 0;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-migrateroot")) migrateRoot = 1;
+      else if (!strcmp(m->argv[i], "-proxycookie")) proxyCookie = 1;
       else CkAbort("xarray_section_reduction: unknown argument %s", m->argv[i]);
     }
     delete m;
@@ -154,6 +162,10 @@ public:
     }
     // A section proxy with several array ids is delegated to CkMulticast
     section = CProxySection_Elem(aids, elems);
+    if (proxyCookie) {
+      for (int a = 0; a < kNumArrays; a++) CProxy_Elem(aids[a]).takeCopy(section);
+      return;
+    }
     section.work(new WorkMsg(round));
   }
 
@@ -220,6 +232,16 @@ public:
     CProxySection_Elem::contribute(sizeof(pair), pair, sumCountType, cookie,
                                    CkCallback(CkIndex_Main::sumCountResult(NULL), mainProxy),
                                    sumCountFlag(r));
+  }
+
+  // -proxycookie: contribute with a copy of the section proxy's cookie
+  void takeCopy(CProxySection_Elem s) {
+    if (!isMember(arrayNum, thisIndex)) return;
+    cookie = s.ckGetSectionInfo();
+    int v = valueOf(arrayNum, thisIndex, 0);
+    CProxySection_Elem::contribute(sizeof(int), &v, CkReduction::max_int, cookie,
+                                   CkCallback(CkIndex_Main::maxResultA(NULL), mainProxy),
+                                   maxFlag(0));
   }
 };
 

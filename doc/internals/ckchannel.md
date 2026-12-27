@@ -432,8 +432,8 @@ replaces it in each, and a request to stay is a request:
   `orderedMoveWaiting` is false by then, so that resume hands the element
   back while the stay may still wait for its holds; the drop hooks then run
   after `ResumeFromSync`, and origins and channel senders wait longer for the
-  cancel or the reopen. `zc_post_rules` `stale_resume -lb_here` tests the
-  first order, `-lb_here +LBSyncResume` the second.
+  cancel or the reopen. `zc_post_rules` `stale_resume -lb_here +LBNoSyncResume`
+  tests the first order, `-lb_here` (default synchronized resume) the second.
 
 A message that finds `resumePosted` cleared still counts its deferral as
 finished (`CkMigrationFinished`) and its quiescence count, as for a gone

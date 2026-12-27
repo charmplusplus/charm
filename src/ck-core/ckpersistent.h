@@ -99,9 +99,8 @@
  * aborts it, and so does, for an owner whose targets other objects hold,
  * ReadyMigrate(false) between its AtSync() and ResumeFromSync();
  * and no object uses its targets or regions until the step's
- * ResumeFromSync. A step at which an owner whose targets other objects hold
- * may migrate is resumed on every PE together, as under +LBSyncResume: the
- * balancer learns it from the statistics it gathers. The owner's arrival is
+ * ResumeFromSync. Load-balancing steps resume every PE together by default
+ * (regions and counters abort under +LBNoSyncResume). The owner's arrival is
  * counted once every origin object has the new access, so the step resumes no
  * object before that. Every element bound to it joins the step too, with a
  * blocking AtSync(). Until its ResumeFromSync an owner that migrated destroys
@@ -397,17 +396,12 @@ class CkMigratable;
 void CkPersistentInit(char** argv);
 // CkLocMgr::emigrate, first: aborts unless an element that owns live regions
 // or counters, or holds attachments, is migrating at a load-balancing step it
-// joined with a blocking AtSync (atSync, CkLocMgr::migratesAtSyncStep) and,
-// for an owner whose targets other objects hold, at a step resumed on every
-// PE together (LBManager::syncResumeStep). At such a step, raises a
-// migration hold of rec while the element has transfers, actions or rounds
-// in progress (emigrate then defers the migration). absent: the arrays whose
-// element of rec did not join the step with a blocking AtSync, when that is
-// why atSync is false.
+// joined with a blocking AtSync (atSync, CkLocMgr::migratesAtSyncStep). At such
+// a step, raises a migration hold of rec while the element has transfers,
+// actions or rounds in progress (emigrate then defers the migration). absent:
+// the arrays whose element of rec did not join the step with a blocking
+// AtSync, when that is why atSync is false.
 void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent = nullptr, int nAbsent = 0);
-// Whether this PE has an owner whose targets other objects hold: its balancer
-// then resumes the step on every PE together (LBManager::stepSyncBit).
-bool CkPersistentStepNeedsSync();
 // The number of regions and counters not yet destroyed, of attachments
 // (targets) held and of destroys in progress, of the objects on this PE; a
 // rescale request is refused while it is not 0 on some PE.

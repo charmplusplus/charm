@@ -1798,17 +1798,20 @@ CkMigratable::CkMigratable(void)
   DEBC((AA "In CkMigratable constructor\n" AB));
   commonInit();
 #if CMK_LBDB_ON
+  // A new element counts as resumed at every step its PE has resumed: a
+  // resume in progress here (an insertion from another element's
+  // ResumeFromSync) skips it, as does a PE still in that step if the element
+  // moves there (ResumeFromSyncHelper).
+  lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
   // A new element starts at its PE's sample index on the wall-time path, a
-  // count of this resume epoch, which a move carries (metaLBJoinOnUnpack). A
-  // step this PE is resuming now does not resume it (ResumeFromSyncHelper).
-  // Under the GPU trigger it joins its PE's sample stream at its first sample
-  // (sampleMetaLBLoad): joining records the index it will first contribute
-  // to, which is true only of the instant it is done.
+  // count of this resume epoch, which a move carries with lbResumedEpoch
+  // (metaLBJoinOnUnpack). Under the GPU trigger it joins its PE's sample
+  // stream at its first sample (sampleMetaLBLoad): joining records the index
+  // it will first contribute to, which is true only of the instant it is done.
   if (_lb_args.metaLbOn() && !_lb_args.metaLbGpuTrigger())
   {
     atsync_iteration = myRec->getMetaBalancer()->get_iteration();
     myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
-    lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
     myRec->getMetaBalancer()->NoteObjectArrived();
   }
 #endif
@@ -2144,7 +2147,11 @@ void CkMigratable::metaLBCallLB()
     // before the join, which can finish the step inside the call.
     waitParked = true;
     lbStepPending = true;
-    lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
+    // The max never changes the value here: MetaLBCallLBOnChares joins only on
+    // a PE with no step in flight that is not past PE 0's resume epoch, and an
+    // element whose lbResumedEpoch is above its PE's is ahead (metaLBAhead),
+    // not in PAUSE or LOAD_BALANCE. It keeps lbJoinStep's rule.
+    lbWaitEpoch = std::max(myRec->getLBMgr()->resumeEpoch(), lbResumedEpoch);
     if (_lb_args.lbAsync()) lbSetMeasurementClosed(true);
   }
   myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
@@ -2455,7 +2462,10 @@ void CkMigratable::lbJoinStep(int waitForMigration)
   local_state = LOAD_BALANCE;
   can_reset = true;
   lbStepPending = true;
-  lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
+  // An element handed a step back on a PE that has resumed it, and moved to
+  // one that has not, waits past the step it has already had: this PE's
+  // resume of that step is not the resume of the step it joins now.
+  lbWaitEpoch = std::max(myRec->getLBMgr()->resumeEpoch(), lbResumedEpoch);
   // Last: if this completes the PE's barrier and no balancer has anything to
   // do, the step can finish inside this call (ResumeFromSyncHelper).
   myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
@@ -2495,9 +2505,8 @@ void CkMigratable::AtSyncWait()
 // arrival (AtSync(0), AtSyncStart(0)), with or without +LBAsync, and under
 // +LBAsync nothing holds it for any arrival on a PE whose own share of the step
 // is done. Every PE resumes each step once, in every mode -- at a step resumed
-// together (+LBSyncResume, which +LBAsync forces, or a step that may migrate an
-// owner whose targets other objects hold) from one global reduction, otherwise
-// each PE when its share is done -- so LBManager::resumeEpoch() counts the same
+// together (the default, or a rescale step) from one global reduction, otherwise
+// (under +LBNoSyncResume) each PE when its share is done -- so LBManager::resumeEpoch() counts the same
 // steps on every PE, and comparing the destination's against the one the
 // element joined at settles it.
 void CkMigratable::lbCheckWaitRelease()
@@ -2554,14 +2563,17 @@ void CkMigratable::ResumeFromSyncHelper()
   // This resume is for a step this element has not joined: it joined a later
   // one, on a PE that had already resumed this step, and was then moved here
   // (by a move the application made, or one an earlier step ordered that ran
-  // late). It keeps waiting for the resume of the step it joined.
+  // late); or it had this step handed back on the PE it left and joined the
+  // next one here before this resume (lbWaitEpoch is at least lbResumedEpoch).
+  // It keeps waiting for the resume of the step it joined.
   if (lbStepPending && lbWaitEpoch >= myRec->getLBMgr()->resumeEpoch()) return;
   // This step was handed back to this element already, on the PE it then left
   // (a TCharm thread's own move at allow_migrate, or one the application
-  // made): it arrived here while this PE was still in the same step. Under
-  // wall-time MetaLB such an arrival is ahead (above), so this is also an
-  // element created during this resume (an insertion from another element's
-  // ResumeFromSync), whose count is already of this epoch and is kept.
+  // made), and it arrived here while this PE was still in the same step; or it
+  // was created during this resume (an insertion from another element's
+  // ResumeFromSync), or on a PE that had resumed this step. Under wall-time
+  // MetaLB such an arrival is ahead (above), and a new element's count is
+  // already of this epoch and is kept.
   if (!lbStepPending && !waitParked &&
       lbResumedEpoch >= myRec->getLBMgr()->resumeEpoch())
     return;
@@ -2846,11 +2858,25 @@ static void printHeldRecord(CkLocRec* rec, double waited)
       len += snprintf(kinds + len, sizeof(kinds) - len, " to entry %s", entries);
   }
   const bool post = rec->holdKinds & (unsigned char)CkMigrationHoldKind::PostTransfer;
+  bool chanSync = false;
+#if CMK_LBDB_ON
+  // A balancer's move the step waits for, under synchronized resume: no receiver
+  // runs ResumeFromSync before it lands. The step waits for a move in a
+  // DistBaseLB move ledger, and for any move but one of an element that joined
+  // with AtSync(0) under CentralLB (TreeLB refuses those).
+  chanSync = (rec->holdKinds & (unsigned char)CkMigrationHoldKind::DeviceChannel) &&
+             rec->lbOrderedTo >= 0 && (rec->lbLedgerStep >= 0 || !rec->lbOrderedAsync) &&
+             _lb_args.syncResume();
+#endif
   CkPrintf("[%d] Warning: the migration of %s to PE %d has waited %.0f s for %d migration hold%s (%s); it "
-           "proceeds when they are released%s\n",
+           "proceeds when they are released%s%s\n",
            CkMyPe(), describeHeldRecord(rec, who, sizeof(who)), rec->pendingMigrateTo, waited,
            rec->migrationHolds, rec->migrationHolds == 1 ? "" : "s", kinds[0] ? kinds : "unknown",
-           post ? ". Pause zero-copy messages to an element before its AtSync() or migrateMe()" : "");
+           post ? ". Pause zero-copy messages to an element before its AtSync() or migrateMe()" : "",
+           chanSync ? ". No PE resumes this step until the move lands, so a receiver that releases "
+                      "the channel only in ResumeFromSync() never does; release before AtSync(), or "
+                      "run with +LBNoSyncResume"
+                    : "");
 }
 
 // The waits due a line: first after the warning's time, then every
@@ -2901,6 +2927,60 @@ static void holdWaitBegins(CkLocRec* rec)
 }
 
 static void holdWaitEnds(CkLocRec* rec) { CkpvAccess(_migrationHoldPe)->waiting.erase(rec); }
+
+#if CMK_LBDB_ON
+namespace {
+// Counts, and prints the first `lines` of, the records with a balancer-ordered
+// move that has not left (lbOrderedTo set).
+struct HeldMoveLister : public CkLocIterator
+{
+  int lines;
+  int count = 0;
+  int waited = 0;  // not joined with AtSync(0)
+  explicit HeldMoveLister(int l) : lines(l) {}
+  void addLocation(CkLocation& loc) override
+  {
+    CkLocRec* rec = loc.getLocalRecord();
+    if (rec == nullptr || rec->lbOrderedTo < 0) return;
+    if (!rec->lbOrderedAsync) waited++;
+    if (count++ >= lines) return;
+    char who[160];
+    const char* why;
+    if (!rec->isReadyMigrate())
+      why = "its migration window is closed; it leaves when the element calls ReadyMigrate(true)";
+    else if (rec->pendingMigrateTo != -1 || rec->resumePosted)
+      why = "it waits for its migration holds";
+    else if (rec->bufferedMoveTo() >= 0)
+      why = "its window was opened outside an entry method; it leaves after the element's next "
+            "entry method";
+    else
+      why = "its move is queued on this PE";
+    CkPrintf("[%d]   %s -> PE %d: %s%s\n", CkMyPe(), describeHeldRecord(rec, who, sizeof(who)),
+             rec->lbOrderedTo, why, rec->lbOrderedAsync ? " (joined with AtSync(0))" : "");
+  }
+};
+}  // namespace
+#endif
+
+int CkReportHeldLBMoves(int maxLines, int* waited)
+{
+#if CMK_LBDB_ON
+  HeldMoveLister lister(maxLines);
+  const int numGroups = CkpvAccess(_groupIDTable)->size();
+  for (int i = 0; i < numGroups; i++)
+  {
+    IrrGroup* obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();
+    if (obj && obj->isLocMgr()) ((CkLocMgr*)obj)->iterate(lister);
+  }
+  if (maxLines > 0 && lister.count > maxLines)
+    CkPrintf("[%d]   ... and %d more\n", CkMyPe(), lister.count - maxLines);
+  if (waited) *waited = lister.waited;
+  return lister.count;
+#else
+  if (waited) *waited = 0;
+  return 0;
+#endif
+}
 
 void CkLocRec::migrateMe(int toPe)  // Leaving this processor
 {
@@ -3810,7 +3890,8 @@ void CkLocMgr::grantTranche(CmiUInt8 base, CmiUInt8 len)
 }
 
 void CkLocMgr::deferInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIndex& idx,
-                              const int listenerData[CK_ARRAYLISTENER_MAXLEN])
+                              const int listenerData[CK_ARRAYLISTENER_MAXLEN],
+                              bool homeApproved)
 {
   // Once per process (a static shared by its PEs); informational.
   static std::atomic<bool> warned{false};
@@ -3838,6 +3919,7 @@ void CkLocMgr::deferInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIn
   d.msg = msg;
   d.idx = idx;
   for (int i = 0; i < CK_ARRAYLISTENER_MAXLEN; ++i) d.listenerData[i] = listenerData[i];
+  d.homeApproved = homeApproved;
   deferredInsertions.push_back(d);
 }
 
@@ -3854,7 +3936,7 @@ void CkLocMgr::resumeDeferredInsertions()
       CkFreeMsg(d.msg);
       continue;
     }
-    mgr->insertElement(d.msg, d.idx, d.listenerData);
+    mgr->insertElement(d.msg, d.idx, d.listenerData, d.homeApproved);
   }
 }
 
@@ -4116,6 +4198,7 @@ CkLocMgr::~CkLocMgr()
   lbmgr->UnregisterOM(myLBHandle);
 #endif
   map->unregisterArray(mapHandle);
+  for (DeferredInsertion& d : deferredInsertions) CkFreeMsg(d.msg);
   delete compressor;
   delete cache;  // the CkLocCache branch CkCreateArray made for this manager
 }
@@ -4538,32 +4621,46 @@ void CkLocMgr::updateLocation(const CkArrayIndex& idx, const CkLocEntry& e)
   // At the home the life tag tells the lives of a re-created element apart
   // (section 3.5): an update of a life known dead is dropped here.
   if (e.life != 0 && homePe(idx) == CkMyPe() && !homeNoteLocation(idx, e)) return;
-  // Set the mapping from idx to id, noting an older id this process had bound to it
-  CmiUInt8 retired = 0;
-  const bool hasRetired = insertID(idx, e.id, &retired);
+  const int home = homePe(idx);
+  const bool homesProcess = home != CkMyPe() && CkNodeOf(home) == CkMyNode();
+  // Set the mapping from idx to id, noting an older id this process had bound to it.
+  // In the home's process the home has bound it, perhaps to a newer id since.
+  CmiUInt8 retired = 0, id = e.id;
+  const bool hasRetired =
+      !(homesProcess && lookupID(idx, id)) && insertID(idx, e.id, &retired);
 
-  // Update the location information
-  cache->applyLocation(e);
+  // Update the location information. A PE of the home's process other than the home
+  // does not write it: the table is the home's, which judges updates by life, and
+  // this one (the home's answer to a request by index) may be older than a death.
+  // What waits here goes where the table says now, or to the home.
+  int pe = e.pe;
+  if (homesProcess)
+  {
+    pe = cache->getPe(id);
+    if (pe == -1) pe = home;
+  }
+  else
+    cache->applyLocation(e);
 
   // Messages held under the retired id: re-address to e.id here, where both are known.
   if (hasRetired)
-    for (auto& m : managers) m.second->releaseRetiredMsgs(retired, e.id, e.pe);
+    for (auto& m : managers) m.second->releaseRetiredMsgs(retired, e.id, pe);
 
   // Any location requests that we had to buffer because we didn't know how the index
   // mapped to the id can now be replied to.
   auto itr = bufferedLocationRequests.find(idx);
   if (itr != bufferedLocationRequests.end())
   {
-    for (int pe : itr->second)
+    for (int asker : itr->second)
     {
-      DEBN(("%d Replying to buffered ID/location req to pe %d\n", CkMyPe(), pe));
-      if (pe != CkMyPe())
-        thisProxy[pe].updateLocation(idx, e);
+      DEBN(("%d Replying to buffered ID/location req to pe %d\n", CkMyPe(), asker));
+      if (asker != CkMyPe())
+        thisProxy[asker].updateLocation(idx, e);
     }
     bufferedLocationRequests.erase(itr);
   }
 
-  notifyListeners(idx, e.id, e.pe);
+  notifyListeners(idx, id, pe);
 }
 
 /*************************** LocMgr: DELETION *****************************/
@@ -4607,10 +4704,15 @@ void CkLocMgr::reclaim(CkLocRec* rec)
       died.epoch = epoch;
       died.life = rec->getLife();
       homeNoteDeath(rec->getIndex(), died);
+      for (auto& m : managers) m.second->demandCreationDied(rec->getIndex(), false);
     }
     else if (!duringDestruction)
       thisProxy[home].reclaimRemote(rec->getIndex(), rec->getID(), CkMyPe(), epoch,
-                                    rec->getLife());
+                                    rec->getLife(), rec->demandCreated);
+    // Held here for an element of a bound array that was not created while this
+    // record stood: nothing here would release it any more.
+    if (!duringDestruction && hasBufferedMsgs(rec->getID()))
+      notifyArrays(rec->getID(), home);
   }
   delete rec;
 }
@@ -4650,8 +4752,9 @@ bool CkLocMgr::homeNoteLocation(const CkArrayIndex& idx, const CkLocEntry& e)
   return false;
 }
 
-void CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died)
+bool CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died)
 {
+  bool reported = false;  // this life's creation update (or a later one) has come
   if (died.life != 0) deadLives.insert(died.life);
   // Clear the entry while it names where the life died, or any location the home
   // recorded for it, unless a PE of this process wrote it about itself (its W5 and
@@ -4664,6 +4767,7 @@ void CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died)
     for (size_t i = 0; i < lives.size(); ++i)
       if (lives[i].life == died.life)
       {
+        reported = true;
         cache->erase(died.id, lives[i].pe, lives[i].epoch, true);
         lives.erase(lives.begin() + i);
         break;
@@ -4678,6 +4782,7 @@ void CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died)
     for (auto& m : managers) m.second->abortDeletedHeld(died.id, idx);
   }
   homeReinstall(idx, died.id);
+  return reported;
 }
 
 void CkLocMgr::homeReinstall(const CkArrayIndex& idx, CmiUInt8 id)
@@ -4732,7 +4837,7 @@ bool CkLocMgr::hasBufferedMsgs(CmiUInt8 id) const
 // TODO: Rename to something more basic. This is just clearing entries from the
 // cache. Will be called by reclaim remote, but maybe other things as well.
 void CkLocMgr::reclaimRemote(const CkArrayIndex& idx, CmiUInt8 id, int deletedOnPe,
-                             int epoch, CmiUInt8 life)
+                             int epoch, CmiUInt8 life, bool demandCreated)
 {
   DEBC((AA "Our element %s died on PE %d\n" AB, idx2str(idx), deletedOnPe));
 
@@ -4746,7 +4851,13 @@ void CkLocMgr::reclaimRemote(const CkArrayIndex& idx, CmiUInt8 id, int deletedOn
   died.pe = deletedOnPe;
   died.epoch = epoch;
   died.life = life;
-  homeNoteDeath(idx, died);
+  // The updates of a life not reported yet will be dropped when they come
+  // (homeNoteLocation), so the approval of its creation ends here.
+  const bool approvalEnds = !homeNoteDeath(idx, died) && demandCreated;
+  for (auto& m : managers) m.second->demandCreationDied(idx, approvalEnds);
+  // Messages that came before this notice and could not be handled without the index
+  // (CkArray::handleUnknownByID) are handled again.
+  if (cache->getPe(id) == -1 && hasBufferedMsgs(id)) notifyArrays(id, CkMyPe());
 }
 
 void CkLocMgr::removeFromTable(const CmiUInt8 id)
@@ -4848,55 +4959,47 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
 
   // The elements, in the order their data follows, each named by its array's
   // id: the order of managers differs between PEs when bound arrays are
-  // created from several PEs at once. A checkpoint starts with a marker; one
-  // written before the marker existed has one type per manager in map order.
-  const int idLayout = -2;  // not a chare type
-  bool ids = p.isMigration();
-  int first = idLayout;
+  // created from several PEs at once. A checkpoint starts with a marker.
   if (!p.isMigration())
   {
-    p | first;
-    ids = !p.isUnpacking() || first == idLayout;
+    const int idLayout = -2;  // not a chare type
+    int marker = idLayout;
+    p | marker;
+    if (p.isUnpacking() && marker != idLayout)
+      CkAbort("Checkpoint element data has no id layout marker: it was written by"
+              " a build before Charm++ 9.0.0-beta1, which the restart should have"
+              " refused at the object id layout record, or it is corrupt.\n");
   }
   std::vector<std::pair<CkArrayID, CkArray*>> present;
   int n = 0;
-  if (!p.isUnpacking() || !ids)
+  if (!p.isUnpacking())
   {
     for (auto& m : managers)
-      if (!ids || m.second->getEltFromArrMgr(rec->getID()))
+      if (m.second->getEltFromArrMgr(rec->getID()))
         present.emplace_back(m.first, m.second);
     n = (int)present.size();
   }
-  if (ids) p | n;
+  p | n;
 
   // First pup the element types
   // (A separate loop so ckLocal works even in element pup routines)
-  if (p.isUnpacking() && ids) present.resize(n);
+  if (p.isUnpacking()) present.resize(n);
   for (int i = 0; i < n; i++)
   {
     int elCType = -1;
     if (!p.isUnpacking())
+      elCType = present[i].second->getEltFromArrMgr(rec->getID())->ckGetChareType();
+    p | present[i].first;
+    if (p.isUnpacking())
     {
-      CkMigratable* elt = present[i].second->getEltFromArrMgr(rec->getID());
-      if (elt) elCType = elt->ckGetChareType();
+      auto m = managers.find(present[i].first);
+      if (m == managers.end())
+        CkAbort("Array element names array %d, which has no manager on PE %d\n",
+                ((CkGroupID)present[i].first).idx, CkMyPe());
+      present[i].second = m->second;
     }
-    if (ids)
-    {
-      p | present[i].first;
-      if (p.isUnpacking())
-      {
-        auto m = managers.find(present[i].first);
-        if (m == managers.end())
-          CkAbort("Array element names array %d, which has no manager on PE %d\n",
-                  ((CkGroupID)present[i].first).idx, CkMyPe());
-        present[i].second = m->second;
-      }
-    }
-    if (!ids && i == 0)
-      elCType = first;
-    else
-      p | elCType;
-    if (p.isUnpacking() && elCType != -1)
+    p | elCType;
+    if (p.isUnpacking())
     {
       CkArray* arr = present[i].second;
       // Create the element
@@ -5371,6 +5474,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
                                                     bufSize,
                                                     newEpoch, life, gpuBufSize > 0,
                                                     (int)nGpuBufs);
+  msg->demandCreated = rec->demandCreated;
 #if CMK_LBDB_ON
   // The kind of arrival the balancer counts this as, from the step that ordered
   // it (see CkLocRec::lbOrderedTo). The order is taken here, so the record's
@@ -5470,6 +5574,9 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     itr->second->deleteElt(id);
   }
   duringMigration = false;
+  // Held here for an element of a bound array not created yet: it will be created
+  // where its siblings are.
+  if (hasBufferedMsgs(id)) notifyArrays(id, toPe);
 
   CkLocEntry moved;
   moved.id = id;
@@ -5601,11 +5708,19 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
 
   insertID(idx, msg->id);
 
+  if (elementNrec(msg->id) != nullptr)
+    CkAbort("Array element %s arrived on PE %d after an element of an array bound to its"
+            " array was inserted there. Do not insert a bound element while the other"
+            " elements of its index may be migrating; insert it before, or after the"
+            " migration has completed [combo M95].",
+            idx2str(idx), CkMyPe());
+
   // Create a record for this element. The record tells the balancer of an
   // arrival it holds its barrier for; an asynchronous one is reported below,
   // once the element has registered.
   CkLocRec* rec = createLocal(idx, true, msg->ignoreArrival || msg->asyncArrival || msg->persistentArrival,
                               false /* home told on departure */, msg->epoch, msg->life);
+  rec->demandCreated = msg->demandCreated;
 #if CMK_LBDB_ON
   // Reported once the owner's origins have acknowledged their access updates
   // (CkPersistentArrived), with the move ledger's ack below.

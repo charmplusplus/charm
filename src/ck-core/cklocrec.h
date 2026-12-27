@@ -69,6 +69,7 @@ private:
 #endif
 
 public:
+  bool demandCreated = false;  // its creation was a demand creation the home approved
 
   //Creation and Destruction:
   CkLocRec(CkLocMgr *mgr,bool fromMigration,bool ignoreArrival, const CkArrayIndex &idx_, CmiUInt8 id);
@@ -209,6 +210,7 @@ public:
   }
   void ReadyMigrate(bool ready) { readyMigrate = ready; } ///called from user
   bool isReadyMigrate()	{ return readyMigrate; }
+  int bufferedMoveTo() const { return nextPe; }  // a move left for the next safe point, or -1
   bool checkBufferedMigration();	// check and execute pending migration
   int   MigrateToPe();
 #else

@@ -43,8 +43,10 @@
  *        are staged (CmiRegionPutMessageMaxBytes() == SIZE_MAX): ipc one
  *        mapping per device allocation holding A or B (two, or one when A
  *        and B are blocks of one pool arena under -ckmalloc +gpupool; the
- *        owner compares the allocations' bases), not staged; network none,
- *        not staged; staged none, staged. The Makefile also checks
+ *        owner compares the allocations' bases), staged either way (IPC
+ *        copies do not consult it, and +lci_no_put_signal in TESTOPTS sets
+ *        it); network none, not staged; staged none, staged. The Makefile
+ *        also checks
  *        reconverse's +region_verbose line for the path;
  *   -twogpus  PEs 0 and 1 must be in one process on two devices;
  *   -xdev     B on another device than the owner PE's;
@@ -245,7 +247,7 @@ public:
     eProxy[0].setup(devB);
   }
   void checkPath(const Report& p) {
-    const bool ok = expectPath == ANY || (expectPath == IPC && p.mappings == allocs && !p.staged) ||
+    const bool ok = expectPath == ANY || (expectPath == IPC && p.mappings == allocs) ||
                     (expectPath == NETWORK && p.mappings == 0 && !p.staged) ||
                     (expectPath == STAGED && p.mappings == 0 && p.staged);
     if (!ok)
