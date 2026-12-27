@@ -586,10 +586,17 @@ public:
   /// Messages kept here for elements whose location, or creation, is awaited.
   long heldMessages() const;
 private:
-  // Home side: indices whose demand creation was approved but whose element has
-  // not registered yet. A second request in that window is not approved again
-  // (its sender's location request is answered once the element exists).
-  std::unordered_set<CkArrayIndex, IndexHasher> pendingDemandCreations;
+  // Home side: demand creations asked for whose element has not registered yet. One is
+  // approved at a time (requestDemandCreation); the latest request is kept, and is
+  // approved if the element dies first while someone still waits (demandCreationDied):
+  // another PE that asked, or this one (bufferedCreationMsgs).
+  struct DemandRequest
+  {
+    int ctor = -1, pe = -1;
+    bool approved = false;    // else waiting for the death notice of a life on record
+    bool askersWait = false;
+  };
+  std::unordered_map<CkArrayIndex, DemandRequest, IndexHasher> pendingDemandCreations;
 
   CkMagicNumber<ArrayElement> magic;  // To detect heap corruption
   CkLocMgr* locMgr;
@@ -691,7 +698,7 @@ private:
 public:
   // TODO: Make sure the demand creation pipeline still obeys message delivery type?
   void demandCreateForMsg(CkArrayMessage* msg, const CkArrayIndex& idx);
-  void requestDemandCreation(const CkArrayIndex& idx, int ctor, int pe);
+  void requestDemandCreation(const CkArrayIndex& idx, int ctor, int pe, int asker);
   void demandCreateElement(const CkArrayIndex& idx, int ctor);
 
   /// Fetch a local element via its ID (return NULL if not local)
@@ -797,6 +804,10 @@ public:
                      int listenerData[CK_ARRAYLISTENER_MAXLEN], bool homeApproved = false);
   void insertElement(CkMarshalledMessage&&, const CkArrayIndex& idx,
                      int listenerData[CK_ARRAYLISTENER_MAXLEN]);
+  /// Home: a death notice came. If it was the approved creation's (wasApproved: its
+  /// element had not registered), or none is approved, serve a request that waits.
+  void demandCreationDied(const CkArrayIndex& idx, bool wasApproved);
+  void warnUnknownHeldAfter(CmiUInt8 id, double since, double seconds);
 
   /// Broadcast communication:
   void sendBroadcast(CkMessage* msg);

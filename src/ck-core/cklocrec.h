@@ -77,6 +77,7 @@ private:
 #endif
 
 public:
+  bool demandCreated = false;  // its creation was a demand creation the home approved
 
   //Creation and Destruction:
   CkLocRec(CkLocMgr *mgr,bool fromMigration,bool ignoreArrival, const CkArrayIndex &idx_, CmiUInt8 id);
