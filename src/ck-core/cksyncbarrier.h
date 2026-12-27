@@ -149,6 +149,13 @@ public:
     on = true;
     checkBarrier();
   };
+  // As turnOn, with the check sent to this PE (as removeClient does): for a
+  // caller inside a deletion, which the barrier's receivers must not run in.
+  void turnOnFromScheduler()
+  {
+    on = true;
+    if (!startedAtSync) thisProxy[thisIndex].checkBarrier();
+  };
   void turnOff() { on = false; };
   // The barrier fired on this PE and the step it started has not resumed its
   // clients yet.
