@@ -119,7 +119,15 @@ returns the PE itself when there is one PE.
 
 The group entries below restore the elements. Each step ends in a barrier
 or reduction over the group, so every PE finishes one step before any PE
-starts the next. `diePe` is the failed PE, or -1 for a rollback.
+starts the next. `diePe` is the failed PE, or -1 for a rollback. These
+steps and the checkpoint's pack loop over the group table
+(`CKLOCMGR_LOOP` in `ckcheckpoint.h`, `resetReductionMgr`) and skip an
+entry whose group was destroyed: `~IrrGroup` sets it to NULL, as for a
+whole array and its location manager after `CkArray::ckDestroy`. The
+array must be destroyed on every PE before the checkpoint starts (start
+it at quiescence after `ckDestroy`, for example): a PE that packs its
+elements before it destroys them counts them as deletions afterwards and
+refuses the rollback (P9, below).
 
 1. `restart(diePe)`: sets `thisFailedPe` and `inRestarting`, marks a failed
    PE unavailable to the load balancer (`resetLB`, skipped when there is
@@ -205,12 +213,22 @@ each departure (`CkMemCheckPTNoteMigration`),
 `CkLocMgr::createLocal` counts each creation that is neither a migration's
 arrival nor a restore, and `CkLocMgr::registerNewElement` 
 counts an inserted element that joins an existing record.
+`CkLocMgr::reclaim` counts each deletion outside a migration and a
+restore. It returns before the count while another array bound to the
+same location manager still holds the record, so `CkArray::ckDestroy`
+counts every local element of an array destroyed whole while a bound
+array survives (an element may then be counted twice, which only
+matters as nonzero). A bound element deleted alone, as AMPI's
+`MPI_Comm_free` deletes one per rank, stays uncounted: its record
+stays, and the rollback restores the element.
 The pack in `startArrayCheckpoint` resets the three counts, so the
 elements created before the first checkpoint are not counted, and
 `rollback` aborts on any PE where one is nonzero:
 `CharmFT> rollback refused: N array elements migrated on PE p since the
 last in-memory checkpoint; load balancing between a checkpoint and its
-rollback is not supported`, or the same with `inserted` or `deleted`.
+rollback is not supported [combo P9]: take a new in-memory checkpoint after
+the migration (from ResumeFromSync, for example) and before the rollback`,
+or the same with `inserted` or `deleted` and the remedy for that change.
 
 ### Epoch and life
 
@@ -274,7 +292,8 @@ only with `__FAULT__`.
   life) and `pupElementsFor` with `rebuild`, `CkLocMgr::reclaim` (deletion
   count; no home notice while restarting).
 - src/ck-core/ckarray.C: `CkArray::flushStates`,
-  `CkArrayBroadcaster::flushState`, `CkArray::restampBroadcast`.
+  `CkArrayBroadcaster::flushState`, `CkArray::restampBroadcast`,
+  `CkArray::ckDestroy` (deletion count of a bound array destroyed whole).
 - src/ck-core/ckreduction.C: `CkReductionMgr::flushStates`, the
   `CkInRestarting` checks in `contributorDied` and `contributorArriving`.
 - src/arch/common/conv-mach-syncft.{h,sh}, CMakeLists.txt, buildcmake: the
@@ -283,7 +302,12 @@ only with `__FAULT__`.
   `-rollbacks N`), migration before the checkpoint and after the rollback
   (`-lbfirst`), a `pup_buffer` array restored by the rollback, and the
   migration, insertion and deletion refusals, the insertion also by an
-  array bound to the workers after the checkpoint (`testrestriction`).
+  array bound to the workers after the checkpoint, the deletion also by a
+  bound array destroyed whole (`-destroybound`) and by a one-element array
+  destroyed whole, which leaves PEs without its elements to go on into the
+  restart chain (`-destroyafter`) (`testrestriction`), and a whole array
+  destroyed before the checkpoint (`-destroyarray`, created before the
+  workers so that its NULL entries come first in the group table).
 
 ## The disk checkpoint
 
@@ -323,3 +347,17 @@ waiting post messages need from a `CkStartQD` callback; zerocopy-post.md,
 Checkpoint), and prints one line after 10 s.
 Quiescence detection would also work, but it would deliver the program's
 own `CkStartQD` callbacks at the checkpoint.
+
+### Groups
+
+`CkPupPerPlaceData` (`ckcheckpoint.C`) writes, for every entry of the
+PE's group table, the group id, whether the group exists on the PE, and
+its class's migration constructor and name, then the state of each group
+that exists. Only a group that exists needs a migration constructor
+(`[migratable]`); the checkpoint aborts for one that has none. A group
+deleted on the PE before the checkpoint has a NULL entry (`~IrrGroup`),
+is written as absent, and is not created by the restart: an array's
+managers after `CkArray::ckDestroy`, or CkIO's `ReadAssembler`, which is
+not `[migratable]` and which `closeReadSession` deletes on every PE.
+`tests/charm++/ckpt_restart` (`ckpt_ckio`) checkpoints after a closed CkIO
+read session and restarts on the same and on more PEs.
