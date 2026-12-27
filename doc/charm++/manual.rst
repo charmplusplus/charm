@@ -7944,7 +7944,10 @@ to it migrated from another process with ``pup_buffer`` data, the migration
 completes only after its arrival's work: an insertion on that PE from the
 element's ``ckJustMigrated``, or from a ``ResumeFromSync`` that waited for the
 data, is made at once and aborts too. Insert from a message handled later (one
-the element sends itself, for example), or at quiescence.
+the element sends itself, for example), or at quiescence. A ``[createhere]`` or
+``[createhome]`` message that creates the bound element on that PE in that time
+aborts the same way: create the element first, or send such a message only after
+the migration has completed.
 
 Bound arrays are often useful if A[i] and B[i] perform different aspects
 of the same computation, and thus will run most efficiently if they lie

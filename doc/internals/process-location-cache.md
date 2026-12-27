@@ -581,7 +581,11 @@ between processes the destination cannot tell, and the landing aborts if an inse
 made a record there first (combo M95, `CkLocMgr::immigrateWithDevice`); an insertion
 after the landing while the element's zero-copy pup data is still arriving aborts at the
 insertion (combo M95, `CkArray::insertElement`, which demand creation reaches too). A creating
-message that meets a landing is held, as for a single array.
+message that meets a landing is held, as for a single array. Once the element has landed and
+while its zero-copy pup data is still arriving (or its arrival's work runs), a `[createhere]`
+or `[createhome]` message for the bound element is not held: `_processArrayEltMsg` holds
+messages only for elements that exist, so it goes on through `deliver` and `sendToPe` to the
+demand creation at the record, which reaches the M95 abort.
 
 The state bit is reserved in the value word, and the device-payload split of
 Aditya's branch is where the first writer belongs. A PE of that process that

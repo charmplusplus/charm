@@ -1253,17 +1253,21 @@ bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
   // zero-copy pup data is still arriving, or its arrival's work is under way
   // (its ckJustMigrated, a parked ResumeFromSync): its migration completes
   // only after that (an element made in callArrived would be told it
-  // arrived). Also reached by a demand creation at the sibling's record.
+  // arrived). Also reached by a demand creation at the sibling's record: a
+  // [createhere] or [createhome] message for the element is not held there
+  // (_processArrayEltMsg holds messages only for elements that exist).
   if (locMgr->servesBoundArrays() && !locMgr->bufferedActiveRgetMsgs.empty() && locMgr->lookupID(idx, siblingId) &&
       locMgr->bufferedActiveRgetMsgs.count(siblingId) != 0)
   {
-    CkAbort("The insertion of element %s of a bound array was handled on PE %d while the element it is bound to,"
-            " which migrated there from another process, is still arriving with zero-copy pup data, or its"
-            " arrival's work (its ckJustMigrated, or a ResumeFromSync that waited for the data) is under way. Do"
-            " not insert a bound element while the other elements of its index may be migrating: make sure that it"
-            " exists before the migration starts, or insert it after the migration has completed, from a message"
-            " handled later or at quiescence; an insertion on the same PE from that element's ckJustMigrated or"
-            " from a ResumeFromSync that waited for its data is made at once and aborts [combo M95].",
+    CkAbort("The insertion of element %s of a bound array, by insert() or by a [createhere] or [createhome]"
+            " message that creates it, was handled on PE %d while the element it is bound to, which migrated there"
+            " from another process, is still arriving with zero-copy pup data, or its arrival's work (its"
+            " ckJustMigrated, or a ResumeFromSync that waited for the data) is under way. Do not insert a bound"
+            " element while the other elements of its index may be migrating: make sure that it exists before the"
+            " migration starts, or insert it after the migration has completed, from a message handled later or at"
+            " quiescence (an insertion on the same PE from that element's ckJustMigrated, or from a ResumeFromSync"
+            " that waited for its data, is made at once and aborts). Likewise create it before the migration"
+            " starts, or send a creating message for it only after the migration has completed [combo M95].",
             idx2str(idx), CkMyPe());
   }
 

@@ -248,7 +248,8 @@ Since beta1:
   as does deleting the element by a direct call (an [inline] or [local]
   entry method, ckLocal(), an inline callback, TRAM's local delivery).
   Inserting an element of a bound array at that index on that PE in
-  that time aborts too ([combo M95]). Every bound element whose
+  that time, also by a [createhere] or [createhome] message that creates
+  it, aborts too ([combo M95]). Every bound element whose
   ResumeFromSync came in that time gets it; only one per index did
   before. Quiescence is no longer detected between the gets and the
   element's arrival. AMPI: a one-sided call (put, get, accumulate,

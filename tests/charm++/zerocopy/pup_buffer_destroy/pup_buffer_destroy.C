@@ -55,6 +55,10 @@
  *            element 0 there: the insertion must abort with the message of
  *            cell M95 (insert a bound element after the migration has
  *            completed).
+ *   create-bound  as insert-bound, but the Probe on dst sends a
+ *            [createhere] message to B's element 0, which does not exist:
+ *            it is not held, and its demand creation must abort with the
+ *            same message.
  *
  * In one process the migration needs no gets (pup_buffer passes the
  * pointer): every mode deletes the element after its arrival and passes.
@@ -70,9 +74,10 @@
 /*readonly*/ int srcPe;
 /*readonly*/ int dstPe;
 
-enum Mode { PLAIN, OWNER, ELEMENT, INLINE, INLINE_BOUND, JUSTMIGRATED, QUIET, RESUMED, INSERT_BOUND, NMODES };
-static const char* modeNames[NMODES] = {"plain",        "owner",        "element", "inline",      "inline-bound",
-                                        "justmigrated", "quiet",        "resumed", "insert-bound"};
+enum Mode { PLAIN, OWNER, ELEMENT, INLINE, INLINE_BOUND, JUSTMIGRATED, QUIET, RESUMED, INSERT_BOUND, CREATE_BOUND,
+            NMODES };
+static const char* modeNames[NMODES] = {"plain",        "owner",        "element", "inline",       "inline-bound",
+                                        "justmigrated", "quiet",        "resumed", "insert-bound", "create-bound"};
 static const size_t N = 1 << 20;
 
 static void* zeroAlloc(size_t n) {
@@ -106,6 +111,7 @@ class Main : public CBase_Main {
   CProxy_A a, b;
   bool gets = false, released = false, resumedEarly = false;
   int reports = 0;
+  int born = 0;  // create-bound: B's element ran its creating message
 
   static void destroyWhole(const CProxy_A& arr) { CProxy_CkArray(arr.ckGetArrayID()).ckDestroy(); }
 
@@ -118,7 +124,7 @@ public:
       if (which == modeNames[k]) mode = k;
     if (mode < 0)
       CkAbort("usage: pup_buffer_destroy plain|owner|element|inline|inline-bound|justmigrated|quiet|resumed|"
-              "insert-bound\n");
+              "insert-bound|create-bound\n");
     if (CkNumPes() < 2) {
       CkPrintf("pup_buffer_destroy %s: needs 2 PEs or more; nothing to test\n", modeNames[mode]);
       CkExit();
@@ -133,12 +139,12 @@ public:
     a = CProxy_A::ckNew(0, ao);
     a[0].insert(0, srcPe);
     a.doneInserting();
-    if (mode == INLINE_BOUND || mode == INSERT_BOUND) {
+    if (mode == INLINE_BOUND || mode == INSERT_BOUND || mode == CREATE_BOUND) {
       CkArrayOptions bo;
       bo.setBounds(1);
       bo.bindTo(a);
       b = CProxy_A::ckNew(1, bo);
-      if (mode == INLINE_BOUND) b[0].insert(1, srcPe);  // insert-bound: inserted on dst later
+      if (mode == INLINE_BOUND) b[0].insert(1, srcPe);  // insert-bound, create-bound: made on dst later
       b.doneInserting();
     }
     CkPrintf("pup_buffer_destroy %s: %d PEs in %d processes, element from PE %d to PE %d\n", modeNames[mode],
@@ -192,6 +198,11 @@ public:
         probe[dstPe].insertSibling(b.ckGetArrayID());
         CkStartQD(CkCallback(CkIndex_Main::insertReached(), thisProxy));
         return;
+      case CREATE_BOUND:  // a [createhere] message to B's element, which does not exist, sent from dst
+        phase = "creating message to B's element on the element's new PE";
+        probe[dstPe].createSibling(b.ckGetArrayID());
+        CkStartQD(CkCallback(CkIndex_Main::createReached(), thisProxy));
+        return;
       case INLINE:
       case INLINE_BOUND:
         probe[dstPe].destroyInline((mode == INLINE ? a : b).ckGetArrayID());
@@ -222,6 +233,23 @@ public:
               "not abort\n");
     CkPrintf("pup_buffer_destroy insert-bound: PASS (no gets: one process; B's element inserted after the arrival)\n");
     CkExit();
+  }
+
+  // create-bound: the creating message has been handled on the element's new PE
+  void createReached() {
+    if (gets)
+      CkAbort("pup_buffer_destroy create-bound: the creating message reached the element's PE with its gets parked "
+              "and did not abort\n");
+    if (born != 1) CkAbort("pup_buffer_destroy create-bound: B's element ran its creating message %d times\n", born);
+    CkPrintf("pup_buffer_destroy create-bound: PASS (no gets: one process; B's element created on PE %d after the "
+             "arrival)\n",
+             dstPe);
+    CkExit();
+  }
+
+  void bornAt(int pe) {
+    if (pe != dstPe) CkAbort("pup_buffer_destroy create-bound: B's element created on PE %d, not %d\n", pe, dstPe);
+    born++;
   }
 
   // quiet: every migration has completed
@@ -310,6 +338,9 @@ public:
   // insert-bound: on the element's new PE, while its gets are parked; the
   // insertion message is handled here
   void insertSibling(CkArrayID bid) { CProxy_A(bid)[0].insert(1, CkMyPe()); }
+  // create-bound: on the element's new PE, while its gets are parked; B's
+  // element does not exist, and a [createhere] message creates it here
+  void createSibling(CkArrayID bid) { CProxy_A(bid)[0].born(); }
 };
 
 class A : public CBase_A {
@@ -329,6 +360,7 @@ public:
       c = CkCounter(1);
     }
   }
+  A() : A(1) {}  // create-bound: B's element
   A(CkMigrateMessage* m) : CBase_A(m) {}
   ~A() {
     // the copy that arrived reports; the one a migration leaves behind does not
@@ -348,6 +380,7 @@ public:
     if (mode == JUSTMIGRATED && tag == 0) ckDestroy();
   }
   void destroyNow() { ckDestroy(); }
+  void born() { mainProxy.bornAt(CkMyPe()); }
 
   void pup(PUP::er& p) {
     p | tag;

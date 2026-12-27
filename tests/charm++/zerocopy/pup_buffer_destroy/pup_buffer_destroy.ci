@@ -12,6 +12,8 @@ mainmodule pup_buffer_destroy {
     entry void arriving(int pe, bool gets, CmiUInt8 id);
     entry void destroyReached();
     entry void insertReached();
+    entry void createReached();
+    entry void bornAt(int pe);
     entry void quietDestroy();
     entry void resumeHeld();
     entry [reductiontarget] void stepResumed();
@@ -28,10 +30,13 @@ mainmodule pup_buffer_destroy {
     entry void releaseWhenBuffered(CkArrayID aid, CmiUInt8 id);
     entry void destroyInline(CkArrayID aid);
     entry void insertSibling(CkArrayID bid);
+    entry void createSibling(CkArrayID bid);
   };
 
   array [1D] A {
     entry A(int tag);
+    entry A();  // create-bound: B's element, demand-created
+    entry [createhere] void born();
     entry void move(int pe);
     entry void step();
     entry [inline] void destroyNow();
