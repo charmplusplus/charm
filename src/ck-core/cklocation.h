@@ -131,6 +131,7 @@ public:
   // arrival: the destination reports the arrival to the balancer (and acks the
   // ledger) only once they have acknowledged them (CkLocRec::reportHeldArrival).
   bool persistentArrival = false;
+  bool demandCreated = false;  // CkLocRec::demandCreated
   int length;          // Size in bytes of the packed data
   int epoch;
   CmiUInt8 life;       // the element's life tag (CkLocEntry::life)
@@ -490,6 +491,11 @@ public:
     return e;
   }
   int getPe(const CmiUInt8 id) const { return ck::objid::locTable().pe(key(id)); }
+  bool isHereOrLanding(const CmiUInt8 id) const
+  {
+    const ck::objid::LocTable::Value v = ck::objid::locTable().lookup(key(id));
+    return v.pe() == CkMyPe() && !v.byMessage();
+  }
   int getEpoch(const CmiUInt8 id) const { return ck::objid::locTable().epoch(key(id)); }
   int homePe(const CmiUInt8 id) const;  // via the manager; defined after CkLocMgr
 
@@ -560,7 +566,8 @@ private:
   // earlier is cleared and it is not applied.
   bool homeNoteLocation(const CkArrayIndex& idx, const CkLocEntry& e);
   // The home learns that the life `died` ended where `died` says.
-  void homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died);
+  // False if no update of the life that died had come.
+  bool homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died);
   // The entry is empty but another life of the element is known: install it.
   void homeReinstall(const CkArrayIndex& idx, CmiUInt8 id);
 
@@ -676,6 +683,7 @@ private:
     CkArrayMessage* msg;
     CkArrayIndex idx;
     int listenerData[CK_ARRAYLISTENER_MAXLEN];
+    bool homeApproved;
   };
   std::vector<DeferredInsertion> deferredInsertions;  // this PE's, waiting for a tranche
 
@@ -806,6 +814,9 @@ public:
   }
   bool isHome(const CkArrayIndex& idx) const { return homePe(idx) == CkMyPe(); }
   int whichPe(const CmiUInt8 id) const { return cache->getPe(id); }
+  /// This process's own write (not a received update) names this PE: the element is
+  /// here or its migration message is on the way here.
+  bool isHereOrLanding(const CmiUInt8 id) const { return cache->isHereOrLanding(id); }
   int whichPe(const CkArrayIndex& idx) const
   {
     CmiUInt8 id;
@@ -894,20 +905,13 @@ public:
   /// knows of no later element of its index, here or anywhere
   /// (CkArray_IfNotThere_abortdeleted).
   bool homeKnowsDeleted(CmiUInt8 id) const;
+  /// At the home: a life of id has reported here and its death notice has not come.
+  bool homeRecordsLife(CmiUInt8 id) const { return homeLives.count(id) != 0; }
 
   /// The migration of rec to toPe is ordered by a load-balancing step that
   /// every element of rec joined with a blocking AtSync (ckpersistent.C);
   /// absent gets the arrays whose element did not.
   bool migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& absent);
-
-  /// Ask the home of idx for its location by index, whether or not this PE already
-  /// holds an id for it. The home buffers the request until the element exists, so
-  /// this is the request to pair with a demand-creation request.
-  void requestLocationAtHome(const CkArrayIndex& idx)
-  {
-    const int home = homePe(idx);
-    if (home != CkMyPe()) thisProxy[home].requestLocation(idx, CkMyPe());
-  }
 
   int getMapHandle() const { return mapHandle; }
   CkGroupID getMap() const { return mapID; }
@@ -1043,7 +1047,7 @@ public:
 #endif
   // The element (idx, id) died on deletedOnPe at that epoch, in life `life`.
   void reclaimRemote(const CkArrayIndex& idx, CmiUInt8 id, int deletedOnPe, int epoch,
-                     CmiUInt8 life);
+                     CmiUInt8 life, bool demandCreated);
   void noteDead(const CkArrayIndex& idx, CmiUInt8 id);
 
   // Tranche allocator (design section 3.1). The allocator is this group's branch on
@@ -1053,7 +1057,7 @@ public:
   void resumeDeferredInsertions();                       // on a PE that deferred insertions
   // Hold an insertion until this process has a tranche again (see mintUnique).
   void deferInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIndex& idx,
-                      const int listenerData[CK_ARRAYLISTENER_MAXLEN]);
+                      const int listenerData[CK_ARRAYLISTENER_MAXLEN], bool homeApproved);
   void dummyAtSync(void);
 
   /// return a list of migratables in this local record
