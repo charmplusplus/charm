@@ -1841,10 +1841,19 @@ inline void _ncpyAckHandler(ncpyHandlerMsg *msg) {
 
 /***************************** Zerocopy PUP Support ****************************/
 
+// The location manager that issued an element's gets: it outlives them, since
+// the destroy of its last array aborts while they are pending (CkArray::ckDestroy)
+static CkLocMgr *zcPupLocMgr(const zcPupPendingRgetsMsg *ref) {
+  CkLocMgr *mgr = CProxy_CkLocMgr(ref->locMgrId).ckLocalBranch();
+  CkAssert(mgr != nullptr);
+  return mgr;
+}
+
 #if CMK_SMP
 // Executed on the worker thread to enqueue all buffered messages after Rgets complete
 void _zcpyPupCompleteHandler(zcPupPendingRgetsMsg *msg) {
-  CProxy_CkLocMgr(msg->locMgrId).ckLocalBranch()->processAfterActiveRgetsCompleted(msg->id);
+  QdProcess(1);  // created when sent (zcPupGetCompleted)
+  zcPupLocMgr(msg)->processAfterActiveRgetsCompleted(msg->id);
   CmiFree(msg);
 }
 #endif
@@ -1869,14 +1878,17 @@ void zcPupGetCompleted(NcpyOperationInfo *info) {
       if(counter == 0) {
 
 #if CMK_SMP
-        // Send a message to all PEs on this node to handle all buffered messages
+        // Send a message to all PEs on this node to handle all buffered messages.
+        // Counted for quiescence, as the gets were: quiescence finds no element
+        // between its gets and its arrival (cell M124 zcPupWindow)
         CmiSetHandler(ref, zcpy_pup_complete_handler_idx);
+        QdCreate(1);
         CmiSyncSend(ref->pe,
                     sizeof(zcPupPendingRgetsMsg),
                     (char *)ref);
 #else
         // On worker thread, handle all buffered messages
-        CProxy_CkLocMgr(ref->locMgrId).ckLocalBranch()->processAfterActiveRgetsCompleted(ref->id);
+        zcPupLocMgr(ref)->processAfterActiveRgetsCompleted(ref->id);
 #endif
         CmiFree(ref);
       }
