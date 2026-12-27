@@ -108,7 +108,9 @@ resume_once's `twicesolo` runs that case under all three (TreeLB:
 the epoch of the step another PE started, which is above this PE's `curEpoch`
 after `reset()` (`curKickEpoch`); a late kick of the step that just ended
 carries an epoch no greater than `curEpoch` and is ignored.
-load_balancing/resume_recheck runs the early releases under TreeLB.
+load_balancing/resume_recheck runs the early releases under TreeLB, with a
+recorded kick (`destroy`, `bound`) and with a client that joined the next step
+early (`ahead`).
 
 On a GPU build `ResumeFromSyncHelper` also leaves joined an element whose move
 this step ordered, with
@@ -170,12 +172,14 @@ arrays bound to it share) from its creation, or from an array's
 `beginInserting()` (`CkLocMgr::startInserting`, which an in-memory rollback
 also calls for every manager), until that array's `doneInserting()` reaches
 the PE; and from each fire of the PE's barrier until the PE's resume (its
-begin and end receivers). The two intervals overlap on the one flag: the end
-receiver at the PE's resume releases an insertion registration taken during
-the step (a manager created, or a `beginInserting()`, during the step), so the
-PE can fire the next step while that array is still inserting. That is a known
-limit, outside the manual's rule (M13); removing the location managers'
-per-step registration, planned for `next`, closes it. A manager deleted while
+begin and end receivers). The two intervals overlap on the one flag, so an
+end receiver releases an insertion registration it did not take: that of a
+manager created during a step, or of a `beginInserting()` during a step, and
+at the resume of a `CkStartLB` or manual step that of any manager. A PE can
+then fire the next step while such an array is still inserting. That is a
+known limit, outside the manual's rule (insertions and AtSync do not
+interleave, M13); removing the location managers' per-step registration,
+planned for `next`, closes it. A manager deleted while
 it holds one, when the last array of the manager is destroyed on the PE before
 that `doneInserting()` or during a step there, releases it in
 `LBDatabase::UnregisterOM`. If it was the
