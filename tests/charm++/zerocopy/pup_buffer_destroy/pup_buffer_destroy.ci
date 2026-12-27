@@ -35,7 +35,7 @@ mainmodule pup_buffer_destroy {
 
   array [1D] A {
     entry A(int tag);
-    entry A();  // create-bound: B's element, demand-created
+    entry A();  // create-bound: the element of B, demand-created
     entry [createhere] void born();
     entry void move(int pe);
     entry void step();
