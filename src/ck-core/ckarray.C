@@ -489,6 +489,24 @@ int ArrayElement::getRedNo(void) const
 // cleanup of the associated location record from CkLocMgr.
 void ArrayElement::ckDestroy(void)
 {
+  // Its migration's zero-copy pup gets pending here, its arrival not begun: a
+  // message to it waits for them, but a direct call does not. The gets may
+  // still write into its buffers, and the deletion may remove the record their
+  // completion needs (cell M124 zcPupWindow). They are counted per id, for
+  // every element of a bound record (#4415).
+  CkLocMgr* mgr = thisArray->getLocMgr();
+  const CmiUInt8 id = CkMigratable::ckGetID();
+  if (!mgr->bufferedActiveRgetMsgs.empty() && mgr->bufferedActiveRgetMsgs.count(id) != 0 &&
+      mgr->zcPupArrivalsBegun.count(id) == 0)
+  {
+    char d[128];
+    ::CkAbort("ckDestroy of %s (%s) on PE %d by a direct call ([inline] or [local] entry method, ckLocal(), an "
+              "inline callback, TRAM's local delivery; ckDestroyLater from one) while its migration's zero-copy "
+              "pup data is still arriving here: the gets may still write into its buffers, and the deletion may "
+              "remove the location record that the arrival needs [combo M124]. Delete it by a message "
+              "(proxy[index].ckDestroy(), which waits for the data), or from its ckJustMigrated on\n",
+              CkDescribeObject(this, d, sizeof(d)), _chareTable[ckGetChareType()]->name, CkMyPe());
+  }
   CK_ARRAYLISTENER_LOOP(thisArray->listeners, l->ckElementDied(this));
   if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDeleted(this);
   CkPostElementDestroyed(this, thisArray->isDestroying);  // a post transfer in flight aborts

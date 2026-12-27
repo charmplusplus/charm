@@ -748,6 +748,9 @@ private:
 
 public:
   MsgBuffer bufferedActiveRgetMsgs;
+  // Ids of bufferedActiveRgetMsgs whose arrival work has begun
+  // (processAfterActiveRgetsCompleted; cell M124 zcPupWindow)
+  std::unordered_set<CmiUInt8> zcPupArrivalsBegun;
 
   CkLocMgr(CkArrayOptions opts);
   CkLocMgr(CkMigrateMessage* m);

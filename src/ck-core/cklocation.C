@@ -4333,6 +4333,9 @@ static void persistentArrived(CkLocRec* rec)
 // Used to handle messages that were buffered because of active rgets in progress
 void CkLocMgr::processAfterActiveRgetsCompleted(CmiUInt8 id)
 {
+  // the data has landed: a deletion or a migration from ckJustMigrated on is
+  // allowed (cell M124 zcPupWindow)
+  zcPupArrivalsBegun.insert(id);
   // The migration finishes now that the element's zero-copy buffers are filled
   CkMigrationFinished();
   CkLocRec* myLocRec = elementNrec(id);
@@ -4350,6 +4353,7 @@ void CkLocMgr::processAfterActiveRgetsCompleted(CmiUInt8 id)
 #endif
 
   // Deliver buffered messages to the elements that were waiting on rgets
+  zcPupArrivalsBegun.erase(id);
   auto iter = bufferedActiveRgetMsgs.find(id);
   if (iter != bufferedActiveRgetMsgs.end())
   {
