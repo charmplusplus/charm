@@ -86,12 +86,19 @@ every client of the PE joined it before the PE's resume, so that the resume
 hands none back: `CkSyncBarrier::resumeClients` calls the end receivers before
 the client loop, where each array's location manager releases its
 registration (`LBDatabase::DoneRegisteringObjects`), and the PE's last release
-calls `turnOn`, which calls `checkBarrier`. `CentralLB` and `DistBaseLB` hold
-an anonymous registration from the step's statistics until after the client
-loop (`CentralLB::CheckMigrationComplete`, `DistBaseLB::ResumeClients`), so
-their release is the last; under TreeLB and HybridBaseLB, in a CentralLB step
-that skips balancing, and in a step with no balancer it is the location
-managers', before the loop. resume_once's `twicesolo` runs that case under all three.
+calls `turnOn`, which calls `checkBarrier`; `resumeClients` then calls
+`checkBarrier` itself, before the loop, which attempts the fire also when the
+PE's last registration was released earlier in the step (its location managers
+deleted, or an array bound to one created there or given its
+`doneInserting()`), so that a kick recorded during the step is acted on.
+`CentralLB` and `DistBaseLB` hold an anonymous registration from the step's
+statistics until after the client loop (`CentralLB::CheckMigrationComplete`,
+`DistBaseLB::ResumeClients`), so `checkBarrier` returns at once there and
+their release is the attempt; under TreeLB and HybridBaseLB, in a CentralLB
+step that skips balancing, and in a step with no balancer the attempt is
+`resumeClients`', before the loop. resume_once's `twicesolo` runs that case
+under all three, and load_balancing/resume_recheck the early releases under
+TreeLB.
 
 On a GPU build `ResumeFromSyncHelper` also leaves joined an element whose move
 this step ordered, with
@@ -165,8 +172,7 @@ that `doneInserting()` or during a step there, releases it in
 PE's last, the barrier is turned on and, unless a step is in flight there, its
 check is sent to the PE (`CkSyncBarrier::turnOnFromScheduler`), so the
 barrier's receivers do not run inside the destruction (during a step the PE's
-resume is what checks again; see M126's second limit, under TreeLB and
-HybridBaseLB); without
+resume checks again, `CkSyncBarrier::resumeClients`, above); without
 the release the PE's barrier stays off and the
 PE fires no later step. load_balancing/array_destroy runs both cases, and a
 series of deletions of which only the last may start the step (`held`). A
