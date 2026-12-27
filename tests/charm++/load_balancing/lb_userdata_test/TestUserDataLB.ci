@@ -1,10 +1,19 @@
 module TestUserDataLB {
 
 extern module CentralLB;
+extern module HybridBaseLB;
 initnode void lbinit(void);
 
 group [migratable] TestUserDataLB : CentralLB {
   entry void TestUserDataLB(const CkLBOptions &);  
+};
+
+group [migratable] TestNoSlotsLB : CentralLB {
+  entry void TestNoSlotsLB(const CkLBOptions &);
+};
+
+group [migratable] TestHybridUserDataLB : HybridBaseLB {
+  entry void TestHybridUserDataLB(const CkLBOptions &);
 };
 
 };

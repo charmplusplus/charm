@@ -214,6 +214,8 @@ void CentralLB::FuturePredictor(BaseLB::LDStats* stats) {
     // not yet ready to create the model, just store the relevant statistic
     predicted_model->collection[predicted_model->start_stats].n_migrateobjs = stats->n_migrateobjs;
     predicted_model->collection[predicted_model->start_stats].objData = stats->objData;
+    for (auto& od : predicted_model->collection[predicted_model->start_stats].objData)
+      od.userData = nullptr;  // the records go with stats at the step's end
     predicted_model->collection[predicted_model->start_stats].commData = stats->commData;
     ++predicted_model->cur_stats;
     ++predicted_model->start_stats;
@@ -270,6 +272,8 @@ void CentralLB::FuturePredictor(BaseLB::LDStats* stats) {
 
       predicted_model->collection[predicted_model->start_stats].n_migrateobjs = stats->n_migrateobjs;
       predicted_model->collection[predicted_model->start_stats].objData = stats->objData;
+      for (auto& od : predicted_model->collection[predicted_model->start_stats].objData)
+        od.userData = nullptr;  // the records go with stats at the step's end
       predicted_model->collection[predicted_model->start_stats].commData = stats->commData;
       ++predicted_model->start_stats;      
 

@@ -188,7 +188,7 @@ CLBStatsMsg* HybridBaseLB::AssembleStats()
 
   msg->objData.clear();
   msg->objData.resize(osz);
-  lbmgr->GetObjData(msg->objData.data());
+  lbmgr->GetObjData(msg->objData.data(), &msg->userData);
   // After GetObjData: an element's predictLBLoad may send, adding a record.
   msg->commData.clear();
   msg->commData.resize(lbmgr->GetCommDataSz());
@@ -308,6 +308,8 @@ void HybridBaseLB::buildStats(int atlevel)
      statsData->from_proc.insert(statsData->from_proc.end(), msg->objData.size(), NeighborIndex(pe, atlevel));
      statsData->to_proc.insert(statsData->to_proc.end(), msg->objData.size(), NeighborIndex(pe, atlevel));
      statsData->objData.insert(statsData->objData.end(), msg->objData.begin(), msg->objData.end());
+     if (msg->userData.recordSize() > 0)
+       statsData->userDataBuffers.push_back(std::move(msg->userData));
      nobj += msg->objData.size();
 
      statsData->commData.insert(statsData->commData.end(), msg->commData.begin(), msg->commData.end());
@@ -497,7 +499,9 @@ void HybridBaseLB::Loadbalancing(int atlevel)
         // comm data
         std::vector<LDCommData> comms;
 //        collectCommData(i, comms, atlevel);
-        thisProxy[tope].ObjMigrated(statsData->objData[i], comms, comms.size(), atlevel-1);
+        thisProxy[tope].ObjMigrated(statsData->objData[i],
+                                    LBGatherUserData(&statsData->objData[i], 1), comms,
+                                    comms.size(), atlevel-1);
       }
     }
   }
@@ -567,7 +571,9 @@ void HybridBaseLB::ReceiveMigration(LBMigrateMsg *msg)
             collectCommData(obj, comms, atlevel);
 	    if (move.to_pe != -1) {
               // this object migrates to another PE of the parent domain
-              thisProxy[move.to_pe].ObjMigrated(statsData->objData[obj], comms, comms.size(), atlevel);
+              thisProxy[move.to_pe].ObjMigrated(statsData->objData[obj],
+                                                LBGatherUserData(&statsData->objData[obj], 1),
+                                                comms, comms.size(), atlevel);
             }
             lData->outObjs.push_back(MigrationRecord(move.obj, lData->children[statsData->from_proc[obj]], -1));
             statsData->removeObject(obj);
@@ -651,7 +657,8 @@ void HybridBaseLB::ReceiveVectorMigration(LBVectorMigrateMsg *msg)
       if (_lb_args.debug()>1)
         CkPrintf("[%d] sending %d objects to %d at %f.\n", CkMyPe(), count, toPe, CkWallTimer());
       if (objs.size() > 0)
-        thisProxy[toPe].ObjsMigrated(objs, objs.size(), comms, comms.size(), atlevel);
+        thisProxy[toPe].ObjsMigrated(objs, objs.size(), LBGatherUserData(objs.data(), objs.size()),
+                                     comms, comms.size(), atlevel);
       thisProxy[toPe].TotalObjMigrated(count, atlevel);
     }
     else if (move.to_pe == CkMyPe()) {
@@ -704,13 +711,17 @@ void HybridBaseLB::CreateMigrationOutObjs(int atlevel, LDStats* stats,
 
 // objects arrives with only objdata
 void HybridBaseLB::ObjsMigrated(std::vector<LDObjData>&& datas, int m,
-    std::vector<LDCommData>&& cdata, int n, int atlevel)
+    std::vector<char>&& records, std::vector<LDCommData>&& cdata, int n, int atlevel)
 {
   int i;
   LevelData *lData = levelData[atlevel];
   LDStats *statsData = lData->statsData;
 
   if (statsData != NULL) {
+    // The objects' user data records, kept with the level's statistics.
+    LBUserDataBuffer buf;
+    buf.adopt(std::move(records), datas.data(), m);
+    if (buf.recordSize() > 0) statsData->userDataBuffers.push_back(std::move(buf));
     for (i=0; i<m; i++)
     {
       // copy into LDStats
@@ -817,12 +828,17 @@ void HybridBaseLB::collectCommData(int objIdx, std::vector<LDCommData> &comms, i
 }
 
 // an object arrives with only objdata
-void HybridBaseLB::ObjMigrated(LDObjData data, std::vector<LDCommData>&& cdata, int n, int atlevel)
+void HybridBaseLB::ObjMigrated(LDObjData data, std::vector<char>&& record,
+                               std::vector<LDCommData>&& cdata, int n, int atlevel)
 {
   LevelData *lData = levelData[atlevel];
   LDStats *statsData = lData->statsData;
 
   if (statsData != NULL) {
+    // The object's user data record, kept with the level's statistics.
+    LBUserDataBuffer buf;
+    buf.adopt(std::move(record), &data, 1);
+    if (buf.recordSize() > 0) statsData->userDataBuffers.push_back(std::move(buf));
     // copy into LDStats
     statsData->objData.push_back(data);
     if (data.migratable) statsData->n_migrateobjs++;

@@ -122,6 +122,9 @@ public:
 
     int n_migrateobjs;		// total number of migratable objects
     std::vector<LDObjData> objData;	// LDObjData and LDCommData defined in lbdb.h
+    // The user data records objData point into: one buffer per statistics
+    // message deposited, or one read from a dump.
+    std::vector<LBUserDataBuffer> userDataBuffers;
     std::vector<int> from_proc;	// current pe an object is on
     std::vector<int> to_proc;		// new pe you want the object to be on
 
@@ -157,6 +160,7 @@ public:
     void clear() {
       n_migrateobjs = 0;
       objData.clear();
+      userDataBuffers.clear();
       commData.clear();
       from_proc.clear();
       to_proc.clear();
