@@ -174,8 +174,9 @@ Since beta1:
   resumed once, at the end of the step it joined. An element inserted
   from another element's ResumeFromSync on the same PE no longer
   receives a ResumeFromSync before its first AtSync (#4652; test:
-  load_balancing/resume_once). An array destroyed on a PE during a
-  load-balancing step there, or before its doneInserting() reached the
+  load_balancing/resume_once). The last array of a location manager
+  (an array with no bound arrays left), destroyed on a PE during a
+  load-balancing step there or before its doneInserting() reached the
   PE, no longer leaves that PE's AtSync barrier off, which hung every
   later step (test: load_balancing/array_destroy).
 

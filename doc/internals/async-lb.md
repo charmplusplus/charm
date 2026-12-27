@@ -148,14 +148,22 @@ The framework is one step at a time: CentralLB and DistBaseLB both hold the
 AtSync barrier off (`RegisteringObjects`) from the start of a step until its
 clients are resumed, so an element still running cannot start the next step.
 
-Each array's location manager holds a registration from its creation until its
-array's `doneInserting()` reaches the PE, and from each fire of the PE's
-barrier until the PE's resume (its begin and end receivers). A location manager
-deleted while it holds one (its array destroyed on the PE before that
-`doneInserting()`, or during a step there) releases it in
-`LBDatabase::UnregisterOM`, which calls `turnOn` if it was the PE's last;
-otherwise the PE's barrier stays off and the PE fires no later step.
-load_balancing/array_destroy runs both cases.
+A location manager holds a registration (one flag per manager, which the
+arrays bound to it share) from its creation, or from an array's
+`beginInserting()` (`CkLocMgr::startInserting`, which an in-memory rollback
+also calls for every manager), until that array's `doneInserting()` reaches
+the PE; and from each fire of the PE's barrier until the PE's resume (its
+begin and end receivers). A manager deleted while it holds one, when the last
+array of the manager is destroyed on the PE before that `doneInserting()` or
+during a step there, releases it in `LBDatabase::UnregisterOM`. If it was the
+PE's last, the barrier is turned on and its check is sent to the PE
+(`CkSyncBarrier::turnOnFromScheduler`), so the barrier's receivers do not run
+inside the destruction; without the release the PE's barrier stays off and the
+PE fires no later step. load_balancing/array_destroy runs both cases, and a
+series of deletions of which only the last may start the step (`held`). A
+bound array destroyed between its `beginInserting()` and `doneInserting()`
+while another array of its manager lives on is not covered: the manager is
+not deleted, and the registration stays.
 
 Under `+LBAsync`, `CkLocRec::recvMigrate` does not pack the element inline in
 the decision loop: it enters the move in the PE's table of posted moves
