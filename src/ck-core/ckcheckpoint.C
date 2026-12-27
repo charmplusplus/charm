@@ -677,7 +677,8 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
       tmpInfo[i].name = _chareTable[ent.getcIdx()]->name;
       //CkPrintf("[%d] CkPupPerPlaceData: %s group %s \n", CkMyPe(), p.typeString(), tmpInfo[i].name);
 
-      if(tmpInfo[i].MigCtor==-1) {
+      // a destroyed group is saved as not present and needs none
+      if (tmpInfo[i].present && tmpInfo[i].MigCtor == -1) {
         CkAbort("(Node)Group %s needs a migration constructor and PUP'er routine for restart.\n", tmpInfo[i].name.c_str());
       }
     }

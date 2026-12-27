@@ -10067,6 +10067,15 @@ the programmer should write a PUP routine for the mainchares and
 declare them as ``[migratable]`` in the .ci file, just as in the case
 of group and nodegroup.
 
+A group that is not ``[migratable]`` and was deleted on every PE before
+the checkpoint is skipped, and the restart does not create it. CkIO
+deletes such a group of its own when a read session is closed
+(``Ck::IO::closeReadSession``), and the session's callback may arrive
+before every PE has deleted it: start a checkpoint after a closed read
+session at quiescence, or a PE that still has the group aborts with
+``(Node)Group ... needs a migration constructor and PUP'er routine for
+restart``. CkIO files must also be closed before a checkpoint.
+
 Variables marked as readonly are automatically checkpointed and
 restored by the runtime system, so user PUP routines do not need to
 explicitly handle them.

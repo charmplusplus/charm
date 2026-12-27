@@ -219,6 +219,7 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | post API x disk ckpt | not cons., unchecked P7 | general rule: checkpoint when no message is in flight | ckdyn (sequential phases) | yes |
 | mem ckpt x migration since ckpt | refused P9 | `ckmemcheckpoint.C` | memckpt_rollback testrestriction | syncft |
 | mem ckpt x a whole array destroyed before the checkpoint (`CkArray::ckDestroy`; its location manager is destroyed with its last array) | supported M127 | the checkpoint's pack and the rollback's restart chain skip a group table entry that `~IrrGroup` set to NULL (`CKLOCMGR_LOOP` in `ckcheckpoint.h`, `CkMemCheckPT::resetReductionMgr`; [memckpt.md](memckpt.md), The restart chain). The array must be destroyed on every PE before the checkpoint starts (start it at quiescence after `ckDestroy`, for example; manual, "Rollback"): a PE that packs first counts the deletions afterwards and refuses the rollback (P9). An array with elements destroyed between the checkpoint and the rollback is refused as a deletion (P9), a bound array too (`CkArray::ckDestroy` counts its elements, whose records the surviving array keeps) | memckpt_rollback `-destroyarray` (created before the workers, so its NULL entries come first; 1 and 4 PEs; 1 and 2 processes); testrestriction `-destroybound`, `-destroyafter` | syncft |
+| disk ckpt x a group deleted on every PE before the checkpoint, whose class has no migration constructor (CkIO's `ReadAssembler`, deleted by `closeReadSession`) | supported M128 | `CkPupPerPlaceData` (`ckcheckpoint.C`) writes the group as absent and asks for a migration constructor only for a group that exists; the restart does not create it ([memckpt.md](memckpt.md), Groups). Manual, "Checkpoint/Restart": after `closeReadSession`, start the checkpoint at quiescence (the session's callback can arrive before every PE has deleted the group) | `ckpt_restart`: ckpt_ckio `+p2` checkpoint after a closed CkIO read session, restart `+p2` and `+p4` (1 process, and 2 processes in CI's `TESTRUN_PROCS=2` pass) | yes |
 | pers. channels x CkLoop | not cons., unchecked P15 | a handle used on a helper PE that did not create it sends an ordinary message and prints nothing | none | no |
 | own balancer x `+balancer` | not cons., unchecked P16 | both run, at alternate steps | none | no |
 | reconverse no-op rescale x several PEs per process, `+ipc`, `+randomized_msgq`, `+partitions`, LCW, shmem pool | refused P14 | reconverse `CmiRescaleRefusal()`, at startup (exit status 1), and again at a request or an order | reconverse ctest rescale_noop-refuse-*; `rescale`: two PEs in one process, `+randomized_msgq` | yes, shrinkexpand |
@@ -355,6 +356,7 @@ One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M4
 | M92 | boundDestroyMigrating |
 | M119 | resumedEpochJoin |
 | M127 | memCkptDestroyedArray |
+| M128 | diskCkptDestroyedGroup |
 | P1 | deviceRegionLocal |
 | P2 | regionsDiskCkpt |
 | P3 | migrateMeRegions |

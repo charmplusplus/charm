@@ -345,3 +345,17 @@ waiting post messages need from a `CkStartQD` callback; zerocopy-post.md,
 Checkpoint), and prints one line after 10 s.
 Quiescence detection would also work, but it would deliver the program's
 own `CkStartQD` callbacks at the checkpoint.
+
+### Groups
+
+`CkPupPerPlaceData` (`ckcheckpoint.C`) writes, for every entry of the
+PE's group table, the group id, whether the group exists on the PE, and
+its class's migration constructor and name, then the state of each group
+that exists. Only a group that exists needs a migration constructor
+(`[migratable]`); the checkpoint aborts for one that has none. A group
+deleted on the PE before the checkpoint has a NULL entry (`~IrrGroup`),
+is written as absent, and is not created by the restart: an array's
+managers after `CkArray::ckDestroy`, or CkIO's `ReadAssembler`, which is
+not `[migratable]` and which `closeReadSession` deletes on every PE.
+`tests/charm++/ckpt_restart` (`ckpt_ckio`) checkpoints after a closed CkIO
+read session and restarts on the same and on more PEs.
