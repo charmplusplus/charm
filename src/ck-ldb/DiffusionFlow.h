@@ -8,15 +8,16 @@
 #include <algorithm>
 #include <vector>
 
-// The most rounds a step runs on at most 16 processes.
+// The most rounds a pass runs on at most 16 processes (a step runs up to
+// +LBDiffusionPasses passes).
 inline int diffusionIterations() { return 40; }
 
-// The most rounds a step may run on any number of processes. Each round is
+// The most rounds a pass may run on any number of processes. Each round is
 // two neighbour exchanges and a pass up and down the tree of processes, so
 // this bounds the rounds' cost.
 inline int diffusionRoundBudget() { return 200; }
 
-// The most rounds a step runs on numProcs processes: 40, or 10 x log2 of the
+// The most rounds a pass runs on numProcs processes: 40, or 10 x log2 of the
 // process count above that (60 at 64 processes, 90 at 512, 120 at 4,096),
 // never more than diffusionRoundBudget().
 inline int diffusionRoundCap(int numProcs)
@@ -50,18 +51,18 @@ inline bool diffusionRoundsDone(double maxChange, double maxLevel, double minImb
 // nothing: the target decides when a process stops, not which neighbours
 // receive.
 //
-//   myLoad           the process's load at the start of the step
+//   myLoad           the process's load at the start of the pass
 //   myPseudoLoad     its notional load after the rounds so far
 //   minImbalance     the floor, a fraction of the mean process load
 //   beta             second-order momentum in [1, 2); 1.0 is first order
 //   loadNeighbors    each neighbour's notional load this round
 //   flowAdjacent     per neighbour, whether load may flow to it; empty: all
-//   toSendLoad       flow planned to each neighbour so far this step, signed
+//   toSendLoad       flow planned to each neighbour so far this pass, signed
 //   prevRoundToSend  last round's flow to each neighbour
 //   thisRoundToSend  OUT: this round's flow to each neighbour, >= 0
 //   globalAvgLoad    the mean process load over the job; <= 0: nothing moves
 //
-// A process sends only what it held at the start of the step: the round's
+// A process sends only what it held at the start of the pass: the round's
 // flows are scaled down to what it has not yet planned to send. The caller
 // adds thisRoundToSend to toSendLoad, keeps it as prevRoundToSend, subtracts
 // its sum from myPseudoLoad and tells each neighbour its share.

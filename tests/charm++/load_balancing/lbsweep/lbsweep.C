@@ -79,9 +79,17 @@
 //
 // -graphcheck 1 checks DiffusionLB's graph builder (diffusionBuildGraph, in
 // DiffusionGraph.h) on PE 0 on fixed inputs, and exits without balancing.
+// -selectcheck 1 does the same for its selection between processes
+// (diffusionPlannedLoads and MetricComm, in DiffusionMetric.h): an object goes
+// to a neighbour only when the move lowers the larger of the two planned loads.
 // -withincheck 1 does the same for its placement within a process
 // (diffusionWithinAllocate, in DiffusionWithin.h): an object moves to another
 // PE of its process only when the move lowers the larger of the two PEs' loads.
+// -passcheck 1 does the same for the verdict after each of its passes
+// (diffusionPassVerdict, in DiffusionPasses.h): which rule stops the step and
+// which pass it keeps.
+//
+// Every step also checks that no element migrated more than once.
 //
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
@@ -167,11 +175,14 @@
 //       [-availnone 0] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
 //       [-skew 0] [-blockweights 1/1] [-inprocess 0] [-ghosts 1|0|2] [-grid X] [-noise f]
-//       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-withincheck 1] [-trigger 1]
+//       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-selectcheck 1]
+//       [-withincheck 1] [-passcheck 1] [-trigger 1]
 //       +balancer GreedyLB
 #include "lbsweep.decl.h"
 
 #include "DiffusionGraph.h"
+#include "DiffusionPasses.h"
+#include "DiffusionSelect.h"
 #include "DiffusionWithin.h"
 #if CMK_GPU
 #include "hapi.h"
@@ -450,6 +461,112 @@ static int diffusionGraphCheck()
   return bad;
 }
 
+// One selection of -selectcheck: n objects of the given loads that
+// communicate with no other object of the process, the quotas, the planned
+// loads and the bytes each object sends each neighbour (ext[n][i]; empty:
+// none); returns the moves.
+static std::vector<DiffusionMove> selectCase(const std::vector<double>& loads,
+                                             const std::vector<double>& quota,
+                                             const DiffusionPlannedLoads& planned,
+                                             const std::vector<std::vector<double>>& ext = {})
+{
+  std::vector<DiffusionObj> objs(loads.size());
+  for (size_t i = 0; i < loads.size(); i++)
+  {
+    objs[i].load = objs[i].host = loads[i];
+    objs[i].migratable = true;
+  }
+  DiffusionCommGraph comm;
+  comm.reset((int)objs.size(), (int)quota.size());
+  for (size_t n = 0; n < ext.size() && n < comm.externalBytes.size(); n++)
+    for (size_t i = 0; i < ext[n].size() && i < objs.size(); i++) comm.externalBytes[n][i] = ext[n][i];
+  MetricComm metric(objs, comm, quota, planned, nullptr, DIFF_TIER_INTRA_PROCESS,
+                    std::vector<DiffusionTier>(quota.size(), DIFF_TIER_INTER_NODE));
+  double remaining = 0.0, shed = 0.0;
+  for (double q : quota)
+    if (q > 0.0) remaining += q;
+  std::vector<DiffusionMove> moves;
+  bool capReached = false;
+  diffusionSelectMoves(metric, objs, quota, remaining, 1e30, moves, shed, capReached);
+  return moves;
+}
+
+// The cases of -selectcheck 1. Each one but the planned loads of the valley
+// fails without the improvement check.
+static int diffusionSelectCheck()
+{
+  int bad = 0;
+  auto expect = [&](const char* name, bool ok) {
+    if (!ok) { CkPrintf("lbsweep: select check %s failed\n", name); bad++; }
+  };
+  // The room shrinks as objects go: a process of load 8, a neighbour planned
+  // at 8 with 3 from this process (5 without it), quota 3, objects of 1. After
+  // one move 7 against 6; a second would leave 6 against 7. One goes (3
+  // without the check, or without the take updating the two loads).
+  {
+    const DiffusionPlannedLoads p = diffusionPlannedLoads(8.0, {3.0}, {8.0});
+    const std::vector<DiffusionMove> m = selectCase(std::vector<double>(8, 1.0), {3.0}, p);
+    expect("the room shrinks as objects go", m.size() == 1);
+  }
+  // A candidate above the room and one below it: objects 1.0 (index 0) and
+  // 0.4, quota 1.1, the neighbour planned at 7.5 without this process against
+  // 8, room 0.5. Only object 1 may go (object 0 when only the scan for the
+  // heaviest candidate applies the check).
+  {
+    const DiffusionPlannedLoads p = diffusionPlannedLoads(8.0, {1.1}, {8.6});
+    const std::vector<DiffusionMove> m = selectCase({1.0, 0.4}, {1.1}, p);
+    expect("a candidate above the room is not chosen", m.size() == 1 && m[0].obj == 1);
+  }
+  // The same, with object 0 on the boundary with the neighbour (it sends it
+  // 100 bytes): a seed must be on the boundary when a candidate is, and object
+  // 0 is no candidate, so object 1 still goes. A boundary test that counts
+  // object 0 as a candidate leaves the neighbour with nothing.
+  {
+    const DiffusionPlannedLoads p = diffusionPlannedLoads(8.0, {1.1}, {8.6});
+    const std::vector<DiffusionMove> m = selectCase({1.0, 0.4}, {1.1}, p, {{100.0, 0.0}});
+    expect("a boundary object above the room does not set the seed rule",
+           m.size() == 1 && m[0].obj == 1);
+  }
+  // Ties: the neighbour at 7.0 without this process, against 8, and an
+  // object of 1 that fits the quota; it would leave the neighbour at 8, so
+  // nothing goes. Exact: quotas 0.6 and 0.5 concentrated into 1.1 for the
+  // first neighbour, planned at 7.6 (7.6 - 0.6 is 7 in doubles). Rounded:
+  // quota 1.2 and the neighbour planned at 8.2, where 8.2 - 1.2 is
+  // 6.999999999999999 in doubles and the room 1.0000000000000009; only the
+  // margin refuses it.
+  {
+    const std::vector<double> toSend = {0.6, 0.5};
+    const std::vector<double> quota = diffusionConcentrateQuotas(toSend, 1.0);
+    const DiffusionPlannedLoads p = diffusionPlannedLoads(8.0, toSend, {7.6, 7.5});
+    expect("an exact tie: no move", selectCase(std::vector<double>(8, 1.0), quota, p).empty());
+    const DiffusionPlannedLoads r = diffusionPlannedLoads(8.0, {1.2}, {8.2});
+    expect("a tie rounded in favour of the move: no move",
+           selectCase(std::vector<double>(8, 1.0), {1.2}, r).empty());
+  }
+  // The valley of 4.5, 12 and 12 on the graph 1-0-2, from process 1: the
+  // rounds send 3.75 to process 0, which sends 1.25 back in the last round,
+  // so the quota is 2.5 and process 0 ends planned at 9.5. Without process
+  // 1's flow process 0 is at 7, so the room is 5 and two objects of 1 go
+  // (12 against 7, 11 against 8, then the quota stops it). The neighbour's
+  // load at the start of the last round, 12, less the quota would give 9.5
+  // and one move.
+  {
+    const DiffusionPlannedLoads p = diffusionPlannedLoads(12.0, {2.5}, {9.5});
+    expect("the valley: planned loads", p.sender == 12.0 && p.receiver.size() == 1 &&
+                                             p.receiver[0] == 7.0);
+    const std::vector<DiffusionMove> m =
+        selectCase(std::vector<double>(12, 1.0), diffusionConcentrateQuotas({2.5}, 1.0), p);
+    expect("the valley: two moves", m.size() == 2);
+  }
+  // A process in the middle of a chain counts the flow it receives: load 10,
+  // 2 to neighbour 0 and 1.5 and 0.5 from neighbours 1 and 2.
+  {
+    const DiffusionPlannedLoads p = diffusionPlannedLoads(10.0, {2.0, -1.5, -0.5}, {9.0, 6.0, 7.0});
+    expect("the inflow", p.sender == 12.0 && p.receiver == std::vector<double>({7.0, 7.5, 7.5}));
+  }
+  return bad;
+}
+
 // The cases of -withincheck 1.
 static int diffusionWithinCheck()
 {
@@ -479,11 +596,88 @@ static int diffusionWithinCheck()
   return bad;
 }
 
+// The cases of -passcheck 1: the plans after successive passes (the largest
+// load, the cut, the objects moved; entry 0 the start), mean 1, so the target
+// at a floor of 0.10 is 1.1. Each case runs the verdict after every pass in
+// turn and checks the pass that stops the step, its rule and the pass kept.
+static int diffusionPassCheck()
+{
+  int bad = 0;
+  auto expect = [&](const char* name, bool ok) {
+    if (!ok) { CkPrintf("lbsweep: pass check %s failed\n", name); bad++; }
+  };
+  const double target = 1.0 * (1.0 + 0.10);
+  // Runs the verdicts over rows {maxLoad, cut, moved} with cap passes; true
+  // when the step stops after pass `stopAt` with `rule`, keeping pass `keep`
+  // (stopAt 0: no row stops it).
+  auto run = [&](std::initializer_list<std::initializer_list<double>> rows, int cap, int stopAt,
+                 const char* rule, int keep) {
+    std::vector<DiffusionPassStats> h;
+    for (const auto& r : rows)
+    {
+      const double* v = r.begin();
+      DiffusionPassStats s;
+      s.maxLoad = v[0];
+      s.cut = v[1];
+      s.moved = v[2];
+      h.push_back(s);
+    }
+    for (int p = 1; p < (int)h.size(); p++)
+    {
+      const DiffusionPassVerdict v = diffusionPassVerdict(h[p - 1], h[p], p, cap, target);
+      if (!v.stop) continue;
+      return p == stopAt && std::string(v.rule) == rule && v.keep == keep &&
+             v.undo == (keep < p);
+    }
+    return stopAt == 0;
+  };
+  // Pass 1 above the target goes on; pass 2 reaches it.
+  expect("the target", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.05, 120, 5}}, 4, 2, "target", 2));
+  // Pass 3 lowers the largest load by less than 0.001 of it: worse, undone.
+  expect("worse", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.25, 112, 5}, {1.2499, 113, 2}}, 4, 3,
+                      "worse", 2));
+  // A pass that leaves the largest load where it was is worse too.
+  expect("no gain", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.3, 108, 4}}, 4, 2, "worse", 1));
+  // A pass that raises the largest load (a relay that received more than it
+  // handed on), even when the next one would lower it further: the step
+  // stops at the rise and keeps the pass before it.
+  expect("a rise, then a fall", run({{1.354, 20000, 0}, {1.265, 20144, 9}, {1.288, 21172, 8},
+                                     {1.155, 21414, 7}, {1.136, 21556, 6}}, 4, 2, "worse", 1));
+  // Pass 2 raises the cut and lowers the largest load by 0.002 of it (above
+  // 0.001, below 0.005): undone.
+  expect("the cut", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.2974, 120, 5}}, 4, 2, "cut", 1));
+  // The same gain with the cut falling, or equal, goes on, to the cap.
+  expect("a gain with a smaller cut", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.2974, 105, 5}}, 2, 2,
+                                          "limit", 2));
+  expect("a gain with an equal cut", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.2974, 110, 5}}, 2, 2,
+                                         "limit", 2));
+  // A pass that reaches the target with the same small gain and a larger cut
+  // is kept: the target comes before the cut rule.
+  expect("the target before the cut", run({{1.5, 100, 0}, {1.103, 110, 10}, {1.0995, 120, 5}}, 4,
+                                          2, "target", 2));
+  // The cap.
+  expect("the cap", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.2, 120, 5}}, 2, 2, "limit", 2));
+  // Pass 1 is never judged against the start: one that leaves the largest
+  // load where it was (an outflow cap reached, say) or raises the cut for
+  // little goes on to pass 2, which is then judged against pass 1.
+  expect("pass 1 not worse", run({{1.5, 100, 0}, {1.5, 100, 3}, {1.3, 110, 4}}, 4, 0, "", 0));
+  expect("pass 1 no gain, pass 2 none", run({{1.5, 100, 0}, {1.5, 100, 3}, {1.5, 100, 4}}, 4, 2,
+                                            "worse", 1));
+  expect("pass 1 cut", run({{1.5, 100, 0}, {1.497, 120, 3}, {1.3, 125, 4}}, 4, 0, "", 0));
+  // A pass that moves nothing stops the step.
+  expect("no move", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.3, 110, 0}}, 4, 2, "nomove", 2));
+  // The start: a pass runs only when a process is above the target.
+  expect("start at the target", !diffusionPassesNeeded(1.1, 1.0, 0.10));
+  expect("start above the target", diffusionPassesNeeded(1.2, 1.0, 0.10));
+  expect("start with no load", !diffusionPassesNeeded(0.0, 0.0, 0.10));
+  return bad;
+}
+
 static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
 
 // Reduction layout: fixed slots, then three blocks of CkNumPes() doubles.
 enum { R_COUNT, R_INDEXSUM, R_BAD, R_MOVED, R_NONMIG_MOVED, R_ROTATE_BAD, R_STAYER_MOVED,
-       R_AVAIL_BAD, R_CROSS_PROCESS, R_RUNTIME_RESUMED, R_FIXED };
+       R_AVAIL_BAD, R_CROSS_PROCESS, R_RUNTIME_RESUMED, R_MOVED_TWICE, R_FIXED };
 static int rBefore() { return R_FIXED; }
 static int rAfter() { return R_FIXED + CkNumPes(); }
 static int rNonmig() { return R_FIXED + 2 * CkNumPes(); }
@@ -509,6 +703,7 @@ class Elem : public CBase_Elem
   int prevPE = -1;
   int bad = 0;
   int runtimeResumes = 0;  // -trigger: calls of ResumeFromSync, which must be none
+  int arrivals = 0;        // migrations into this element since its last report
   std::vector<double> payload;
 
  public:
@@ -534,6 +729,8 @@ class Elem : public CBase_Elem
     p | bad;
     p | runtimeResumes;
     p | payload;
+    p | arrivals;
+    if (p.isUnpacking()) arrivals++;
   }
 
   // The runtime's resume. With -trigger the elements do not use AtSync and
@@ -607,6 +804,8 @@ class Elem : public CBase_Elem
     v[R_MOVED] = moved;
     v[R_CROSS_PROCESS] = moved && CkNodeOf(pe) != CkNodeOf(prevPE);
     v[R_RUNTIME_RESUMED] = runtimeResumes;
+    v[R_MOVED_TWICE] = arrivals > 1;
+    arrivals = 0;
     if (isNonmig(thisIndex))
     {
       v[R_NONMIG_MOVED] = moved;
@@ -787,7 +986,9 @@ class Main : public CBase_Main
     ghosts = 1;
     clusters = 1;
     int graphCheck = 0;
+    int selectCheck = 0;
     int withinCheck = 0;
+    int passCheck = 0;
     gridX = 0;
     noiseFrac = 0.0;
     noiseGroup = 0;
@@ -853,7 +1054,9 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-edges")) edges = atoi(val);
       else if (!strcmp(o, "-clusters")) clusters = atoi(val);
       else if (!strcmp(o, "-graphcheck")) graphCheck = atoi(val);
+      else if (!strcmp(o, "-selectcheck")) selectCheck = atoi(val);
       else if (!strcmp(o, "-withincheck")) withinCheck = atoi(val);
+      else if (!strcmp(o, "-passcheck")) passCheck = atoi(val);
       else if (!strcmp(o, "-trigger")) triggerMode = atoi(val);
       else if (!strcmp(o, "-evacuate"))
       {
@@ -902,11 +1105,27 @@ class Main : public CBase_Main
       CkExit();
       return;
     }
+    if (selectCheck)
+    {
+      const int bad = diffusionSelectCheck();
+      CkPrintf("lbsweep: select check %s\n", bad ? "FAIL" : "PASS");
+      if (bad) CkAbort("lbsweep: DiffusionLB's selection failed %d check(s)\n", bad);
+      CkExit();
+      return;
+    }
     if (withinCheck)
     {
       const int bad = diffusionWithinCheck();
       CkPrintf("lbsweep: within check %s\n", bad ? "FAIL" : "PASS");
       if (bad) CkAbort("lbsweep: diffusionWithinAllocate failed %d check(s)\n", bad);
+      CkExit();
+      return;
+    }
+    if (passCheck)
+    {
+      const int bad = diffusionPassCheck();
+      CkPrintf("lbsweep: pass check %s\n", bad ? "FAIL" : "PASS");
+      if (bad) CkAbort("lbsweep: diffusionPassVerdict failed %d check(s)\n", bad);
       CkExit();
       return;
     }
@@ -1042,6 +1261,12 @@ class Main : public CBase_Main
     }
     if (lround(v[R_RUNTIME_RESUMED]) != 0)
       fail("the runtime resumed an element that does not use AtSync");
+    if (lround(v[R_MOVED_TWICE]) != 0)
+    {
+      snprintf(msg, sizeof(msg), "%ld element(s) migrated more than once in the step",
+               lround(v[R_MOVED_TWICE]));
+      fail(msg);
+    }
 
     double total = 0, maxB = 0, maxA = 0;
     int avail = 0;
