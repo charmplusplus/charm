@@ -42,13 +42,17 @@ $(TARGET)CUDA.o: $(TARGET).cu
 # shared       2 PEs of one device use one stream in turns
 # kernel, sharedkernel   the completion flags are written by a kernel of HAPI's
 # limit        at most 50 kernels of the first line's 80
+# kernellimit  the same, each kernel with its launch although the flag kernels
+#              have launches too
+# lostflag     the limit keeps no flag kernel of the callbacks that are recorded
+#              after the worker's PE did not trace: they get no other's times
 # exit         a kernel that still runs at CkExit, with its callback pending, on
 #              a device that HAPI does not know: complete in the file
 # events and *events   completions by event, not by HAPI's flag (with CUDA older
 #              than 12.8 no line uses flags)
 ON = idleDone busyDone queuedDone againDone
 RUNS = on events threads processes off legacy legacyevents thread threadevents \
-       shared sharedevents kernel sharedkernel limit exit
+       shared sharedevents kernel sharedkernel limit kernellimit lostflag exit
 
 # $(call traced,run,options): one process
 traced = TESTRUN_PROCS=1 $(call run, ./$(TARGET) +gputrace +traceroot out/$(1) $(2) ) > out/$(1).txt
@@ -90,6 +94,13 @@ test: all
 	$(call traced,limit,+p1 +gputracelimit 50)
 	grep "left out its last 30 kernels" out/limit.txt
 	grep "^END 50 " out/limit/$(TARGET).0.gputrace
+	$(call traced,kernellimit,+p1 +gpuflagkernel +gputracelimit 50)
+	$(BY_KERNEL) out/kernellimit.txt
+	grep "^END 50 0 0 0 50 30$$" out/kernellimit/$(TARGET).0.gputrace
+	$(call traced,lostflag,+p2 -untraced +gpuflagkernel +gputracelimit 20)
+	$(BY_KERNEL) out/lostflag.txt
+	grep "^END 20 0 0 0 10 20$$" out/lostflag/$(TARGET).0.gputrace
+	! grep "^DONE" out/lostflag/$(TARGET).0.gputrace | tail -n +2 | grep -v " 0 0 [0-9]*$$"
 	$(call traced,exit,+p1 -exit +gpumap none)
 	grep "^END 1 0 0 0 1 0$$" out/exit/$(TARGET).0.gputrace
 

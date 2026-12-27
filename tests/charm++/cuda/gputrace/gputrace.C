@@ -10,6 +10,9 @@
 //                                    and name it to hapiAddCallback as stream 0
 //   -shared                          a second worker, on PE 0, takes turns with
 //                                    the first on one stream (one device only)
+//   -untraced                        only 20 callbacks while the worker's PE is
+//                                    not tracing and PE 0 is, then 20 while
+//                                    both are
 //   -exit                            only a kernel that still runs at CkExit,
 //                                    with a callback that never does
 #include "hapi.h"
@@ -65,7 +68,7 @@ static Gated& gated() {
 
 struct Main : CBase_Main {
   int step = 0;
-  bool shared = false;
+  bool shared = false, untraced = false;
   CProxy_Worker worker;
 
   Main(CkArgMsg* m) {
@@ -73,6 +76,7 @@ struct Main : CBase_Main {
     streamKind = 0;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-shared")) shared = true;
+      else if (!strcmp(m->argv[i], "-untraced")) untraced = true;
       else if (!strcmp(m->argv[i], "-exit")) atExit = true;
       else if (!strcmp(m->argv[i], "-stream") && i + 1 < m->argc)
         streamKind = strcmp(m->argv[++i], "legacy") ? 2 : 1;
@@ -109,6 +113,12 @@ struct Main : CBase_Main {
     if (shared) {
       if (phase == 0) worker[step % 2].idle();
       else if (phase == 1) worker[step % 2].busy();
+      else CkExit();
+      return;
+    }
+    if (untraced) {
+      if (phase == 0) worker[0].unlogged(first);
+      else if (phase == 1) worker[0].again(first);
       else CkExit();
       return;
     }

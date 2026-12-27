@@ -799,15 +799,17 @@ void hapiInit(char** argv) {
     int& cpv_my_device = CpvAccess(my_device);
     hapiCheck(hapiSetDevice(cpv_my_device));
 
-    hapiGpuTraceInitPe(argv);
-
+    bool flag_kernels = false;
 #ifndef HAPI_CUDA_CALLBACK
     hapiFlagInit(argv);
+    flag_kernels = hapi_flag_kernel;
     // Register polling function to be invoked at every scheduler loop
     CcdCallOnConditionKeep(CcdSCHEDLOOP, (CcdCondFn)hapiPollEvents, NULL);
     if (CpvAccess(hapi_flag_busy) != NULL)
       CcdCallOnConditionKeep(CcdPROCESSOR_STILL_IDLE, (CcdCondFn)hapiIdleYield, NULL);
 #endif
+    // After the flags' test write, which is not the program's.
+    hapiGpuTraceInitPe(argv, flag_kernels);
   }
 
   CmiNodeAllBarrier();

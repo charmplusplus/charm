@@ -18,8 +18,9 @@
 // completions are recorded only while that PE is tracing, as its log is.
 
 // Every PE: reads +gputrace, notes this PE's thread and, after a barrier in it,
-// follows the PE's tracing from now on.
-void hapiGpuTraceInitPe(char** argv);
+// follows the PE's tracing from now on. flagKernels: HAPI writes its completion
+// flags with kernels, whose launches need room beside the program's.
+void hapiGpuTraceInitPe(char** argv, bool flagKernels);
 
 // Whether this process has +gputrace and has not written its file yet.
 bool hapiGpuTraceEnabled();
