@@ -162,7 +162,7 @@ case "${1:-}" in
       -N 2 --ntasks-per-node=16 --exclusive -t 120 -o "$ROOT/logs/cpu-$WEEKLY_RUN-%j.out" "$SELF" cpu
     cpu=$id
     submit_job gpu -A "$GPU_ACCOUNT" -p "$GPU_PARTITION" ${after[@]+"${after[@]}"} \
-      -N 1 --ntasks=2 --cpus-per-task=8 --gres=gpu:2 -t 30 -o "$ROOT/logs/gpu-$WEEKLY_RUN-%j.out" "$SELF" gpu
+      -N 1 --ntasks=2 --cpus-per-task=8 --gres=gpu:2 -t 45 -o "$ROOT/logs/gpu-$WEEKLY_RUN-%j.out" "$SELF" gpu
     gpu=$id
     submit_job report -A "$CPU_ACCOUNT" -p shared,highmem -d "afterany:$cpu:$gpu$old" \
       -n 1 -t 10 -o "$ROOT/logs/report-$WEEKLY_RUN-%j.out" "$SELF" report

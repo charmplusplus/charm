@@ -79,5 +79,5 @@ has a warning that the full login is used.
 ## Cost
 
 The CPU job takes two whole nodes (256 cores) for the length of the build and
-the run; the GPU job takes two GPUs for at most 30 minutes, which
+the run; the GPU job takes two GPUs for at most 45 minutes, which
 includes the update of its clone and the build.
