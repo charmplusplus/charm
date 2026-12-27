@@ -39,8 +39,10 @@ DIR_STEPS = ("build tests", "test (", "repeat ")
 RUN_URL = f"https://github.com/{REPO}/actions/runs/{RUN_ID}"
 
 
-def gh(*args, stdin=None):
+def gh(*args, stdin=None, check=True):
     r = subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True)
+    if r.returncode != 0 and not check:
+        return None
     if r.returncode != 0:
         sys.exit(f"gh {' '.join(args[:4])}...: {r.stderr.strip()}")
     return r.stdout
@@ -58,8 +60,11 @@ def post(title, body, summary):
         if issue["title"] == title:
             gh("issue", "comment", str(issue["number"]), "-R", REPO, "--body-file", "-", stdin=body)
             return f"#{issue['number']}"
-    url = gh("issue", "create", "-R", REPO, "--label", LABEL, "--label", KIND, "--title", title,
-             "--body-file", "-", stdin=body).strip()
+    # Without KIND if that label is missing, so the report is still filed.
+    url = (gh("issue", "create", "-R", REPO, "--label", LABEL, "--label", KIND, "--title", title,
+              "--body-file", "-", stdin=body, check=False)
+           or gh("issue", "create", "-R", REPO, "--label", LABEL, "--title", title,
+                 "--body-file", "-", stdin=body)).strip()
     return "#" + url.rsplit("/", 1)[-1]
 
 
@@ -117,8 +122,9 @@ def main():
     # or a job in which more than MANY directories failed. A job that was
     # given no runner (no steps) is not a failure of the code: in a run's
     # first attempt it gets no issue, and the table below says so;
-    # ci-rerun.yaml runs such jobs again. With no runner in a later attempt
-    # too, the job has not run at all for this commit, and that is reported.
+    # ci-rerun.yaml runs such jobs again when no other job failed. With no
+    # runner in a later attempt too, the job has not run at all for this
+    # commit, and that is reported.
     for j in jobs:
         if j["conclusion"] not in ("failure", "cancelled", "timed_out"):
             continue
@@ -126,7 +132,7 @@ def main():
             j["conclusion"] = "no runner"
             if ATTEMPT == "1":
                 continue
-        steps = [s["name"] for s in j.get("steps", []) if s["conclusion"] == "failure"]
+        steps = [s["name"] for s in j.get("steps") or [] if s["conclusion"] == "failure"]
         if j["name"] in broken:
             whats = [f"{per_job[j['name']]} directories failed"]
         else:
@@ -140,26 +146,38 @@ def main():
 
     if EVENT == "schedule" or not LIVE:
         # "job minutes" is the job's start to its end; "waited" is the time
-        # the job was queued before a runner took it.
+        # the job was queued before a runner took it. A job that got no
+        # runner has the time it was queued as its start, so all of its time
+        # is waiting. A rerun of part of a run lists the other jobs too, with
+        # their old start and end (before this attempt queued them): their
+        # minutes are shown but are not in the two totals.
         text = head + ("| job | result | directories run | failed | minutes of builds and tests "
                        "| job minutes | waited |\n|---|---|---|---|---|---|---|\n")
+        starts, ends, work, kept = [], [], 0.0, 0
         for j in sorted(jobs, key=lambda j: j["name"]):
             mine = [r for r in rows if r["job"] == j["name"]]
             ran = len({(r["label"], r["dir"]) for r in mine if r["label"] != "build"})
             bad = len({(r["label"], r["dir"]) for r in mine if r["status"] != "pass"})
             mins = sum(int(r["secs"]) for r in mine) / 60
-            text += (f"| {j['name']} | {j['conclusion']} | {ran} | {bad} | {mins:.1f} "
-                     f"| {minutes(j.get('started_at'), j.get('completed_at'))} "
-                     f"| {minutes(j.get('created_at'), j.get('started_at'))} |\n")
-        starts = [when(j.get("created_at")) for j in jobs if j.get("created_at")]
-        ends = [when(j.get("completed_at")) for j in jobs if j.get("completed_at")]
-        work = sum((when(j["completed_at"]) - when(j["started_at"])).total_seconds()
-                   for j in jobs if j.get("started_at") and j.get("completed_at")
-                   and when(j["completed_at"]) >= when(j["started_at"])) / 60
-        if starts and ends:
+            queued, start, end = (when(j.get(k)) for k in ("created_at", "started_at", "completed_at"))
+            took, waited = minutes(j.get("started_at"), j.get("completed_at")), minutes(j.get("created_at"), j.get("started_at"))
+            if j["conclusion"] == "no runner":
+                took, waited = "-", minutes(j.get("created_at"), j.get("completed_at"))
+            if queued and start and start < queued:
+                kept += 1
+            else:
+                starts += [queued] if queued else []
+                ends += [end] if end else []
+                if start and end and end >= start and j["conclusion"] != "no runner":
+                    work += (end - start).total_seconds() / 60
+            text += f"| {j['name']} | {j['conclusion']} | {ran} | {bad} | {mins:.1f} | {took} | {waited} |\n"
+        if starts and ends and max(ends) >= min(starts):
             wall = (max(ends) - min(starts)).total_seconds() / 60
             text += (f"\nFirst job queued to last job finished: {wall:.0f} minutes. "
-                     f"Sum of the jobs' minutes: {work:.0f}.\n")
+                     f"Sum of the jobs' minutes: {work:.0f}.")
+            if kept:
+                text += f" Both leave out the {kept} jobs kept from an earlier attempt."
+            text += "\n"
         text += "\n" + ("Failures:\n" + "".join(f"- {r}\n" for r in reported) if reported else "No failures.\n")
         if LIVE and STATUS_ISSUE:
             gh("issue", "comment", STATUS_ISSUE, "-R", REPO, "--body-file", "-", stdin=text)
