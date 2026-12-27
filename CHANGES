@@ -208,7 +208,13 @@ Since beta1:
   (an array with no bound arrays left), destroyed on a PE during a
   load-balancing step there or before its doneInserting() reached the
   PE, no longer leaves that PE's AtSync barrier off, which hung every
-  later step (test: load_balancing/array_destroy).
+  later step (test: load_balancing/array_destroy). Under a balancer
+  that holds no registration through a step (TreeLB, HybridBaseLB), a
+  PE that lost its last such registration during a step, by that
+  destruction or by an array created bound to its arrays, fires the
+  next step after its resume when that step's kick reached it, or an
+  element joined it there, during the step; before, it never fired
+  it, and the step hung (test: load_balancing/resume_recheck).
 
 - Fixed, checkpoint: PEs that write later keep the directory name
   (#4324); a disk checkpoint waits for a zero-copy migration's gets
