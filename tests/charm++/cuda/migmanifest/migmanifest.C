@@ -99,9 +99,10 @@
 // -chan 1 without -dropmove (with a balancer, not with -migrateme, -rebuild or
 // -leave): ChanSender's branch on PE 1 puts into every channel before each
 // step, so each move the balancer orders (RotateLB: every element, every step)
-// first waits for its channel's closing ack, and the element's PE can resume
-// the step while it waits. Such an element must get the step back where it
-// lands, never on the PE it is leaving; the check below catches the latter.
+// first waits for its channel's closing ack. Under +LBNoSyncResume the
+// element's PE can resume the step while it waits (under the default no PE
+// resumes before the move lands). Such an element must get the step back where
+// it lands, never on the PE it is leaving; the check below catches the latter.
 //
 // -putback 1 (with -dropmove 1 -chan 1, without -leave): each ordered move is
 // put back for the element's next safe point (CkLocRec::resumeDeferredMigration

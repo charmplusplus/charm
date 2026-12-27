@@ -110,20 +110,16 @@ typedef CkQ<mCastPacket *> multicastGrpPacketBuf;
 
 
 
-#if CMK_ERROR_CHECKING
 /// First word of an mCastEntry and of an mCastRoot, to tell which of the two
 /// a cookie names.
 #define MCAST_ENTRY_TAG 0x6d43456e
 #define MCAST_ROOT_TAG  0x6d43526f
-#endif
 
 /// Cookie for an array section 
 class mCastEntry 
 {
     public:
-#if CMK_ERROR_CHECKING
         int tag = MCAST_ENTRY_TAG;
-#endif
         /// Array ID 
         CkArrayID     aid;
         /// Spanning tree parent
@@ -222,11 +218,11 @@ class mCastEntry
 /// entry, so the proxy and its copies stay valid when the tree is rebuilt
 /// (doc/internals/section-trees.md). Never freed.
 struct mCastRoot {
-#if CMK_ERROR_CHECKING
   int tag = MCAST_ROOT_TAG;
-#endif
   /// The section's current root entry, never obsolete
   mCastEntry *cur;
+  /// The warning about contributions made with a copy of this cookie was printed
+  bool warned = false;
   /// A sub-section of a cross-array section: the section's final reducer,
   /// and the stored callback its sub-section roots share, which deposits a
   /// sub-section's result with the reducer. Else NULL.
@@ -271,7 +267,6 @@ static void makeXReducer(const std::vector<mCastRoot *> &recs)
 /// p, on this PE, must be a root record: what was given a section proxy's cookie
 static inline void checkRoot(void *p, const char *what)
 {
-#if CMK_ERROR_CHECKING
   int tag = *(int *)p;
   if (tag == MCAST_ENTRY_TAG)
     CkAbort("CkMulticastMgr %s was given a cookie from CkGetSectionInfo; use the section "
@@ -279,20 +274,13 @@ static inline void checkRoot(void *p, const char *what)
   if (tag != MCAST_ROOT_TAG)
     CkAbort("CkMulticastMgr %s: the cookie does not name a section registered with "
             "CkMulticastMgr", what);
-#endif
 }
 
-/// p, on this PE, must be a tree entry: what was given a cookie from CkGetSectionInfo
+/// p, on this PE, must be a tree entry
 static inline void checkEntry(void *p, const char *what)
 {
-#if CMK_ERROR_CHECKING
-  int tag = *(int *)p;
-  if (tag == MCAST_ROOT_TAG)
-    CkAbort("CkMulticastMgr %s was given the section proxy's cookie; use the cookie from "
-            "CkGetSectionInfo", what);
-  if (tag != MCAST_ENTRY_TAG)
+  if (*(int *)p != MCAST_ENTRY_TAG)
     CkAbort("CkMulticastMgr %s: the cookie does not name a section tree entry", what);
-#endif
 }
 
 /// The cookie the tree uses for an entry on this PE
@@ -314,8 +302,8 @@ void CkMulticastMgr::setProxyCookie(CkSectionInfo &c, mCastEntry *entry)
   c.get_val() = homes.back();
   c.epoch = _ckSectionEpoch;
   c.get_pe() = homeName();
-  // contribute refuses this cookie
-  c.get_redNo() = -1;
+  // Members may contribute with copies of this cookie (recvRedMsg)
+  c.get_redNo() = 0;
 }
 
 /// A cookie the program passes in must not be empty (never delegated, or
@@ -327,7 +315,8 @@ void CkMulticastMgr::checkCookie(const CkSectionInfo &s, const char *what)
             "before it is used (ckSectionDelegate, or ckAutoDelegate() for a section its "
             "array delegates automatically) and must be delegated again after a restart "
             "from disk; a member takes its cookie from a multicast (CkGetSectionInfo) "
-            "before it contributes.", what);
+            "before it contributes, or, in a section that only reduces, a new copy of the "
+            "delegated-again proxy's cookie.", what);
 }
 
 /// On its home PE: the record of the section named (home, name)
@@ -834,7 +823,7 @@ void CkMulticastMgr::setup(multicastSetupMsg *msg)
             }
 
             // Prepare the setup msg intended for the child
-            m->parent = CkSectionInfo(aid, entry);
+            m->parent = entryCookie(entry);
             m->nIdx = numSubTreePes;
             m->rootSid = msg->rootSid;
             m->redNo = msg->redNo;
@@ -1441,13 +1430,10 @@ void CkMulticastMgr::contribute(int dataSize,void *data,CkReduction::reducerType
 void CkMulticastMgr::contribute(int dataSize,void *data,CkReduction::reducerType type, CkSectionInfo &id, const CkCallback &cb, int userFlag, int fragSize)
 {
   checkCookie(id, "contribute");
-  if (id.get_redNo() == -1)
-    CmiAbort("contribute: the cookie is not one from CkGetSectionInfo (a section proxy's own cookie cannot be used to contribute)\n");
   if (!CkSectionRefreshCookie(id))
     CkAbort("CkMulticastMgr contribute: the cookie is from before a rescale that removed PEs, and "
             "PE %d has no member of its section [combo P49]. Keep a member's cookie in the member, "
             "pack it in its pup with the | operator, and contribute from its entry methods.", CkMyPe());
-  if (id.get_pe() == CkMyPe()) checkEntry(id.get_val(), "contribute");
 
   int8_t nFrags;
   if (-1 == fragSize) {		// no frag
@@ -1465,7 +1451,8 @@ void CkMulticastMgr::contribute(int dataSize,void *data,CkReduction::reducerType
     CmiAbort ("frag size too small\n");
   }
 
-  int mpe = id.get_pe();
+  // A copy of the proxy's cookie (home unset) names the section, not a tree entry
+  int mpe = id.home < 0 ? homePe(id) : id.get_pe();
   CProxy_CkMulticastMgr  mCastGrp(thisgroup);
 
   // break the message into k-piece fragments
@@ -1669,6 +1656,41 @@ void CkMulticastMgr::recvRedMsg(CkReductionMsg *msg)
     /// ... and get at the ptr which shows me which cookie to use
     mCastEntry *entry = (mCastEntry *)id.get_val();
     CmiAssert(entry!=NULL);
+    if (id.home < 0) {
+        // Made with a copy of the proxy cookie: a direct contribution to the
+        // current root, counted in gcount only (doc/internals/section-trees.md)
+        mCastRoot *rec = findRecord(id.get_pe(), id.get_val(), "contribute");
+        entry = rec->cur;
+        if (rec->xred != NULL)
+            CkAbort("CkMulticastMgr contribute: copies of a cross-array or multi-group section "
+                    "proxy's cookie are not supported, because ckGetSectionInfo() names only "
+                    "the first sub-section [combo P66]; members of such sections take their "
+                    "cookie with CkGetSectionInfo from a section multicast");
+        if (msg->nFrags > 1)
+            CkAbort("CkMulticastMgr contribute: a section contribution split into fragments "
+                    "(fragSize) cannot use a copy of the section proxy's cookie [combo P65]; "
+                    "use CkGetSectionInfo in an entry method that receives a section "
+                    "multicast, or contribute without fragSize");
+        if (msg->redNo < entry->red.redNo)
+            CkAbort("CkMulticastMgr contribute: a copy of the section proxy's cookie counts %d "
+                    "reductions, but the section has completed %d [combo P64]; a member takes "
+                    "the copy before the section's first reduction", msg->redNo,
+                    entry->red.redNo);
+        if (!rec->warned) {
+            rec->warned = true;
+            CkPrintf("CkMulticast: section of %d members of %s %d (home PE %d) gets "
+                     "contributions made with a copy of the section proxy's cookie, so every "
+                     "member sends its contributions to the home PE; calling CkGetSectionInfo "
+                     "in an entry method that receives a section multicast gives tree "
+                     "reductions\n", entry->getNumAllElems(),
+                     entry->isGrpSec() ? "group" : "array", ((CkGroupID)entry->getAid()).idx,
+                     CkMyPe());
+        }
+        id = entryCookie(entry);
+        msg->sid = id;
+        msg->sourceFlag = 0;
+        msg->rebuilt = 0;
+    }
     checkEntry(entry, "contribute");
 
     CProxy_CkMulticastMgr  mCastGrp(thisgroup);

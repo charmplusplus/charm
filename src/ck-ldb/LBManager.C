@@ -476,13 +476,21 @@ void _loadbalancerInit()
                    "decision by broadcast rather than by scatter (default 32)");
   if (_lb_args.scatterThreshold() < 1) _lb_args.scatterThreshold() = 1;
 
-  // force a global barrier after migration done
-  _lb_args.syncResume() = CmiGetArgFlagDesc(
-      argv, "+LBSyncResume", "LB performs a barrier after migration is finished");
-  // AtSyncWait() means "every migration this step planned, everywhere, is
-  // done". Only the sync-resume reduction gives that; a per-PE resume would let
-  // a waiter return while other PEs were still moving objects.
-  if (_lb_args.lbAsync()) _lb_args.syncResume() = true;
+  // Synchronized resume is the default; +LBSyncResume is accepted as a no-op
+  // and +LBNoSyncResume opts out to per-PE resume.
+  const bool optSyncResume = CmiGetArgFlagDesc(
+      argv, "+LBSyncResume",
+      "LB performs a barrier after migration is finished (default)");
+  const bool optNoSyncResume = CmiGetArgFlagDesc(
+      argv, "+LBNoSyncResume",
+      "Let each PE resume after its own migrations without a global barrier");
+  if (optSyncResume && optNoSyncResume)
+    CmiAbort("Charm++: +LBSyncResume and +LBNoSyncResume cannot both be specified\n");
+  _lb_args.syncResume() = !optNoSyncResume;
+  // AtSyncWait() requires every PE to resume together; +LBAsync therefore
+  // cannot be combined with +LBNoSyncResume.
+  if (_lb_args.lbAsync() && optNoSyncResume)
+    CmiAbort("Charm++: +LBAsync cannot be combined with +LBNoSyncResume [combo M93]\n");
 
   CmiGetArgIntDesc(argv, "+rescale_max_postponements", &_lb_args.rescaleMaxPostponements(),
                    "Load balancing steps at which a rescale request may be postponed before "
@@ -493,6 +501,10 @@ void _loadbalancerInit()
       CmiGetArgFlagDesc(argv, "+rescale_test_evacuate",
                         "A rescale request may drop PEs; its step empties them and the PE count "
                         "stays (test option)");
+
+  CmiGetArgDoubleDesc(argv, "+LBStallReportDelay", &_lb_args.stallReportDelay(),
+                      "Seconds a load balancing step may wait for its migrations before the "
+                      "stall reports print (default 120, 10 with +LBDebug)");
 
   // both +LBDebug and +LBDebug level should work
   if (!CmiGetArgIntDesc(argv, "+LBDebug", &_lb_args.debug(),
@@ -629,10 +641,12 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBSimProcs");
   _registerCommandLineOpt("+LBShowDecisions");
   _registerCommandLineOpt("+LBSyncResume");
+  _registerCommandLineOpt("+LBNoSyncResume");
   _registerCommandLineOpt("+LBAsync");
   _registerCommandLineOpt("+LBPeerDecision");
   _registerCommandLineOpt("+LBScatterThreshold");
   _registerCommandLineOpt("+LBDebug");
+  _registerCommandLineOpt("+LBStallReportDelay");
   _registerCommandLineOpt("+rescale_max_postponements");
   _registerCommandLineOpt("+rescale_test_evacuate");
   _registerCommandLineOpt("+LBPrintSummary");
@@ -711,7 +725,8 @@ void LBManager::init(void)
   CkpvAccess(lbmanagerInited) = true;
 #if CMK_LBDB_ON
   if (manualOn) TurnManualLBOn();
-  // Move-ledger stall report; costs two loads per second while no step drains.
+  // Move-ledger and arrival stall reports; a few loads per second while no
+  // step is waiting.
   CcdCallOnConditionKeep(CcdPERIODIC_1second, (CcdCondFn)ledgerWatch, this);
 #if CMK_CUDA
   hapiCuptiSetAsyncLB(_lb_args.lbAsync());
@@ -983,16 +998,25 @@ void LBManager::maybeFireLedger()
   if (fn) fn();
 }
 
+// The wait before a stall report: +LBStallReportDelay, else 120 s (10 s with
+// +LBDebug).
+static double stallReportDelay()
+{
+  const double d = _lb_args.stallReportDelay();
+  return d >= 0 ? d : (_lb_args.debug() ? 10.0 : 120.0);
+}
+
 // Once a second: a ledger that stays non-empty is a step that cannot resume,
 // and it can name the moves holding it. Reported every ten seconds.
 void LBManager::ledgerWatch(void* arg)
 {
   LBManager* mgr = (LBManager*)arg;
+  mgr->arrivalWatch();
   if (!mgr->ledgerActive || mgr->ledgerEntries.empty() || quietModeRequested) return;
-  // A slow step is not a stuck one: without +LBDebug the report waits two
-  // minutes, then repeats every minute while the ledger does not drain.
+  // A slow step is not a stuck one: the report waits stallReportDelay(), then
+  // repeats every minute (10 s with +LBDebug) while the ledger does not drain.
   const double now = CkWallTimer();
-  const double first = _lb_args.debug() ? 10.0 : 120.0;
+  const double first = stallReportDelay();
   const double every = _lb_args.debug() ? 10.0 : 60.0;
   if (now - mgr->ledgerOpenTime < first) return;
   if (mgr->ledgerLastWarn > mgr->ledgerOpenTime && now - mgr->ledgerLastWarn < every) return;
@@ -1015,6 +1039,42 @@ void LBManager::ledgerWatch(void* arg)
   fflush(stdout);
 }
 
+// Once per step, after stallReportDelay(): the arrivals this PE waits for and
+// the moves it ordered that have not left (CkReportHeldLBMoves). Only prints;
+// a PE with neither looks again at the next second.
+void LBManager::arrivalWatch()
+{
+  if (arrivalWaitSince < 0 || arrivalWaitReported || quietModeRequested) return;
+  const double waited = CkWallTimer() - arrivalWaitSince;
+  if (waited < stallReportDelay()) return;
+  const BaseLB* lb =
+      currentLBIndex < (int)loadbalancers.size() ? loadbalancers[currentLBIndex] : nullptr;
+  const int arrivals = lb ? lb->outstandingArrivals() : 0;
+  int waitedFor = 0;  // held moves the step waits for (not from AtSync(0))
+  const int held = CkReportHeldLBMoves(0, &waitedFor);
+  if (arrivals <= 0 && held == 0) return;
+  arrivalWaitReported = true;
+  char async[96] = "";
+  if (held > waitedFor)
+    snprintf(async, sizeof(async), " (%d joined with AtSync(0); the step does not wait for them)",
+             held - waitedFor);
+  CkPrintf("[%d] LBManager: step %d has not resumed after %.0f s; this PE waits for %d "
+           "arrival(s) and holds %d move(s) the step ordered that have not left%s%s\n",
+           CkMyPe(), arrivalWaitStep, waited, arrivals > 0 ? arrivals : 0, held, async,
+           held ? ":" : "");
+  CkReportHeldLBMoves(8);
+  // A step that carries a rescale request resumes together under
+  // +LBNoSyncResume too (CentralLB::RescaleStepDone).
+  const bool rescale = step_rescale != 0;
+  if ((_lb_args.syncResume() || rescale) && (arrivals > 0 || waitedFor > 0))
+    CkPrintf("[%d]   no PE resumes until every move of the step has landed, so a move "
+             "that leaves only after some ResumeFromSync never does; %s\n",
+             CkMyPe(),
+             rescale ? "this step carries a rescale request, which resumes every PE together "
+                       "even under +LBNoSyncResume"
+                     : "+LBNoSyncResume gives per-PE resume");
+  fflush(stdout);
+}
 
 void LBManager::get_avail_vector(char* bitmap) const
 {
@@ -1123,7 +1183,8 @@ static void lbApplyAsync(bool on)
   _lb_args.lbAsync() = on;
   if (on)
   {
-    _lb_args.syncResume() = true;
+    if (!_lb_args.syncResume())
+      CmiAbort("Charm++: CkLBSetAsync(true) cannot be combined with +LBNoSyncResume [combo M93]\n");
     if (getenv("CHARM_LB_ASYNC_NO_PEER_DECISION") == NULL) _lb_args.lbPeerDecision() = true;
   }
 #if CMK_CUDA && CMK_LBDB_ON
@@ -1247,6 +1308,9 @@ void LBManager::pup(PUP::er& p)
   // the restarted run still wins (lbApplyAsync).
   bool asyncMode = _lb_args.lbAsync();
   p | asyncMode;
+  if (p.isUnpacking() && asyncMode && !_lb_args.syncResume())
+    CmiAbort("Charm++: a checkpoint taken in asynchronous balancing mode (+LBAsync or "
+             "CkLBSetAsync(true)) cannot be restarted with +LBNoSyncResume [combo M93]\n");
   if (p.isUnpacking()) lbApplyAsync(asyncMode);
   if (p.isUnpacking())
   {
@@ -1303,8 +1367,6 @@ void LBManager::ResetAdaptive()
 #endif
 }
 
-bool LBManager::stepSyncBit() { return CkPersistentStepNeedsSync(); }
-
 void LBManager::ResumeClients()
 {
 #if CMK_LBDB_ON
@@ -1318,10 +1380,8 @@ void LBManager::ResumeClients()
   CkTakePostedLBMoves();
   // Every balancer increments the step before it resumes its clients.
   CkReportDroppedLBMoves(step() - 1);
+  arrivalWaitSince = -1.0;
   resume_epoch++;
-  // The step's bit (setStepSyncResume). In a step resumed together no move of
-  // the step is outstanding here: the global resume waits for every arrival.
-  step_sync_resume = false;
   step_rescale = 0;
   step_rescale_drops = step_rescale_adds = rescale_follow_up = false;
   if (_lb_args.metaLbOn())

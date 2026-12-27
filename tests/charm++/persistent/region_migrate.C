@@ -7,11 +7,10 @@
  *        [-anylb] [-cells N] [-measure] [-every M] [-migs N] [-bytes B] [-flip K]
  *
  * Run the sync modes and measure with +balancer RotateLB: RotateLB moves every
- * element at every step (checked). A step at which an owner whose targets
- * other objects hold can migrate is resumed on every PE together, as under
- * +LBSyncResume, without the flag: the sync modes check the count of such
- * steps (every step of owner_sync, none of origin_sync unless +LBSyncResume
- * is given). -anylb, for any other balancer or +MetaLB: an element need not
+ * element at every step (checked). Every load-balancing step is resumed on
+ * every PE together by default (persistent regions and counters abort under
+ * +LBNoSyncResume): the sync modes check the count of steps resumed together.
+ * -anylb, for any other balancer or +MetaLB: an element need not
  * migrate at every step (at least one must, in owner_sync), and the cells on
  * PE 0 report a load 4 times the others' (UserSetLBLoad; under +MetaLB every
  * 10th round's load is imbalanced instead, and rounds start after quiescence); the
@@ -77,7 +76,7 @@
  *                round time and the time of a round with a step, and a line
  *                MEASURE key=value ... for scripts.
  *
- *   flip         (-flip K) The step's bit follows the owners (Synchronized
+ *   flip         (-flip K) Steps with owners and steps without (Synchronized
  *                resume). max(4, PEs) elements of array Flip, element i on
  *                PE i % PEs, each own a counter of 1 without an action whose
  *                counter-only target element i+1 holds (never used). R steps
@@ -85,8 +84,24 @@
  *                ResumeFromSync of step K each destroys its counter, and the
  *                next step starts once every destroy is done. The steps
  *                resumed on every PE together, summed over the PEs, must be
- *                K x PEs (with 2 PEs or more): the bit is 1 for K steps, then
- *                0. Run it with any balancer.
+ *                R x PEs (with 2 PEs or more): every step resumes together,
+ *                the K with owners and the rest without. Run it with any
+ *                balancer. Under +LBNoSyncResume the first counter aborts
+ *                (P62).
+ *
+ *   late_target  A target made for another object after both called AtSync
+ *                (run with +balancer RotateLB, 2 PEs or more). Element 0 of
+ *                array Late, on PE 0, owns an alloc region of B bytes with a
+ *                counter of 1; elements 1 and 2 sit on the last PE. Element 0
+ *                calls AtSync, then element 1; element 1 asks element 0 for a
+ *                target, which element 0 makes and sends it, and only then asks
+ *                element 2 to call AtSync, which lets the step start. RotateLB
+ *                moves element 0 with the target made (CkPersistentPack holds
+ *                its arrival until element 1 has the new access; element 0's
+ *                ckJustMigrated checks that its new PE counted one held
+ *                arrival). After its ResumeFromSync element 1 puts B bytes
+ *                through the target, and element 0's action checks them on its
+ *                new PE. The chain starts once all three elements exist.
  *
  * Each mode has a 60 s watchdog (measure: 300 s) that aborts with its state.
  */
@@ -106,8 +121,8 @@
 /*readonly*/ CProxy_Mover mover;
 /*readonly*/ int anyLb = 0;  // -anylb
 
-enum Mode { D, ORIGIN_SYNC, OWNER_SYNC, MEASURE, FLIP, NMODES };
-static const char* modeNames[NMODES] = {"d", "origin_sync", "owner_sync", "measure", "flip"};
+enum Mode { D, ORIGIN_SYNC, OWNER_SYNC, MEASURE, FLIP, LATE_TARGET, NMODES };
+static const char* modeNames[NMODES] = {"d", "origin_sync", "owner_sync", "measure", "flip", "late_target"};
 
 // measure: what each PE sends the main chare at the end
 struct MeasurePe {
@@ -350,13 +365,10 @@ class Main : public CBase_Main {
     // steps resumed on every PE together, summed over the PEs
     const unsigned long long P = CkNumPes(), together = c[4];
     CkPrintf("region_migrate: %s: %llu PE-steps resumed together\n", modeNames[cur], together);
-    if (cur == ORIGIN_SYNC && !_lb_args.syncResume() && together != 0)
-      CkAbort("region_migrate: origin_sync: %llu PE-steps resumed together; no owner of an array element has "
-              "origins other than itself, so none should be\n", together);
     // (with one PE a step can end without the balancer: nothing can migrate)
-    if (cur == OWNER_SYNC && P > 1 && (together % P != 0 || together == 0 || (!anyLb && together != P * steps)))
-      CkAbort("region_migrate: owner_sync: %llu PE-steps resumed together in %d steps on %llu PEs\n", together, steps,
-              P);
+    if (P > 1 && (together % P != 0 || together == 0 || (!anyLb && together != P * steps)))
+      CkAbort("region_migrate: %s: %llu PE-steps resumed together in %d steps on %llu PEs\n",
+              modeNames[cur], together, steps, P);
     if (anyLb && cur == OWNER_SYNC && CkNumPes() > 1 && moves == 0)
       CkAbort("region_migrate: owner_sync: no cell migrated in %d steps\n", steps);
     if (CkNumPes() > 1) {
@@ -513,6 +525,7 @@ class Main : public CBase_Main {
     if (cur == D) startD();
     else if (cur == MEASURE) drv.statsReset();  // then measureReset
     else if (cur == FLIP) startFlip();
+    else if (cur == LATE_TARGET) startLate();
     else startSync();
   }
 
@@ -544,11 +557,53 @@ class Main : public CBase_Main {
   void flipCounted(int together) {
     const int P = CkNumPes();
     CkPrintf("region_migrate: flip: %d PE-steps resumed together in %d steps on %d PEs\n", together, flipSteps, P);
-    if (P > 1 && together != flipK * P)
-      CkAbort("region_migrate: flip: %d PE-steps resumed together, expected %d (K = %d steps on %d PEs)\n", together,
-              flipK * P, flipK, P);
+    if (P > 1 && together != flipSteps * P)
+      CkAbort("region_migrate: flip: %d PE-steps resumed together, expected %d (%d steps on %d PEs)\n", together,
+              flipSteps * P, flipSteps, P);
     CProxy_CkArray(flips.ckGetArrayID()).ckDestroy();
     CkPrintf("region_migrate: flip passed\n");
+    CkStartQD(CkCallback(CkIndex_Main::runNext(), thisProxy));
+  }
+
+  // late_target
+  CProxy_Late lates;
+  int lateDestroys = 0;
+  void startLate() {
+    const int P = CkNumPes();
+    if (P < 2) {
+      CkPrintf("region_migrate: late_target skipped: it needs 2 PEs\n");
+      CkStartQD(CkCallback(CkIndex_Main::runNext(), thisProxy));
+      return;
+    }
+    lateDestroys = 0;
+    drv.lateBase();  // then lateBased
+  }
+  int lateConstructedN = 0;
+  // every PE has recorded its count of held arrivals
+  void lateBased() {
+    const int P = CkNumPes();
+    lateConstructedN = 0;
+    lates = CProxy_Late::ckNew();
+    lates[0].insert(0);
+    lates[1].insert(P - 1);
+    lates[2].insert(P - 1);
+    lates.doneInserting();
+  }
+  // element 2 must exist before element 1 calls AtSync, or PE P-1's barrier
+  // would not wait for it
+  void lateConstructed() {
+    if (++lateConstructedN == 3) lates[0].start();
+  }
+  void lateReady() { lates[0].go(); }
+  void lateChecked(int fromPe, int pe) {
+    CkPrintf("region_migrate: late_target: element 0 moved from PE %d to PE %d and has element 1's put\n", fromPe,
+             pe);
+    lates[0].teardown();
+  }
+  void lateDestroyed() {
+    if (++lateDestroys < 2) return;
+    CProxy_CkArray(lates.ckGetArrayID()).ckDestroy();
+    CkPrintf("region_migrate: late_target passed\n");
     CkStartQD(CkCallback(CkIndex_Main::runNext(), thisProxy));
   }
 
@@ -628,6 +683,12 @@ class Drv : public CBase_Drv {
   void go(int toPe);
 
   int syncSeen = 0;  // this PE's steps resumed together at the last gather
+  uint64_t lateHeldBase = 0;  // late_target: this PE's held arrivals at the mode's start
+
+  void lateBase() {
+    lateHeldBase = CkPersistentMigrationCountsHere().heldArrivals;
+    contribute(CkCallback(CkReductionTarget(Main, lateBased), mainProxy));
+  }
 
   // this PE's counts of the migrations' events since the last gather
   void gather() {
@@ -1019,6 +1080,91 @@ class Flip : public CBase_Flip {
     else mainProxy.flipStep(step);
   }
   void destroyed() { mainProxy.flipStep(step); }
+};
+
+// late_target: element 0 owns the region and counter; element 1 is the origin
+// of the target made after both joined the step; element 2 joins last.
+class Late : public CBase_Late {
+  int fromPe = -1;
+  bool resumed = false, have = false;
+  CkRegion R;
+  CkCounter C;
+  CkTarget t;
+  std::vector<char> src;
+
+  void maybePut() {
+    if (thisIndex != 1 || !have || !resumed) return;
+    // the owner's arrival was held until this origin had its new access
+    checkEpoch(t, 1, "late_target, element 1's target after the step");
+    src.resize(B);
+    fill(src.data(), B, 1, 0);
+    CkPut(t, src.data(), B, CkPutOpts().done(CkCallback(CkIndex_Late::putDone(), thisProxy[thisIndex])));
+  }
+
+ public:
+  Late() {
+    usesAtSync = true;
+    mainProxy.lateConstructed();
+  }
+  Late(CkMigrateMessage* m) : CBase_Late(m) {}
+  // element 0's arrival waits for element 1's acknowledgement (CkPersistentPack)
+  void ckJustMigrated() override {
+    CBase_Late::ckJustMigrated();
+    if (thisIndex != 0) return;
+    const uint64_t held = CkPersistentMigrationCountsHere().heldArrivals - drv.ckLocalBranch()->lateHeldBase;
+    if (held != 1)
+      CkAbort("region_migrate: late_target: PE %d counted %" PRIu64 " held arrivals for element 0, expected 1\n",
+              CkMyPe(), held);
+  }
+  void pup(PUP::er& p) override {
+    p | fromPe;
+    p | resumed;
+    p | have;
+    p | R;
+    p | C;
+    p | t;
+    p | src;
+  }
+  void start() {
+    R = CkRegion::alloc(B);
+    memset(R.data(), 0, B);
+    R.addPiece(0, B);
+    C = CkCounter(1, CkCallback(CkIndex_Late::action(NULL), thisProxy[thisIndex]));
+    mainProxy.lateReady();
+  }
+  void go() {
+    fromPe = CkMyPe();
+    AtSync();
+    if (thisIndex == 0) thisProxy[1].go();
+    else if (thisIndex == 1) thisProxy[0].makeTarget();
+  }
+  // element 0, stopped in AtSync: the step waits for element 2
+  void makeTarget() {
+    thisProxy[1].take(R.target(0, C, thisProxy[1]));
+    thisProxy[2].go();
+  }
+  void take(CkTarget tt) {
+    t = tt;
+    have = true;
+    maybePut();
+  }
+  void ResumeFromSync() override {
+    if (CkMyPe() == fromPe)
+      CkAbort("region_migrate: late_target: element %d stayed on PE %d at the step\n", thisIndex, fromPe);
+    resumed = true;
+    maybePut();
+  }
+  void putDone() {}
+  void action(CkDataMsg* m) {
+    delete m;
+    check((const char*)R.data(), B, 1, 0, "late_target, element 0's region on its new PE");
+    mainProxy.lateChecked(fromPe, CkMyPe());
+  }
+  void teardown() {
+    CkCallback cb(CkIndex_Main::lateDestroyed(), mainProxy);
+    R.destroy(cb);
+    C.destroy(cb);
+  }
 };
 
 #include "region_migrate.def.h"

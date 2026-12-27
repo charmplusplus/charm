@@ -1815,17 +1815,20 @@ CkMigratable::CkMigratable(void)
   DEBC((AA "In CkMigratable constructor\n" AB));
   commonInit();
 #if CMK_LBDB_ON
+  // A new element counts as resumed at every step its PE has resumed: a
+  // resume in progress here (an insertion from another element's
+  // ResumeFromSync) skips it, as does a PE still in that step if the element
+  // moves there (ResumeFromSyncHelper).
+  lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
   // A new element starts at its PE's sample index on the wall-time path, a
-  // count of this resume epoch, which a move carries (metaLBJoinOnUnpack). A
-  // step this PE is resuming now does not resume it (ResumeFromSyncHelper).
-  // Under the GPU trigger it joins its PE's sample stream at its first sample
-  // (sampleMetaLBLoad): joining records the index it will first contribute
-  // to, which is true only of the instant it is done.
+  // count of this resume epoch, which a move carries with lbResumedEpoch
+  // (metaLBJoinOnUnpack). Under the GPU trigger it joins its PE's sample
+  // stream at its first sample (sampleMetaLBLoad): joining records the index
+  // it will first contribute to, which is true only of the instant it is done.
   if (_lb_args.metaLbOn() && !_lb_args.metaLbGpuTrigger())
   {
     atsync_iteration = myRec->getMetaBalancer()->get_iteration();
     myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
-    lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
     myRec->getMetaBalancer()->NoteObjectArrived();
   }
 #endif
@@ -2161,7 +2164,11 @@ void CkMigratable::metaLBCallLB()
     // before the join, which can finish the step inside the call.
     waitParked = true;
     lbStepPending = true;
-    lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
+    // The max never changes the value here: MetaLBCallLBOnChares joins only on
+    // a PE with no step in flight that is not past PE 0's resume epoch, and an
+    // element whose lbResumedEpoch is above its PE's is ahead (metaLBAhead),
+    // not in PAUSE or LOAD_BALANCE. It keeps lbJoinStep's rule.
+    lbWaitEpoch = std::max(myRec->getLBMgr()->resumeEpoch(), lbResumedEpoch);
     if (_lb_args.lbAsync()) lbSetMeasurementClosed(true);
   }
   myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
@@ -2472,7 +2479,10 @@ void CkMigratable::lbJoinStep(int waitForMigration)
   local_state = LOAD_BALANCE;
   can_reset = true;
   lbStepPending = true;
-  lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
+  // An element handed a step back on a PE that has resumed it, and moved to
+  // one that has not, waits past the step it has already had: this PE's
+  // resume of that step is not the resume of the step it joins now.
+  lbWaitEpoch = std::max(myRec->getLBMgr()->resumeEpoch(), lbResumedEpoch);
   // Last: if this completes the PE's barrier and no balancer has anything to
   // do, the step can finish inside this call (ResumeFromSyncHelper).
   myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
@@ -2512,9 +2522,8 @@ void CkMigratable::AtSyncWait()
 // arrival (AtSync(0), AtSyncStart(0)), with or without +LBAsync, and under
 // +LBAsync nothing holds it for any arrival on a PE whose own share of the step
 // is done. Every PE resumes each step once, in every mode -- at a step resumed
-// together (+LBSyncResume, which +LBAsync forces, or a step that may migrate an
-// owner whose targets other objects hold) from one global reduction, otherwise
-// each PE when its share is done -- so LBManager::resumeEpoch() counts the same
+// together (the default, or a rescale step) from one global reduction, otherwise
+// (under +LBNoSyncResume) each PE when its share is done -- so LBManager::resumeEpoch() counts the same
 // steps on every PE, and comparing the destination's against the one the
 // element joined at settles it.
 void CkMigratable::lbCheckWaitRelease()
@@ -2571,14 +2580,17 @@ void CkMigratable::ResumeFromSyncHelper()
   // This resume is for a step this element has not joined: it joined a later
   // one, on a PE that had already resumed this step, and was then moved here
   // (by a move the application made, or one an earlier step ordered that ran
-  // late). It keeps waiting for the resume of the step it joined.
+  // late); or it had this step handed back on the PE it left and joined the
+  // next one here before this resume (lbWaitEpoch is at least lbResumedEpoch).
+  // It keeps waiting for the resume of the step it joined.
   if (lbStepPending && lbWaitEpoch >= myRec->getLBMgr()->resumeEpoch()) return;
   // This step was handed back to this element already, on the PE it then left
   // (a TCharm thread's own move at allow_migrate, or one the application
-  // made): it arrived here while this PE was still in the same step. Under
-  // wall-time MetaLB such an arrival is ahead (above), so this is also an
-  // element created during this resume (an insertion from another element's
-  // ResumeFromSync), whose count is already of this epoch and is kept.
+  // made), and it arrived here while this PE was still in the same step; or it
+  // was created during this resume (an insertion from another element's
+  // ResumeFromSync), or on a PE that had resumed this step. Under wall-time
+  // MetaLB such an arrival is ahead (above), and a new element's count is
+  // already of this epoch and is kept.
   if (!lbStepPending && !waitParked &&
       lbResumedEpoch >= myRec->getLBMgr()->resumeEpoch())
     return;
@@ -2915,11 +2927,25 @@ static void printHeldRecord(CkLocRec* rec, double waited)
       len += snprintf(kinds + len, sizeof(kinds) - len, " to entry %s", entries);
   }
   const bool post = rec->holdKinds & (unsigned char)CkMigrationHoldKind::PostTransfer;
+  bool chanSync = false;
+#if CMK_LBDB_ON
+  // A balancer's move the step waits for, under synchronized resume: no receiver
+  // runs ResumeFromSync before it lands. The step waits for a move in a
+  // DistBaseLB move ledger, and for any move but one of an element that joined
+  // with AtSync(0) under CentralLB (TreeLB refuses those).
+  chanSync = (rec->holdKinds & (unsigned char)CkMigrationHoldKind::DeviceChannel) &&
+             rec->lbOrderedTo >= 0 && (rec->lbLedgerStep >= 0 || !rec->lbOrderedAsync) &&
+             _lb_args.syncResume();
+#endif
   CkPrintf("[%d] Warning: the migration of %s to PE %d has waited %.0f s for %d migration hold%s (%s); it "
-           "proceeds when they are released%s\n",
+           "proceeds when they are released%s%s\n",
            CkMyPe(), describeHeldRecord(rec, who, sizeof(who)), rec->pendingMigrateTo, waited,
            rec->migrationHolds, rec->migrationHolds == 1 ? "" : "s", kinds[0] ? kinds : "unknown",
-           post ? ". Pause zero-copy messages to an element before its AtSync() or migrateMe()" : "");
+           post ? ". Pause zero-copy messages to an element before its AtSync() or migrateMe()" : "",
+           chanSync ? ". No PE resumes this step until the move lands, so a receiver that releases "
+                      "the channel only in ResumeFromSync() never does; release before AtSync(), or "
+                      "run with +LBNoSyncResume"
+                    : "");
 }
 
 // The waits due a line: first after the warning's time, then every
@@ -2970,6 +2996,60 @@ static void holdWaitBegins(CkLocRec* rec)
 }
 
 static void holdWaitEnds(CkLocRec* rec) { CkpvAccess(_migrationHoldPe)->waiting.erase(rec); }
+
+#if CMK_LBDB_ON
+namespace {
+// Counts, and prints the first `lines` of, the records with a balancer-ordered
+// move that has not left (lbOrderedTo set).
+struct HeldMoveLister : public CkLocIterator
+{
+  int lines;
+  int count = 0;
+  int waited = 0;  // not joined with AtSync(0)
+  explicit HeldMoveLister(int l) : lines(l) {}
+  void addLocation(CkLocation& loc) override
+  {
+    CkLocRec* rec = loc.getLocalRecord();
+    if (rec == nullptr || rec->lbOrderedTo < 0) return;
+    if (!rec->lbOrderedAsync) waited++;
+    if (count++ >= lines) return;
+    char who[160];
+    const char* why;
+    if (!rec->isReadyMigrate())
+      why = "its migration window is closed; it leaves when the element calls ReadyMigrate(true)";
+    else if (rec->pendingMigrateTo != -1 || rec->resumePosted)
+      why = "it waits for its migration holds";
+    else if (rec->bufferedMoveTo() >= 0)
+      why = "its window was opened outside an entry method; it leaves after the element's next "
+            "entry method";
+    else
+      why = "its move is queued on this PE";
+    CkPrintf("[%d]   %s -> PE %d: %s%s\n", CkMyPe(), describeHeldRecord(rec, who, sizeof(who)),
+             rec->lbOrderedTo, why, rec->lbOrderedAsync ? " (joined with AtSync(0))" : "");
+  }
+};
+}  // namespace
+#endif
+
+int CkReportHeldLBMoves(int maxLines, int* waited)
+{
+#if CMK_LBDB_ON
+  HeldMoveLister lister(maxLines);
+  const int numGroups = CkpvAccess(_groupIDTable)->size();
+  for (int i = 0; i < numGroups; i++)
+  {
+    IrrGroup* obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();
+    if (obj && obj->isLocMgr()) ((CkLocMgr*)obj)->iterate(lister);
+  }
+  if (maxLines > 0 && lister.count > maxLines)
+    CkPrintf("[%d]   ... and %d more\n", CkMyPe(), lister.count - maxLines);
+  if (waited) *waited = lister.waited;
+  return lister.count;
+#else
+  if (waited) *waited = 0;
+  return 0;
+#endif
+}
 
 void CkLocRec::migrateMe(int toPe)  // Leaving this processor
 {

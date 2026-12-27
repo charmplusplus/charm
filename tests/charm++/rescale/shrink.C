@@ -43,6 +43,9 @@
  * leave and join in one request, the step that follows it moves members before
  * they contribute.
  *
+ * -copy, with -section or -homed: no multicast; every member takes a copy of the
+ * proxy's cookie once and contributes with it, also after the rescales.
+ *
  * -client=<pe>: the section's client is the group's branch there.
  *
  * -homed=<pe>: as -section, but that PE makes the section, which is therefore
@@ -137,6 +140,7 @@
 /* readonly */ bool startup;
 /* readonly */ bool setClientOften;
 /* readonly */ bool cross;
+/* readonly */ bool copies;
 /* readonly */ bool atResume;  // members contribute in ResumeFromSync, too
 /* readonly */ bool half;
 /* readonly */ CkGroupID mcastId;
@@ -259,6 +263,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-once")) {
         once = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-copy")) {
+        copies = once = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-stale")) {
@@ -739,6 +747,11 @@ public:
     if (!twin || !half || it != HALF_IT) reduce();
   }
   void release() { reduce(); }
+  void takeCopy(CProxySection_Cell s) {
+    if (thisIndex % 2) return;
+    cookie = s.ckGetSectionInfo();
+    reduce();
+  }
   void multicastOwn() {
     const bool first = !ownMade || (thisIndex % 2 && it % 3 == 2);
     if (first) {
@@ -968,7 +981,11 @@ public:
       CkCallback cb(CkReductionTarget(Main, sectionSum), mainProxy);
       CProxy_CkMulticastMgr(mcastId).ckLocalBranch()->setReductionClient(sectionProxy, &cb);
     }
-    sectionProxy.section(m);
+    if (copies) {
+      delete m;
+      cells.takeCopy(sectionProxy);
+    }
+    else sectionProxy.section(m);
   }
   void pingLate() {
     for (CProxy_Late &l : late) l.ping();

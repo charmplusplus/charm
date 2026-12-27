@@ -110,13 +110,17 @@ class CkLBArgs
   // A rescale request may drop PEs: its step empties them, and the PE count
   // stays (+rescale_test_evacuate; doc/internals/rescale.md).
   bool _lb_rescaleTestEvacuate;
+  // Seconds before a stall report (+LBStallReportDelay); negative: 120, 10
+  // with +LBDebug.
+  double _lb_stallReportDelay;
 
  public:
   CkLBArgs()
   {
     _autoLbPeriod = -1.0;  // off by default
     _lb_debug = 0;
-    _lb_ignoreBgLoad = _lb_syncResume = _lb_useCpuTime = false;
+    _lb_ignoreBgLoad = _lb_useCpuTime = false;
+    _lb_syncResume = true;
     _lb_printsummary = _lb_migObjOnly = false;
     _lb_statson = true;
     _lb_traceComm = false;
@@ -148,7 +152,9 @@ class CkLBArgs
     _lb_evacuateOnly = false;
     _lb_rescaleMaxPostponements = 10;
     _lb_rescaleTestEvacuate = false;
+    _lb_stallReportDelay = -1.0;
   }
+  inline double& stallReportDelay() { return _lb_stallReportDelay; }
   inline int& rescaleMaxPostponements() { return _lb_rescaleMaxPostponements; }
   inline bool& rescaleTestEvacuate() { return _lb_rescaleTestEvacuate; }
   inline char*& treeLBFile() { return _lb_treeLBFile; }
@@ -380,7 +386,6 @@ class LBManager : public CBase_LBManager
   int startLBFn_count;
 
   int resume_epoch = 0;
-  bool step_sync_resume = false;
   int sync_resume_steps = 0;
 
   // Rescale requests. Every PE: the newest request announced
@@ -417,27 +422,20 @@ class LBManager : public CBase_LBManager
   int chare_count;
 
   // Number of load balancing steps whose clients this PE has resumed. Under
-  // +LBSyncResume -- which +LBAsync forces on -- the resume is driven by a
-  // global reduction, so this advances in lockstep everywhere and is
-  // comparable across PEs. An element stopped in AtSyncWait() records the value
+  // synchronized resume (the default; +LBAsync requires it) the resume is
+  // driven by a global reduction, so this advances in lockstep everywhere and
+  // is comparable across PEs. An element stopped in AtSyncWait() records the value
   // it is waiting past, which is how one that gets migrated by the very step it
   // is waiting on can tell, on arrival, that its destination already resumed.
   int resumeEpoch() const { return resume_epoch; }
 
   // A step is resumed on every PE together (the balancer's synchronized
-  // resume) under +LBSyncResume, or when some PE asked for it in the data the
-  // balancer gathers (stepSyncBit): an owner of persistent-family regions or
-  // counters with origins on other objects migrates only at such a step
-  // (doc/internals/persistent-family.md).
-  // This PE's bit, read where the balancer builds this PE's statistics.
-  static bool stepSyncBit();
-  // The gathered bit, from the balancer's decision.
-  void setStepSyncResume() { step_sync_resume = true; }
-  bool syncResumeStep() const { return _lb_args.syncResume() || step_sync_resume; }
+  // resume) unless +LBNoSyncResume is given. A rescale step resumes together
+  // in either case, through CentralLB::RescaleStepDone.
+  bool syncResumeStep() const { return _lb_args.syncResume(); }
   // Where the balancer resumes the step: whether to resume it together.
-  // Counts the steps resumed together. The bit stays set until this PE's
-  // ResumeClients: a migration of the step deferred by migration holds is
-  // made after this call and reads it (CkPersistentBeforeMigrate).
+  // Counts the balancing steps resumed together, except rescale steps under
+  // +LBNoSyncResume, which resume together but are not counted.
   bool takeSyncResume(bool balancing = true)
   {
     const bool sync = balancing && syncResumeStep();
@@ -467,14 +465,12 @@ class LBManager : public CBase_LBManager
   int rescaleKindForStep() const;
   bool stepFollowsRescale() const { return rescale_follow_up; }
   // Every PE, after the rescale point of a request that added PEs: another step
-  // starts before the elements resume. It carries no request, and is resumed on
-  // every PE together.
+  // starts before the elements resume. It carries no request.
   void rescaleFollowUp()
   {
     step_rescale = 0;
     step_rescale_drops = step_rescale_adds = false;
     rescale_follow_up = true;
-    step_sync_resume = true;
   }
   // PE 0: the PEs that stay after the rescale point ordered for a request;
   // empty when all do.
@@ -495,7 +491,6 @@ class LBManager : public CBase_LBManager
     step_rescale = seq;
     step_rescale_drops = kind & kRescaleDrops;
     step_rescale_adds = kind & kRescaleAdds;
-    step_sync_resume = true;
   }
   int stepRescale() const { return step_rescale; }
   bool stepRescaleAdds() const { return step_rescale != 0 && step_rescale_adds; }
@@ -567,6 +562,12 @@ class LBManager : public CBase_LBManager
   std::function<void()> ledgerDoneFn;
   void maybeFireLedger();
   static void ledgerWatch(void* arg);
+  // Arrival-wait stall report (arrivalWaitBegin): when this PE learned its
+  // moves, or -1 when no step is waiting here; whether it was reported.
+  double arrivalWaitSince = -1.0;
+  int arrivalWaitStep = -1;
+  bool arrivalWaitReported = false;
+  void arrivalWatch();
 
  public:
   LBDatabase* getLBDB() { return lbdb_obj; }
@@ -619,6 +620,19 @@ class LBManager : public CBase_LBManager
   // A recorded move that will never be made (the element was destroyed before
   // it left). Without this the step would wait for it forever.
   void ledgerRetireLocal(int locMgr, CmiUInt8 id, const char* why);
+
+  // A balancer that ends its step on arrival counts (CentralLB, TreeLB) calls
+  // this when the PE learns its moves; ResumeClients clears it. A step still
+  // not resumed after the ledger's delay prints, once, this PE's outstanding
+  // arrivals and the moves it ordered that have not left (ledgerWatch).
+  // A stall report was printed for the current or last step (tests).
+  bool arrivalWaitReportedForTest() const { return arrivalWaitReported; }
+  void arrivalWaitBegin()
+  {
+    arrivalWaitSince = CkWallTimer();
+    arrivalWaitStep = mystep;
+    arrivalWaitReported = false;
+  }
 
   void UnregisterOM(LDOMHandle omh) { lbdb_obj->UnregisterOM(omh); }
   void RegisteringObjects(LDOMHandle omh) { lbdb_obj->RegisteringObjects(omh); }

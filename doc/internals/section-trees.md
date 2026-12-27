@@ -34,11 +34,11 @@ entry. It names the section's record (`mCastRoot`) on the home PE, by PE and
 pointer. The record holds `cur`, the current root entry, which a rebuild
 replaces; `cur` is never an obsolete entry. A record is not freed, so the
 proxy and every copy of it, made at any time and held on any PE, stay valid
-while entries are replaced and freed. Its `redNo` is -1, which `contribute`
-refuses, and with error checking on, records and entries start with
-different tag words, checked where a cookie is used (`checkRoot`,
-`checkEntry`), so that a proxy cookie given to `contribute`, or a member's
-cookie given to `rebuild`, aborts with a message.
+while entries are replaced and freed. Records and entries start with
+different tag words, so that `recvRedMsg` can tell a contribution made with
+a copy of the proxy cookie (below); they are checked where a cookie is used
+(`checkRoot`, `checkEntry`), so that a member's cookie given to `rebuild`
+aborts with a message.
 
 - **Multicast.** `sendToSection` on the home PE calls `sendFromHome`; on any
   other PE it sends the whole message to the home PE (`recvFromRemote`),
@@ -78,6 +78,68 @@ cookie given to `rebuild`, aborts with a message.
   multicast rebuild the tree (it sets `needRebuild`); it does nothing while
   the tree is being built, or for a group section.
   `setSection(CkSectionInfo&)` aborts: a registered section has its tree.
+
+### Contributions with a copy of the proxy cookie
+
+A member may contribute with a copy of its section proxy's cookie
+(`proxy.ckGetSectionInfo()`) instead of a cookie from `CkGetSectionInfo`, as
+a program must whose section only reduces and never receives a multicast
+(charm issue #3351). `contribute` sends such a contribution to the cookie's
+PE, the home PE. There `recvRedMsg` sees that the cookie has no `home`, as
+only a proxy's cookie, and hands the message to the record's `cur` as a contribution sent on from an old tree
+(`sourceFlag` 0, `rebuilt` 0): it is counted only in `gcount`, and the root
+completes the reduction (`mixTreeUp`) when every member has contributed.
+The proxy cookie's `redNo` starts at 0 and each copy counts the
+contributions made with it, so a copy is in step with the root only if it
+was used for every reduction of the section; a copy that is behind, such as
+one taken after reductions have completed, aborts in `recvRedMsg`. After a
+restart from disk a copy is empty, like every cookie, and the member takes a
+new one from the delegated-again proxy (`section_restart -copy`). The first
+such contribution to reach a record prints a warning, once per section
+(`mCastRoot::warned`).
+
+Each member stores its own copy (for example a member variable assigned
+from `proxy.ckGetSectionInfo()` once), taken before the section's first
+reduction, and never contributes through a shared proxy such as a readonly
+or a proxy held by a group: `ckGetSectionInfo()` returns a reference, and
+`contribute` advances the `redNo` of the cookie it is given. Members that
+share one copy give one reduction's contributions different numbers, so the
+root never completes it; a copy taken again before the section's first
+reduction completes counts its member twice in it, and one taken after
+aborts (above). Sharing one copy, or taking a new copy later, stalls or
+double-counts a reduction.
+
+`recvRedMsg` refuses two kinds of contribution made with a copy. A copy of a
+cross-array or multi-group section's cookie (the record has `xred`) names
+only the first sub-section (`ckGetSectionInfo()` returns `_sid[0]._cookie`).
+A contribution split into fragments (`nFrags` > 1) would never complete:
+every copy message arrives with `sourceFlag` 0, so only `mixTreeUp` can
+complete the reduction, and it reduces only the fragment of the last
+message.
+
+Cost: every member sends one message per reduction to the home PE and
+nothing is combined on the way, so the home PE receives and reduces one
+message per member. A reduction completed by `mixTreeUp` also sends
+`updateRedNo` to every other entry of the tree (`sendRedNoToChildren`).
+
+All members of one reduction must use the same kind of cookie. A tree entry
+sends its partial result up only when all its local members and children
+have contributed through the tree (`currentTreeUp`). A member that
+contributes through the proxy cookie is never counted there, so its entry
+holds the tree contributions of its subtree, the root's `gcount` stays short
+of the member count, and the reduction stalls (#4670).
+
+Test: `tests/charm++/section_proxycookie`, two sections whose members
+contribute with copies of the proxy cookie, with no multicast, after one, or
+after one before every round, several reductions in a row, while the members
+migrate, and with one PE that starts with no element (`-skip`, the home PE or
+another), in 1, 2 and 3 processes; it checks every result, that the warning
+is printed once per section, that no multicast after a copy reduction goes
+without the tree (`SimpleSend`; `rebuilt` 0 above), and that a late copy and
+a contribution in fragments abort.
+`tests/charm++/xarray_section_reduction -proxycookie` checks the abort for a
+cross-array section. The cell ids are P63-P68 in
+[feature-combinations.md](feature-combinations.md).
 
 ### Order of what a PE forwards
 
@@ -210,6 +272,10 @@ So a cookie of an older epoch is always on the PE where its member was at the
 last rescale that removed PEs. Copies of a cookie get the same entry. The
 trees must be complete before a member contributes, because a reduction with
 contributions through two trees can stall (issue #4670).
+
+A member's copy of the proxy's cookie (above) has no `home`; it names the
+section and not an entry. `contribute` sends to the PE that has the section now
+(`homePe`), and `recvRedMsg` finds the record there (`findRecord`).
 
 A cookie that the program packs as bytes, or takes from a multicast message
 that was buffered while its element moved after the rescale, is not replaced
