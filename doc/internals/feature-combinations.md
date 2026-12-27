@@ -378,6 +378,16 @@ One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M4
 | M106 | userDataMigration |
 | M107 | lateSlotClaim |
 | M108 | slotsCheckpoint |
+| M109 | sfcAsync |
+| M110 | sfcRegions |
+| M111 | sfcMetaLB |
+| M112 | sfcMoveNotMade |
+| M113 | sfcAvailVector |
+| M114 | sfcSingleTrigger |
+| M115 | sfcNoCurvePlace |
+| M116 | sfcColumnsUnchecked |
+| M117 | sfcBalancerList |
+| M118 | sfcReadsSlots |
 | M119 | resumedEpochJoin |
 | P1 | deviceRegionLocal |
 | P2 | regionsDiskCkpt |
