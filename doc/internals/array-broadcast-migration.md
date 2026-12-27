@@ -137,9 +137,10 @@ zcPupWindow, feature-combinations.md):
   manual step's, a step joined ahead with `AtSync(0)`, a `ckMigrate` by a
   direct call, and a `ckMigrate` or `ReadyMigrate(true)` from
   `ckJustMigrated` while the step's resume waits. `migrateMe` sends the
-  element a message, which waits. A `ckMigrate` from the `ResumeFromSync`
-  that the walk gives is made, unless another element of the record still
-  has its resume parked. The check is one test,
+  element a message, which waits, also from the `ResumeFromSync` that the
+  walk gives. A `ckMigrate` from `ResumeFromSync` is refused on every route
+  (M129 resumeDirectMove, #4710); while another element of the record still
+  has its resume parked, this check aborts it first. The check is one test,
   `bufferedActiveRgetMsgs` empty, on the common path: `resumeParked` is set
   only while the id is there, and cleared by the walk before it leaves.
 
@@ -325,9 +326,9 @@ migration, at the memory cost of broadcasts kept until spring cleaning.
   and `ckMigrate` from `ckJustMigrated` with no resume waiting is made at
   once; a step's resume waits for the data, under the test's DistBaseLB
   `NextPeDistLB` with `+LBSyncResume`, and for bound arrays each element is
-  resumed once, after its `ckJustMigrated`; a `ckMigrate` from the
-  `ResumeFromSync` that waited is made, and aborts when a bound partner's
-  resume still waits. The element's pup aborts if packed with its data not
+  resumed once, after its `ckJustMigrated`; a `migrateMe` from the
+  `ResumeFromSync` that waited is made, and a `ckMigrate` there aborts when
+  a bound partner's resume still waits. The element's pup aborts if packed with its data not
   landed.
 - tests/charm++/rescale: lbrescale `-zcpup`, every Cell with `pup_buffer`
   data migrated at the first step with the gets parked: the rescale point is
