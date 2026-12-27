@@ -26,6 +26,7 @@
 # files) for its jobs.
 set -u
 : "${USER:=$(id -un)}"   # a scrontab job may not have it
+: "${HOME:=$(getent passwd "$USER" | cut -d: -f6)}"
 REF=${WEEKLY_REF:-recharm}
 CPU_ACCOUNT=${CPU_ACCOUNT:-asc050025}
 GPU_ACCOUNT=${GPU_ACCOUNT:-asc050025-gpu}
@@ -156,7 +157,11 @@ case "${1:-}" in
     old=$(squeue -u "$USER" -h -o '%i %j') || fail "squeue failed"
     old=$(awk '$2 == "charm-weekly-report" {printf ":%s", $1}' <<< "$old")
     after=()
-    [[ -n $old ]] && after=(-d "afterany$old")
+    if [[ -n $old ]]; then
+      after=(-d "afterany$old")
+      # Said aloud: if that job is held, this week's jobs wait with it.
+      say "Weekly run on anvil: this week's jobs wait for last week's report job (${old#:}), which is still in the queue."
+    fi
 
     submit_job cpu -A "$CPU_ACCOUNT" -p "$CPU_PARTITION" ${after[@]+"${after[@]}"} \
       -N 2 --ntasks-per-node=16 --exclusive -t 120 -o "$ROOT/logs/cpu-$WEEKLY_RUN-%j.out" "$SELF" cpu
