@@ -1788,6 +1788,14 @@ inline void invokeCmaDirectRemoteDeregAckHandler(CkNcpyBuffer &buffInfo, ncpyHan
 }
 
 
+// Tests (CkZcPupTestParkGets): the gets of arriving elements kept unissued;
+// the tests of cell M124 zcPupWindow need it
+struct ZcPupParked {
+  bool on = false;
+  std::vector<NcpyOperationInfo *> gets;
+};
+CkpvStaticDeclare(ZcPupParked *, zcPupParked);
+
 // Register converse handler for invoking ncpy ack
 void initEMNcpyAckHandler(void) {
   ncpy_handler_idx = CmiRegisterHandler((CmiHandler)_ncpyAckHandler);
@@ -1795,6 +1803,8 @@ void initEMNcpyAckHandler(void) {
 #if CMK_SMP
   zcpy_pup_complete_handler_idx = CmiRegisterHandler((CmiHandler)_zcpyPupCompleteHandler);
 #endif
+  CkpvInitialize(ZcPupParked *, zcPupParked);
+  CkpvAccess(zcPupParked) = new ZcPupParked;
 }
 
 inline void invokeRemoteNcpyAckHandler(int pe, void *ref, ncpyHandlerIdx opMode) {
@@ -1908,13 +1918,32 @@ void zcPupIssueRgets(CmiUInt8 id, CkLocMgr *locMgr) {
   CmiUnlock(CksvAccess(_nodeZCPendingLock));
   locMgr->bufferedActiveRgetMsgs.emplace(id, std::vector<CkArrayMessage *>()); // owned by locMgr, no lock
 
+  ZcPupParked &parked = *CkpvAccess(zcPupParked);
   for(std::vector<NcpyOperationInfo *>::iterator it = CpvAccess(newZCPupGets).begin();
         it != CpvAccess(newZCPupGets).end(); ++it) {
     (*it)->destRef = (char *)ref;
+    if (parked.on) {
+      parked.gets.push_back(*it);
+      continue;
+    }
     zcQdIncrement();
     CmiIssueRget(*it); // Issue the Rget
   }
 }
+
+void CkZcPupTestParkGets(bool on) {
+  ZcPupParked &parked = *CkpvAccess(zcPupParked);
+  parked.on = on;
+  if (on) return;
+  std::vector<NcpyOperationInfo *> gets;
+  gets.swap(parked.gets);
+  for (NcpyOperationInfo *info : gets) {
+    zcQdIncrement();
+    CmiIssueRget(info);
+  }
+}
+
+int CkZcPupTestParked() { return (int)CkpvAccess(zcPupParked)->gets.size(); }
 /***************************** End of Zerocopy PUP Support ****************************/
 
 
