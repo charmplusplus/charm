@@ -354,6 +354,7 @@ One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M4
 | M91 | boundArrayDestroy |
 | M92 | boundDestroyMigrating |
 | M119 | resumedEpochJoin |
+| M126 | arrayDestroyRace |
 | P1 | deviceRegionLocal |
 | P2 | regionsDiskCkpt |
 | P3 | migrateMeRegions |
