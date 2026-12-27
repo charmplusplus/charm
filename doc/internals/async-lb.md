@@ -153,13 +153,20 @@ arrays bound to it share) from its creation, or from an array's
 `beginInserting()` (`CkLocMgr::startInserting`, which an in-memory rollback
 also calls for every manager), until that array's `doneInserting()` reaches
 the PE; and from each fire of the PE's barrier until the PE's resume (its
-begin and end receivers). A manager deleted while it holds one, when the last
-array of the manager is destroyed on the PE before that `doneInserting()` or
-during a step there, releases it in `LBDatabase::UnregisterOM`. If it was the
+begin and end receivers). The two intervals overlap on the one flag: the end
+receiver at the PE's resume releases an insertion registration taken during
+the step (a manager created, or a `beginInserting()`, during the step), so the
+PE can fire the next step while that array is still inserting. That is a known
+limit, outside the manual's rule (M13); removing the location managers'
+per-step registration, planned for `next`, closes it. A manager deleted while
+it holds one, when the last array of the manager is destroyed on the PE before
+that `doneInserting()` or during a step there, releases it in
+`LBDatabase::UnregisterOM`. If it was the
 PE's last, the barrier is turned on and, unless a step is in flight there, its
 check is sent to the PE (`CkSyncBarrier::turnOnFromScheduler`), so the
 barrier's receivers do not run inside the destruction (during a step the PE's
-resume is what checks again; see M126's second limit under TreeLB); without
+resume is what checks again; see M126's second limit, under TreeLB and
+HybridBaseLB); without
 the release the PE's barrier stays off and the
 PE fires no later step. load_balancing/array_destroy runs both cases, and a
 series of deletions of which only the last may start the step (`held`). A
