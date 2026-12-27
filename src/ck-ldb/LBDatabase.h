@@ -40,7 +40,7 @@ private:
   int omsRegistering;
   LBCommTable* commTable;
   bool statsAreOn;
-  // GetObjData is running the objects' stepLoad callbacks (program code).
+  // GetObjData is running the objects' stepObj callbacks (program code).
   bool readingObjs = false;
   double obj_walltime;
   LBMachineUtil machineUtil;
@@ -164,7 +164,7 @@ public:
   void RegisteringObjects(LDOMHandle omh);
   void DoneRegisteringObjects(LDOMHandle omh);
   int GetObjDataSz(void);
-  void GetObjData(LDObjData *data);
+  void GetObjData(LDObjData *data, LBUserDataBuffer* records = nullptr);
   void MetaLBCallLBOnChares();
   void MetaLBResumeWaitingChares(int lb_period);
   void ClearLoads(void);

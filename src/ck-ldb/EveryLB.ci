@@ -9,6 +9,7 @@ module EveryLB {
   extern module GreedyRefineCentralLB;
   extern module GreedyRefineCentralGPULB;
   extern module DiffusionLB;
+  extern module SFCLB;
 
   initnode void initEveryLB(void);
 };

@@ -152,7 +152,7 @@ void DistBaseLB::AssembleStats() {
 
   myStats.objData.clear();
   myStats.objData.resize(lbmgr->GetObjDataSz());
-  lbmgr->GetObjData(myStats.objData.data());
+  lbmgr->GetObjData(myStats.objData.data(), &myStats.userData);
 
   myStats.commData.clear();
   myStats.commData.resize(lbmgr->GetCommDataSz());

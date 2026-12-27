@@ -26,6 +26,9 @@
 // With -heavy-pe0 the elements on PE 0 carry the load at iteration 8 instead of
 // the rotating half; whether a step can improve either depends on where the
 // step at iteration 4 put the elements.
+// With -pos each element gives its index as its position through lbPosition,
+// which reaches a balancer that claims the position slot (SFCLB); without it
+// SFCLB takes the array index, the same place on its curve.
 // The first run runs all 12 iterations; a restart from the iteration-4
 // checkpoint runs 5..12 again. Each element carries 1024 ints filled with a
 // pattern of its index and checks them every iteration and at the end.
@@ -198,6 +201,15 @@ public:
       setObjTime(CkMyPe() == 0 ? 100.0 : 1.0);
     else
       setObjTime(hot() ? 100.0 : 1.0);
+  }
+
+  bool lbPosition(float pos[3]) override
+  {
+    static const bool givePos = hasArg("-pos");
+    if (!givePos) return false;
+    pos[0] = (float)thisIndex;
+    pos[1] = pos[2] = 0.0f;
+    return true;
   }
 
   void ckJustMigrated() override

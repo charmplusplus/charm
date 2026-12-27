@@ -258,12 +258,12 @@ endif
 #                             each mode ending in quiescence (#4399)
 #   region_migrate -d         a forwarded expedited message
 #   region_migrate origin_sync owner_sync, and owner_sync -anylb with
-#                             GreedyRefineCentralLB, DiffusionLB and TreeLB
-#                             (tree3-cutoff.json: subtree steps): origins and
-#                             owners migrating at RotateLB steps and at a
-#                             balancer that need not move every element; every
-#                             step resumes on all PEs together (DiffusionLB's
-#                             on its move ledger)
+#                             GreedyRefineCentralLB, DiffusionLB, SFCLB and
+#                             TreeLB (tree3-cutoff.json: subtree steps):
+#                             origins and owners migrating at RotateLB steps
+#                             and at a balancer that need not move every
+#                             element; every step resumes on all PEs together
+#                             (DiffusionLB's on its move ledger)
 #   region_migrate late_target   a target made for another object after both
 #                             called AtSync, its owner moving at the step
 #   region_contents +p4 all   which alloc regions' contents a migration carries
@@ -305,6 +305,7 @@ test-pr: all
 	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DiffusionLB )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer SFCLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json )
 	$(call run, ./region_migrate +p2 late_target $(STEP) )
 	$(call expect_abort,region_migrate,owner_sync,CkRegion: $(NOSYNC_MSG),$(STEP) +LBNoSyncResume)

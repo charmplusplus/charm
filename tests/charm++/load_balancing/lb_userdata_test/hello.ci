@@ -1,12 +1,16 @@
 mainmodule hello {
   readonly CProxy_Main mainProxy;
+  readonly CProxy_Hello helloProxy;
   readonly int nElements;
   readonly int nSteps;
   readonly int lbstep;
+  readonly int testMode;
 
-  mainchare Main {
+  mainchare [migratable] Main {
     entry Main(CkArgMsg *m);
     entry void done(void);
+    entry [reductiontarget] void startCkpt();
+    entry void ckptDone();
   };
 
   array [1D] Hello {

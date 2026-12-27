@@ -421,6 +421,15 @@ void BaseLB::LDStats::pup(PUP::er &p)
     }
   }
   p|objData;
+  if (_lb_version > 4) {
+    // The records once, after the objects (format 5).
+    LBUserDataBuffer records;
+    records.pup(p, objData.data(), objData.size());
+    if (p.isUnpacking()) {
+      userDataBuffers.clear();
+      if (records.recordSize() > 0) userDataBuffers.push_back(std::move(records));
+    }
+  }
   p|from_proc;
   // reset to_proc when unpacking
   if (p.isUnpacking())
