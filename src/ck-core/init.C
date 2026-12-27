@@ -1929,7 +1929,8 @@ void _initCharm(int unused_argc, char **argv)
 
     //CldCallback();
 
-	if (faultFunc) {
+	// A process that joins may have the job's +restart argument.
+	if (faultFunc && !CmiRescaleJoining()) {
 #if CMK_WITH_STATS
 		if (CkMyPe()==0) _allStats = new Stats*[CkNumPes()];
 #endif

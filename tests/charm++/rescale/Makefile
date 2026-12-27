@@ -174,9 +174,9 @@ define shrinkaborts
 endef
 
 # shrink in $(1) processes, one PE each, with options $(3), while $(2) more
-# processes wait to join; it ends with $(4) PEs.
+# processes wait to join; it ends with $(4) PEs. $(5): environment.
 define expands
-	@LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
+	@$(5) LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
 	cat shrink.out; \
 	if [ $$rc -ne 0 ]; then \
 	  echo "shrink $(3) in $(1) processes and $(2) that join: exit $$rc"; exit 1; \
@@ -435,6 +435,8 @@ ifneq ($(TESTRUN_PROCS),2)
 	$(call shrinks,4,1 $(SHRINK_OPTS) +LBCentPE 3,3)
 	$(call expands,1,1,:1 $(EXPAND_OPTS),2)
 	$(call expands,3,1,1:1 $(EXPAND_OPTS),3)
+	@# a job restarted from a checkpoint: the process that joins ignores +restart
+	$(call expands,1,1,:1 $(EXPAND_OPTS),2,JOIN_ARGS="+restart no-such-dir")
 	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
 	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)

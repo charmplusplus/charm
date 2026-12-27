@@ -1,7 +1,7 @@
 #!/bin/sh
 # expand.sh <procs> <joining> <program> <args>: runs the job in <procs> processes
 # and starts <joining> processes that join it, each with TESTRUN (bin/testrun of
-# the build), all with the charm_coordinator that it starts first. A joining process that fails ends the job,
+# the build) and the further arguments JOIN_ARGS, all with the charm_coordinator that it starts first. A joining process that fails ends the job,
 # which would otherwise wait for it.
 procs=$1 joining=$2
 shift 2
@@ -33,7 +33,7 @@ pids=
 i=0
 while [ $i -lt $joining ]; do
   (
-    TESTRUN_PROCS=1 $run "$@" +p1 +rescalable $at +newcomer > "$dir/join$i" 2>&1
+    TESTRUN_PROCS=1 $run "$@" +p1 +rescalable $at +newcomer $JOIN_ARGS > "$dir/join$i" 2>&1
     rc=$?
     cat "$dir/join$i"
     # a process that the job refuses exits with status 0
