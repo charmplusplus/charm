@@ -11,6 +11,8 @@ mainmodule array_destroy {
     entry Main(CkArgMsg*);
     entry void ready();
     entry void destroyedQuiet();
+    entry void joined();
+    entry void heldQuiet();
     entry void arrived(int pe);
     entry void victimGone(int pe);
     entry void resumed(int pe, int steps);

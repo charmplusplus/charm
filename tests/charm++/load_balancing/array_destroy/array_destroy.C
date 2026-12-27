@@ -3,7 +3,9 @@
 // registration with the PE's load-balancing database (which keeps the PE's
 // AtSync barrier off).
 //
-//   ./array_destroy instep|inserting +pN +balancer RotateLB   (N >= 2)
+//   ./array_destroy instep|inserting|held +pN +balancer <balancer>   (N >= 2)
+//
+// instep needs RotateLB; the others run under any balancer.
 //
 // E (array Elem) is one AtSync element, on PE 0; RotateLB moves every
 // migratable element from PE i to PE i + 1 (the last PE's to PE 0) at each
@@ -25,6 +27,26 @@
 //   the doneInserting() broadcast has not reached yet. At quiescence after the
 //   destruction E joins a step.
 //
+// held: X and W1 are created for dynamic insertion and never given a
+//   doneInserting(); W2 is given one, and the setup quiescence lets it reach
+//   every PE. So every PE starts with two registrations (X's and W1's) and W2's
+//   location manager holds none. E joins a step (AtSync) with the barrier off.
+//   Then, each phase ended by quiescence:
+//   1. W1 destroyed (it held a registration, X still does): E is not resumed.
+//      A release that turned the barrier on while another registration
+//      remains would start the step here.
+//   2. W2 destroyed (it held none): E is not resumed. Releasing a
+//      registration for every deleted location manager would start it here.
+//   3. X destroyed on PE 0 only: the release of PE 0's last registration turns
+//      PE 0's barrier on, and the barrier fires from the scheduler (E waits at
+//      it). Its kicks reach the other PEs of its process and the first PE of
+//      the next process, whose barriers X still holds off: they record the
+//      kick. E is not resumed.
+//   4. X destroyed on every other PE (one message each): on a PE that
+//      recorded the kick, the release lets the barrier fire from the
+//      scheduler with no client there; the others fire on a kick, before or
+//      after. E is resumed.
+//
 // Checked: the last step resumes E (on the PE RotateLB moved it to) before
 // quiescence, which comes once the step is over. If the destruction left a
 // PE's barrier off, the step never starts and quiescence comes first: the
@@ -34,12 +56,14 @@
 
 #include "array_destroy.decl.h"
 #include "LBManager.h"
+#include "cksyncbarrier.h"
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int scenario;
 
-enum { kInStep = 0, kInserting = 1 };
-static const char* names[] = {"instep", "inserting"};
+enum { kInStep = 0, kInserting = 1, kHeld = 2 };
+static const int kScenarios = 3;
+static const char* names[] = {"instep", "inserting", "held"};
 
 class PeMap : public CkArrayMap {
   int pe;
@@ -54,6 +78,8 @@ class Main : public CBase_Main {
   CProxy_Elem e;
   CProxy_Holder h;
   CProxy_Victim w;
+  CProxy_Victim w2, x;  // held
+  int heldPhase = 0;
   int step = 0;            // the step E has joined
   int lastResumePe = -1;   // where E was resumed for it
   bool resumedLast = false;
@@ -65,6 +91,9 @@ class Main : public CBase_Main {
   }
 
   void destroyVictim() { CProxy_CkArray(w.ckGetArrayID()).ckDestroy(); }
+  static void destroyOn(const CProxy_Victim& a, int pe) {
+    CProxy_CkArray(a.ckGetArrayID())[pe].ckDestroy();
+  }
 
   void startStep() {
     step++;
@@ -75,20 +104,26 @@ class Main : public CBase_Main {
  public:
   Main(CkArgMsg* m) {
     scenario = -1;
-    for (int s = 0; m->argc >= 2 && s < 2; s++)
+    for (int s = 0; m->argc >= 2 && s < kScenarios; s++)
       if (!strcmp(m->argv[1], names[s])) scenario = s;
-    if (scenario < 0) CkAbort("usage: array_destroy instep|inserting +pN +balancer RotateLB");
+    if (scenario < 0)
+      CkAbort("usage: array_destroy instep|inserting|held +pN +balancer <balancer>");
     delete m;
     if (CkNumPes() < 2) CkAbort("array_destroy: needs 2 or more PEs");
     if (LBManager::Object()->getNLoadBalancers() == 0)
-      CkAbort("array_destroy: needs +balancer RotateLB");
+      CkAbort("array_destroy: needs a balancer (+balancer RotateLB)");
     mainProxy = thisProxy;
     e = CProxy_Elem::ckNew(onPe(1, 0));
     if (scenario == kInStep) {
       h = CProxy_Holder::ckNew(onPe(1, 0));
       w = CProxy_Victim::ckNew(onPe(1, 1));
-    } else {
+    } else if (scenario == kInserting) {
       w = CProxy_Victim::ckNew();  // dynamic insertion; no doneInserting()
+    } else {
+      x = CProxy_Victim::ckNew();   // holds a registration on every PE
+      w = CProxy_Victim::ckNew();   // W1: holds one too
+      w2 = CProxy_Victim::ckNew();  // W2: released by its doneInserting()
+      w2.doneInserting();
     }
     CkPrintf("[TEST] array_destroy %s on %d PEs\n", names[scenario], CkNumPes());
     // every array is set up on every PE before the first step, or the destroy
@@ -99,6 +134,9 @@ class Main : public CBase_Main {
     if (scenario == kInStep) {
       step = 1;
       e[0].step();
+    } else if (scenario == kHeld) {
+      step = 1;
+      e[0].step();  // E reports joined() once its AtSync() has returned
     } else {
       destroyVictim();
       CkStartQD(CkCallback(CkIndex_Main::destroyedQuiet(), thisProxy));
@@ -107,6 +145,34 @@ class Main : public CBase_Main {
 
   // inserting: W is gone on every PE
   void destroyedQuiet() { startStep(); }
+
+  // held: E waits at a barrier that X and W1 hold off on every PE
+  void joined() {
+    destroyVictim();  // W1
+    CkStartQD(CkCallback(CkIndex_Main::heldQuiet(), thisProxy));
+  }
+
+  void heldQuiet() {
+    static const char* after[] = {"W1 (X still registering)", "W2 (held no registration)",
+                                  "X on PE 0 only (the other PEs hold the step)"};
+    if (heldPhase < 3) {
+      if (resumedLast)
+        CkAbort("array_destroy held: E resumed after destroying %s: a PE's barrier came on "
+                "while a location manager there still held its registration",
+                after[heldPhase]);
+    } else {
+      stepQuiet();  // aborts unless E was resumed
+      return;
+    }
+    heldPhase++;
+    if (heldPhase == 1)
+      CProxy_CkArray(w2.ckGetArrayID()).ckDestroy();
+    else if (heldPhase == 2)
+      destroyOn(x, 0);
+    else
+      for (int pe = 1; pe < CkNumPes(); pe++) destroyOn(x, pe);
+    CkStartQD(CkCallback(CkIndex_Main::heldQuiet(), thisProxy));
+  }
 
   // instep: E landed on PE 1 in the first step, which PE 1 cannot resume
   // before H arrives
@@ -130,7 +196,8 @@ class Main : public CBase_Main {
       CkAbort("array_destroy: E resumed %d times after joining %d steps", steps, step);
     const int last = scenario == kInStep ? 2 : 1;
     if (step == 1 && scenario == kInStep) {
-      if (pe != 1) CkAbort("array_destroy: E resumed on PE %d at the first step, expected PE 1", pe);
+      if (pe != 1)
+        CkAbort("array_destroy: E resumed on PE %d at the first step, expected PE 1", pe);
       startStep();  // on PE 1, whose step was in progress at W's destruction
       return;
     }
@@ -159,7 +226,10 @@ class Elem : public CBase_Elem {
  public:
   Elem() { usesAtSync = true; }
   Elem(CkMigrateMessage* m) : CBase_Elem(m) {}
-  void step() { AtSync(); }
+  void step() {
+    AtSync();
+    if (scenario == kHeld) mainProxy.joined();
+  }
   void ResumeFromSync() override {
     steps++;
     mainProxy.resumed(CkMyPe(), steps);
@@ -186,7 +256,13 @@ class Victim : public CBase_Victim {
  public:
   Victim() { setMigratable(false); }
   Victim(CkMigrateMessage* m) : CBase_Victim(m) {}
-  ~Victim() override { mainProxy.victimGone(CkMyPe()); }
+  ~Victim() override {
+    // instep: the destruction must reach PE 1 inside its step, while its
+    // location managers hold the step's registrations
+    if (scenario == kInStep && !CkSyncBarrier::object()->stepInFlight())
+      CkAbort("array_destroy instep: W destroyed on PE %d outside its step", CkMyPe());
+    mainProxy.victimGone(CkMyPe());
+  }
 };
 
 #include "array_destroy.def.h"
