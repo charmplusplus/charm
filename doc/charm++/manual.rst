@@ -9426,7 +9426,10 @@ remedy and ``[combo M124]``:
   (``CProxy_CkArray(a.ckGetArrayID()).ckDestroy()``) while any of its
   elements may be migrating to another process: destroy it after the step's
   ``ResumeFromSync`` (for example from the callback of a reduction
-  contributed in ``ResumeFromSync``), or at quiescence. A destroy that
+  contributed in ``ResumeFromSync``), or at quiescence. The step's
+  ``ResumeFromSync`` waits for the data only of elements that use
+  ``AtSync``, or are bound to one that does; if the elements do not, destroy
+  the array at quiescence. A destroy that
   reaches the element's new PE after the element has been unpacked there and
   before its arrival is complete aborts there. One that reaches the new PE
   before the element's migration message is not detected, and the element's
@@ -9435,7 +9438,9 @@ remedy and ``[combo M124]``:
   (from its ``ckJustMigrated`` on) and, if it migrated at a load-balancing
   step, after that step's ``ResumeFromSync``. Balance with blocking
   ``AtSync()`` steps, and migrate the element by a message (``migrateMe``,
-  which waits for the data) or from ``ResumeFromSync``. Periodic load
+  which waits for the data; also from ``ResumeFromSync``). A ``ckMigrate``
+  from ``ResumeFromSync`` aborts while an element bound to it still waits
+  for its own ``ResumeFromSync``. Periodic load
   balancing (``+LBPeriod``, ``LBManager::SetLBPeriod``), steps joined ahead
   with ``AtSync(0)`` or ``AtSyncStart(0)`` while the element is ready to
   migrate, a ``ckMigrate`` by a direct call, and a ``ckMigrate`` from
@@ -9443,6 +9448,13 @@ remedy and ``[combo M124]``:
   can order the migration too early, and it then aborts; for periodic and
   joined-ahead steps that depends on whether the order lands before the
   data. Under such load balancing, pup the data by value (``PUParray``).
+  Whether a ``ckMigrate`` from ``ckJustMigrated`` is made or aborts depends
+  on whether the data lands before the step resumes the element's new PE;
+  do not rely on either. This protection assumes that the element, or an
+  element bound to it, uses ``AtSync``: only then does a step's resume wait
+  for the data. An element that does not use ``AtSync``, and whose ``pup``
+  uses ``pup_buffer``, must not be moved by load balancing while its data
+  may still be arriving: pup its data by value.
 
 A rescale point counts such a migration as in progress until its data has
 landed (``migrations and post messages``), so a rescale request at a step

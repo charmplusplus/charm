@@ -2029,7 +2029,8 @@ void CkArray::ckDestroy()
             "(pup_buffer) data are still arriving (%d of this array): the deletion would free buffers the gets "
             "still write into, and the location record their arrival needs [combo M124]. Destroy the array after "
             "the step's ResumeFromSync (for example from the callback of a reduction contributed in "
-            "ResumeFromSync), or at quiescence\n",
+            "ResumeFromSync), or at quiescence; at quiescence if its elements neither use AtSync nor are bound to "
+            "elements that do\n",
             type, thisgroup.idx, CkMyPe(), arriving);
   }
   isDestroying = true;

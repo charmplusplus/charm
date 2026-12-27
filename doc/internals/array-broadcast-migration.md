@@ -114,7 +114,9 @@ zcPupWindow, feature-combinations.md):
   `ResumeFromSync`): deleting the element would free the buffers the gets
   write into and the record (and, for the manager's last array, the
   location manager) that their completion looks up. The remedy is a destroy
-  after the step's `ResumeFromSync` or at quiescence. A destroy that reaches
+  after the step's `ResumeFromSync` or at quiescence (at quiescence for
+  elements that do not use AtSync and are bound to none that does: no resume
+  of theirs waits for the data). A destroy that reaches
   the PE before the migration message deletes the array's branch there (and
   the manager with its last array), and the migration is not completed;
   that order is not detected.
@@ -135,7 +137,9 @@ zcPupWindow, feature-combinations.md):
   manual step's, a step joined ahead with `AtSync(0)`, a `ckMigrate` by a
   direct call, and a `ckMigrate` or `ReadyMigrate(true)` from
   `ckJustMigrated` while the step's resume waits. `migrateMe` sends the
-  element a message, which waits. The check is one test,
+  element a message, which waits. A `ckMigrate` from the `ResumeFromSync`
+  that the walk gives is made, unless another element of the record still
+  has its resume parked. The check is one test,
   `bufferedActiveRgetMsgs` empty, on the common path: `resumeParked` is set
   only while the id is there, and cleared by the walk before it leaves.
 
