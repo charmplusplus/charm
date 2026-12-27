@@ -251,7 +251,11 @@ Since beta1:
   that time aborts too ([combo M95]). Every bound element whose
   ResumeFromSync came in that time gets it; only one per index did
   before. Quiescence is no longer detected between the gets and the
-  element's arrival.
+  element's arrival. AMPI: a one-sided call (put, get, accumulate,
+  get-accumulate, compare-and-swap) to a rank on the same PE that is
+  still arriving goes by message instead of reading the rank, and under
+  -pieglobals the lookup of a user-defined reduction operator skips such
+  ranks.
 
 - Fixed, regions: after the origins' array was destroyed and the owner
   migrated at a load-balancing step, destroying a counter before its
