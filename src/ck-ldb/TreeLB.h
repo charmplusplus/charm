@@ -100,7 +100,7 @@ class LevelLogic
    * On other levels, if outgoing > 0, do nothing. Tokens will be sent on a
    * separate code path (see below)
    */
-  virtual void processDecision(TreeLBMessage* decision, int& incoming, int& outgoing)
+  virtual void processDecision(TreeLBMessage* decision, CmiInt8& incoming, CmiInt8& outgoing)
   {
     CkAbort("LevelLogic::processDecision not implemented\n");
   }
@@ -108,15 +108,15 @@ class LevelLogic
   virtual bool makesTokens() { return false; }
 
   /// return nominal load that is being transferred in the tokens
-  virtual int getTokenSets(TreeLBMessage* transferMsg,
-                           std::vector<TreeLBMessage*>& token_sets,
-                           std::vector<int>& destinations)
+  virtual CmiInt8 getTokenSets(TreeLBMessage* transferMsg,
+                               std::vector<TreeLBMessage*>& token_sets,
+                               std::vector<int>& destinations)
   {
     CkAbort("LevelLogic::getTokenSets not implemented\n");
   }
 
   /// IMPORTANT: logic must delete msg when done
-  virtual int tokensReceived(TreeLBMessage* token_set)
+  virtual CmiInt8 tokensReceived(TreeLBMessage* token_set)
   {
     CkAbort("LevelLogic::tokensReceived not implemented\n");
   }
@@ -241,10 +241,12 @@ class TreeLB : public CBase_TreeLB
       comm_children;  // level -> my children PEs in comm-tree connecting level to level+1
   std::vector<LevelLogic*> comm_logic;  // level -> comm logic object for this level
 
-  std::vector<int> expected_incoming;
-  std::vector<int> expected_outgoing;
-  std::vector<int> load_sent;
-  std::vector<int> load_received;
+  // Nominal loads (load x FLOAT_TO_INT_MULT, or object counts at level 0); 64-bit,
+  // since under +LBTestPESpeed a load is time x speed.
+  std::vector<CmiInt8> expected_incoming;
+  std::vector<CmiInt8> expected_outgoing;
+  std::vector<CmiInt8> load_sent;
+  std::vector<CmiInt8> load_received;
   // std::vector<int> notify_after_transfer;
   std::vector<bool> awaitingLB;
   // Per level: the OR of the syncResume bits of the stats deposited in the

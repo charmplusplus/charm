@@ -143,14 +143,14 @@ class SubtreeMigrateDecisionMsg : public TreeLBMessage,
   int num_moves;
   int* src_groups;
   int* dest_groups;
-  int* loads;
+  CmiInt8* loads;
 };
 
 class TokenListMsg : public TreeLBMessage, public CMessage_TokenListMsg
 {
  public:
   // int dest;
-  int load;
+  CmiInt8 load;
   int num_tokens;
   int* local_ids;
   int* oldPes;
@@ -604,7 +604,7 @@ class RootLevel : public LevelLogic
             int& g2 = underloaded[underloaded_idx].first;
             float& l2 = underloaded[underloaded_idx].second;
             float transfer = std::min(l1 - avg_grp_load, avg_grp_load - l2);
-            solution.emplace_back(g1, g2, roundf(FLOAT_TO_INT_MULT * transfer));
+            solution.emplace_back(g1, g2, (CmiInt8)llround((double)FLOAT_TO_INT_MULT * transfer));
             //#if DEBUG__TREE_LB_L1
             if (_lb_args.debug() > 0)
               CkPrintf("[%d] Root: moving %f load from %d to %d\n", CkMyPe(), transfer,
@@ -643,13 +643,13 @@ class RootLevel : public LevelLogic
  protected:
   struct GroupMigration
   {
-    GroupMigration(int src, int dst, float _load)
+    GroupMigration(int src, int dst, CmiInt8 _load)
         : src_group(src), dst_group(dst), load(_load)
     {
     }
     int src_group;
     int dst_group;
-    int load;
+    CmiInt8 load;
   };
 
   int num_groups;
@@ -740,7 +740,7 @@ class NodeSetLevel : public LevelLogic
     return newMsg;
   }
 
-  virtual void processDecision(TreeLBMessage* decision, int& incoming, int& outgoing)
+  virtual void processDecision(TreeLBMessage* decision, CmiInt8& incoming, CmiInt8& outgoing)
   {
     SubtreeMigrateDecisionMsg* d = (SubtreeMigrateDecisionMsg*)decision;
     incoming = outgoing = 0;
@@ -748,7 +748,7 @@ class NodeSetLevel : public LevelLogic
     {
       int& src_group = d->src_groups[i];
       int& dest_group = d->dest_groups[i];
-      int& load = d->loads[i];
+      CmiInt8& load = d->loads[i];
       if (src_group == CkMyPe())
         outgoing += load;
       else if (dest_group == CkMyPe())
@@ -756,20 +756,20 @@ class NodeSetLevel : public LevelLogic
       CkAssert(src_group != dest_group);
     }
 #if DEBUG__TREE_LEVELS_L2
-    CkPrintf("[%d] NodeSetLevel: incoming=%d outgoing=%d\n", CkMyPe(), incoming,
-             outgoing);
+    CkPrintf("[%d] NodeSetLevel: incoming=%lld outgoing=%lld\n", CkMyPe(), (long long)incoming,
+             (long long)outgoing);
 #else
     if (CkMyPe() == 0 && _lb_args.debug() > 1)
-      CkPrintf("[%d] NodeSetLevel: incoming=%d outgoing=%d\n", CkMyPe(), incoming,
-               outgoing);
+      CkPrintf("[%d] NodeSetLevel: incoming=%lld outgoing=%lld\n", CkMyPe(), (long long)incoming,
+               (long long)outgoing);
 #endif
   }
 
   virtual bool makesTokens() { return true; }
 
-  virtual int getTokenSets(TreeLBMessage* transferMsg,
-                           std::vector<TreeLBMessage*>& token_sets,
-                           std::vector<int>& destinations)
+  virtual CmiInt8 getTokenSets(TreeLBMessage* transferMsg,
+                               std::vector<TreeLBMessage*>& token_sets,
+                               std::vector<int>& destinations)
   {
     IStrategyWrapper* wrapper = wrappers[current_strategy];
 
@@ -779,7 +779,7 @@ class NodeSetLevel : public LevelLogic
     // closely matches the load that is supposed to be sent to each destination subtree.
     // this is NOT efficient
     SubtreeMigrateDecisionMsg* d = (SubtreeMigrateDecisionMsg*)transferMsg;
-    int outgoing_nominal_load = 0;
+    CmiInt8 outgoing_nominal_load = 0;
     std::vector<Token> tokens;
     for (int i = 0; i < d->num_moves; i++)
     {
@@ -788,7 +788,7 @@ class NodeSetLevel : public LevelLogic
       {
         int& dest = d->dest_groups[i];
         float load = float(d->loads[i]) / FLOAT_TO_INT_MULT;
-        int nominal_load = d->loads[i];
+        CmiInt8 nominal_load = d->loads[i];
         outgoing_nominal_load += nominal_load;
         tokens.clear();
 #if DEBUG__TREE_LB_L1
@@ -826,7 +826,7 @@ class NodeSetLevel : public LevelLogic
     return outgoing_nominal_load;
   }
 
-  virtual int tokensReceived(TreeLBMessage* msg)
+  virtual CmiInt8 tokensReceived(TreeLBMessage* msg)
   {
     IStrategyWrapper* wrapper = wrappers[current_strategy];
     TokenListMsg* token_set = (TokenListMsg*)msg;
@@ -840,9 +840,9 @@ class NodeSetLevel : public LevelLogic
       wrapper->addForeignObject(token_set->local_ids[i], token_set->oldPes[i],
                                 token_set->loads[i]);
     }
-    int load = token_set->load;
+    CmiInt8 load = token_set->load;
 #if DEBUG__TREE_LB_L2
-    CkPrintf("[%d] Total nominal load in token set is %d\n", CkMyPe(), load);
+    CkPrintf("[%d] Total nominal load in token set is %lld\n", CkMyPe(), (long long)load);
 #endif
     delete token_set;
     return load;
@@ -966,7 +966,7 @@ class NodeLevel : public LevelLogic
     return newMsg;
   }
 
-  virtual void processDecision(TreeLBMessage* decision, int& incoming, int& outgoing)
+  virtual void processDecision(TreeLBMessage* decision, CmiInt8& incoming, CmiInt8& outgoing)
   {
     // will just forward the decision from the root
     CkReferenceMsg(decision); // Add a reference since caller deletes this message
@@ -1142,7 +1142,7 @@ class PELevel : public LevelLogic
     return msg;
   }
 
-  virtual void processDecision(TreeLBMessage* decision_msg, int& incoming, int& outgoing)
+  virtual void processDecision(TreeLBMessage* decision_msg, CmiInt8& incoming, CmiInt8& outgoing)
   {
     const int mype = CkMyPe();
     LLBMigrateMsg* decision = (LLBMigrateMsg*)decision_msg;
@@ -1177,8 +1177,8 @@ class PELevel : public LevelLogic
       }
     }
 #if DEBUG__TREE_LB_L2
-    CkPrintf("[%d] PELevel::processDecision, incoming=%d outgoing=%d\n", CkMyPe(),
-             incoming, outgoing);
+    CkPrintf("[%d] PELevel::processDecision, incoming=%lld outgoing=%lld\n", CkMyPe(),
+             (long long)incoming, (long long)outgoing);
 #endif
   }
 

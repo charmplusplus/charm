@@ -477,6 +477,10 @@ endif
 	rm -f lbdump.* lbsim.out
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -localfreq 2 +balancer TreeLB +TreeLBFile 2groups.json +LBDebug 1)
+	# The same tree under +LBTestPESpeed with a fixed speed of 10^6: the root's
+	# transfer between the two groups, about 550 s x 10^6 work units, must not
+	# overflow (it hung on x86-64 and moved almost nothing on arm64).
+	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -localfreq 2 +balancer TreeLB +TreeLBFile 2groups.json +LBTestPESpeedValue 1000000)
 	# The vector set on PE 0, in the other process than the deciding PE 2 or 3;
 	# PE 3 leaves and returns; broadcast and scattered; in the search, with the
 	# deciding PE moving within a process and across processes; two balancers
