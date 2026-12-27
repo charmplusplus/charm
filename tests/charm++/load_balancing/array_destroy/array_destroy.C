@@ -46,11 +46,16 @@
 //      recorded the kick, the release lets the barrier fire from the
 //      scheduler with no client there; the others fire on a kick, before or
 //      after. E is resumed.
+//   A Probe group's begin receiver aborts if X's array is still in its PE's
+//   group table when the barrier fires there: each fire of phases 3 and 4
+//   follows a release of X's registration, and it must run from the
+//   scheduler, not inside X's destruction (~CkLocMgr).
 //
 // Checked: the last step resumes E (on the PE RotateLB moved it to) before
 // quiescence, which comes once the step is over. If the destruction left a
 // PE's barrier off, the step never starts and quiescence comes first: the
-// test aborts.
+// test aborts. In instep, quiescence before E's first resume aborts too,
+// naming how far the first step got.
 
 #include <cstring>
 
@@ -60,6 +65,7 @@
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int scenario;
+/*readonly*/ CkGroupID xId;  // held: X's array
 
 enum { kInStep = 0, kInserting = 1, kHeld = 2 };
 static const int kScenarios = 3;
@@ -83,6 +89,7 @@ class Main : public CBase_Main {
   int step = 0;            // the step E has joined
   int lastResumePe = -1;   // where E was resumed for it
   bool resumedLast = false;
+  bool arrivedOn1 = false, victimGoneOn1 = false;  // instep, first step
 
   static CkArrayOptions onPe(int n, int pe) {
     CkArrayOptions opts(n);
@@ -124,6 +131,8 @@ class Main : public CBase_Main {
       w = CProxy_Victim::ckNew();   // W1: holds one too
       w2 = CProxy_Victim::ckNew();  // W2: released by its doneInserting()
       w2.doneInserting();
+      xId = x.ckGetArrayID();
+      CProxy_Probe::ckNew();
     }
     CkPrintf("[TEST] array_destroy %s on %d PEs\n", names[scenario], CkNumPes());
     // every array is set up on every PE before the first step, or the destroy
@@ -134,6 +143,7 @@ class Main : public CBase_Main {
     if (scenario == kInStep) {
       step = 1;
       e[0].step();
+      CkStartQD(CkCallback(CkIndex_Main::step1Quiet(), thisProxy));
     } else if (scenario == kHeld) {
       step = 1;
       e[0].step();  // E reports joined() once its AtSync() has returned
@@ -141,6 +151,16 @@ class Main : public CBase_Main {
       destroyVictim();
       CkStartQD(CkCallback(CkIndex_Main::destroyedQuiet(), thisProxy));
     }
+  }
+
+  // instep: the first step has messages in flight until E's resume on PE 1
+  // starts the second (step 2), so quiescence here means it stopped
+  void step1Quiet() {
+    if (step != 1) return;
+    CkAbort("array_destroy instep: quiescence came in the first step, %s",
+            !arrivedOn1      ? "before E arrived on PE 1"
+            : !victimGoneOn1 ? "after E arrived on PE 1, before W's destruction reached it"
+                             : "after W's destruction reached PE 1, before PE 1 resumed E");
   }
 
   // inserting: W is gone on every PE
@@ -182,12 +202,14 @@ class Main : public CBase_Main {
       CkAbort("array_destroy: E arrived on PE %d at the first step, expected PE 1 (run with "
               "+balancer RotateLB)",
               pe);
+    arrivedOn1 = true;
     destroyVictim();
   }
 
   // instep: the destruction has reached PE 1, inside its step
   void victimGone(int pe) {
     if (pe != 1) CkAbort("array_destroy: W's element was on PE %d, expected PE 1", pe);
+    victimGoneOn1 = true;
     h[0].release();
   }
 
@@ -218,6 +240,20 @@ class Main : public CBase_Main {
     CkPrintf("[TEST] PASS\n");
     CkExit();
   }
+};
+
+class Probe : public CBase_Probe {
+ public:
+  Probe() {
+    CkSyncBarrier::object()->addBeginReceiver([] {
+      if (CkLocalBranch(xId) != nullptr)
+        CkAbort("array_destroy held: PE %d's barrier fired inside X's destruction (X's array "
+                "still in the group table); the release must check the barrier from the "
+                "scheduler",
+                CkMyPe());
+    });
+  }
+  Probe(CkMigrateMessage* m) : CBase_Probe(m) {}
 };
 
 class Elem : public CBase_Elem {
