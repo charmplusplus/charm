@@ -12,7 +12,8 @@ module CkArray {
     //Insertion
     entry [inline] void insertElement(CkMarshalledMessage, CkArrayIndex, int listenerData[CK_ARRAYLISTENER_MAXLEN]);
     entry [inline] void demandCreateElement(const CkArrayIndex &idx, int ctor);
-    entry [expedited] void requestDemandCreation(const CkArrayIndex& idx, int ctor, int pe);
+    entry [expedited] void requestDemandCreation(const CkArrayIndex& idx, int ctor, int pe,
+                                                int asker);
     entry void remoteBeginInserting(void);
     entry void sendZCBroadcast(MsgPointerWrapper p);
     entry void remoteDoneInserting(void);

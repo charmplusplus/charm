@@ -1,0 +1,65 @@
+mainmodule heldmsg {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Driver driver;
+  readonly CProxy_Elem arr;
+  readonly CProxy_Elem uarr;
+  readonly CProxy_Elem lead;
+  readonly CProxy_Sib sib;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void step();
+    entry void hit(int kind, int pe);
+    entry void constructed(int pe);
+    entry void movedAndDied();
+    entry void sibConstructed();
+    entry void bothThere(bool both, int pe);
+  };
+
+  group Driver {
+    entry Driver();
+    // reborn
+    entry void spinAsHome(int idx, int oldPe, int newPe);
+    entry void firstLife(int idx, int home, int newPe);
+    entry void killFirst(int idx, int home, int newPe);
+    entry void sendAsHome(int idx, int oldPe, int newPe);
+    entry void afterHold();
+    entry void secondLife(int idx, int newPe);
+    // late answer
+    entry void askThenSpin(int idx, int home);
+    entry void makeAndKill(int idx);
+    entry void killNow(int idx);
+    // late answer to a creation request
+    entry void createTwice(int idx, int home);
+    entry void noticeHandled();
+    // landing, with and without a bound sibling
+    entry void place(int idx, int to, int what);
+    entry void sendWhileLanding(int idx, int what);
+    entry void letItLand();
+    entry void checkBoth(int idx);
+    // refused: a bound insertion while its sibling arrives from another process
+    entry void placeAcross(int idx, int to);
+    entry void waitPacking(int idx, int to);
+    entry void insertAhead(int idx, int from);
+    entry void aheadDone(int from);
+    // bound
+    entry void sendToSib(int idx);
+    // early deaths
+    entry void createMany(int first, int n, int how);
+    entry void sendMany(int first, int n);
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void hold();
+    entry [createhere] void create();
+    entry void moveTo(int pe, bool wait);
+    entry void die();
+  };
+
+  array [1D] Sib {
+    entry Sib();
+    entry void hold();
+    entry [createhere] void create();
+  };
+};
