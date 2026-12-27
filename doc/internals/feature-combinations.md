@@ -73,7 +73,7 @@ A difference above about 2%, or above the run-to-run spread, whichever is larger
 
 ## 3. Cell ids
 
-Every cell with a status has an id (M4, P3). One id names one check or rule and can cover several cells. Each refusal and rule-checked message contains its id as `[combo M24]`, and its test greps for that id. A script (`doc/internals/check-feature-combinations.sh`, to be written) reads sections 4.1 and 4.2 and fails when a "refused" or "rule-checked" id has no message in `src/`, or when a cell's test is not in a Makefile or CMakeLists.txt that a CI job runs. The rescale request's refusals (#4491) carry their ids; a PR adds the id to an older message when it touches the message.
+Every cell with a status has an id (M4, P3). One id names one check or rule and can cover several cells. Each refusal and rule-checked message contains its id as `[combo M24]`, and its test greps for that id. A script (`doc/internals/check-feature-combinations.sh`, to be written) reads sections 4.1 and 4.2 and fails when a "refused" or "rule-checked" id has no message in `src/`, or when a cell's test is not in a Makefile or CMakeLists.txt that a CI job runs. The rescale request's refusals (#4491) carry their ids; a PR adds the id to an older message when it touches the message. Every id also has a short camelCase name, listed in section 4.3, which goes with the id wherever the id is mentioned (PR descriptions, reviews, messages to people), as `M24 asyncRegions`; a PR that adds an id adds its name to section 4.3.
 
 ## 4. Matrix
 
@@ -254,6 +254,166 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | `[reductiontarget]` x `nocopy`, `nocopypost` or `nocopydevice` parameters | refused P61 | charmxi (`Entry::check`, `xi-Entry.C`) rejects the `.ci` file: the reduction wrapper would read the buffer descriptors out of the reduced data, where no reducer puts them. Remedy: a plain parameter, and another entry method for zero-copy sends | `sdag`: xi-errors (`xi_errors/nocopy_reductiontarget.ci`; greps the message and `[combo P61]`) | yes |
 
 Left out on purpose: balancing through an application's own object manager (NAMD; former row "LB by object manager", M46-M48). It is NAMD's own older abstraction, and charm needs no tests for it (Kale, 2026-12-11).
+
+### 4.3 Short names
+
+One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M46-M48 are the ids of the row left out above.
+
+| Id | Short name |
+|---|---|
+| M1 | blockingAtSyncMetaLb |
+| M2 | blockingAtSyncAsync |
+| M3 | atSyncRescale |
+| M4 | atSyncRegions |
+| M5 | atSyncPostP2p |
+| M6 | atSyncCkChannel |
+| M7 | persChannelMigrate |
+| M8 | atSyncDiskCkpt |
+| M9 | atSyncMemCkpt |
+| M10 | atSyncGpuPup |
+| M11 | atSyncPeriodicLb |
+| M13 | atSyncElemInsert |
+| M14 | metaLbUnderAsync |
+| M15 | metaLbRescale |
+| M16 | metaLbRegions |
+| M17 | metaLbPostP2p |
+| M18 | metaLbCkChannel |
+| M19 | metaLbDiskCkpt |
+| M20 | metaLbMemCkpt |
+| M21 | metaLbGpuPup |
+| M22 | periodicLbMetaAsync |
+| M23 | asyncRescale |
+| M24 | asyncRegions |
+| M25 | asyncPostP2p |
+| M26 | asyncCkChannel |
+| M27 | asyncDiskCkpt |
+| M28 | asyncMemCkpt |
+| M29 | asyncGpuPup |
+| M30 | rescaleRegions |
+| M31 | rescalePostP2p |
+| M32 | rescaleCkChannel |
+| M33 | rescalePersChannel |
+| M34 | rescaleDiskCkpt |
+| M35 | rescaleMemCkpt |
+| M36 | rescaleGpuPup |
+| M37 | rescalePeriodicLb |
+| M38 | rescaleSectionReduce |
+| M39 | rescaleStaticInsert |
+| M40 | oneElemRegions |
+| M41 | oneElemPostP2p |
+| M42 | noStopRegionsPost |
+| M43 | postDeviceMigrate |
+| M44 | migrateMePostP2p |
+| M45 | postBcastMigrate |
+| M46 | objMgrMetaLb |
+| M47 | objMgrLbAsync |
+| M48 | objMgrRescale |
+| M49 | metaLbElemInsert |
+| M50 | metaLbDemandCreate |
+| M51 | metaLbMigrateMe |
+| M52 | postBcastRuntimeLb |
+| M53 | postNodeMigrate |
+| M54 | staticInsertLb |
+| M55 | rescaleNotCentralLb |
+| M56 | oneElemRescale |
+| M57 | rescaleAsyncJoin |
+| M58 | migrateMeRescale |
+| M59 | secondMigrateRequest |
+| M60 | postDeviceRuntimeLb |
+| M61 | metaLbDeviceRegions |
+| M62 | treeLbMoveNotMade |
+| M63 | hybridLbMoveNotMade |
+| M64 | stayCancelsLbMove |
+| M65 | deviceZcNoRdma |
+| M66 | deviceZcLcwBackend |
+| M67 | atSyncLoadHook |
+| M68 | migrateMeLoadHook |
+| M69 | metaLbLoadHook |
+| M70 | asyncLoadHook |
+| M71 | unstoppedLoadHook |
+| M72 | rescaleLoadHook |
+| M73 | loadHookUserLoad |
+| M74 | loadHookNotFinite |
+| M75 | loadHookLbFamilies |
+| M76 | loadHookPeriodicLb |
+| M77 | loadHookDeviceLoad |
+| M78 | loadHookDumpSim |
+| M79 | loadHookBoundArrays |
+| M80 | loadHookGroupCharge |
+| M81 | loadHookHybridLb |
+| M82 | loadHookChangesElems |
+| M83 | loadHookCommSend |
+| M84 | diffusionAsync |
+| M85 | diffusionSyncResume |
+| M86 | diffusionMetaLb |
+| M87 | diffusionMoveNotMade |
+| M88 | diffusionAvailVector |
+| M89 | distLbManualStart |
+| M90 | distLbDiskCkpt |
+| M91 | boundArrayDestroy |
+| M92 | boundDestroyMigrating |
+| M119 | resumedEpochJoin |
+| P1 | deviceRegionLocal |
+| P2 | regionsDiskCkpt |
+| P3 | migrateMeRegions |
+| P4 | regionsTreeLbSubtree |
+| P5 | ckChannelDiskCkpt |
+| P6 | gpuPupDiskCkpt |
+| P7 | postDiskCkpt |
+| P9 | memCkptRollbackMoved |
+| P13 | rescaleOrderContext |
+| P14 | rescaleStartupOptions |
+| P15 | persChannelCkLoop |
+| P16 | ownLbPlusBalancer |
+| P17 | regionsMemCkpt |
+| P18 | rescaleReduceInFlight |
+| P19 | rescaleSectionDestroyed |
+| P20 | rescaleWaitingRound |
+| P21 | rescaleRequestVsOrder |
+| P22 | rescaleDuringExit |
+| P23 | rescaleRequestContext |
+| P24 | rescalePendingCkpt |
+| P25 | rescalePe0Leaves |
+| P26 | rescaleNotNoop |
+| P27 | deviceRegionIpc |
+| P28 | deviceRegionNetwork |
+| P29 | deviceRegionStaged |
+| P30 | deviceRegionMigrate |
+| P31 | deviceRegionOwnMemory |
+| P32 | deviceWorkAtSync |
+| P33 | deviceQdVisibility |
+| P34 | deviceRegionNoGpuBuild |
+| P35 | streamRemoteHostRegion |
+| P36 | deviceOwnerNoDevice |
+| P37 | deviceAllocUnknown |
+| P38 | regionsManagedMemory |
+| P39 | deviceRegionCuda |
+| P40 | deviceRegionVmmPool |
+| P41 | regionAllocGpuPool |
+| P42 | deviceRegionQd |
+| P43 | deviceRegionPostChannel |
+| P44 | sectionRestartRedelegate |
+| P45 | sectionStaleCookie |
+| P46 | sectionAutoDelegatePup |
+| P47 | sectionDoubleDelegate |
+| P48 | sectionBufferedMcast |
+| P49 | sectionsRescale |
+| P50 | ckptSingletonChares |
+| P51 | ckptChareDuringRestore |
+| P52 | zcBufferRegRefused |
+| P53 | regionRegRefused |
+| P56 | sdagBufferedMigrate |
+| P57 | sdagWhenNokeep |
+| P58 | sdagScopedMsgMigrate |
+| P59 | sdagSharedClosure |
+| P60 | sdagRednTargetArrays |
+| P61 | rednTargetNocopy |
+| P63 | proxyCookieReduce |
+| P64 | proxyCookieLate |
+| P65 | proxyCookieFrag |
+| P66 | proxyCookieXarray |
+| P67 | proxyCookieShared |
+| P68 | cookieKindMix |
 
 ## 5. Planned (not merged; not in the cells)
 
