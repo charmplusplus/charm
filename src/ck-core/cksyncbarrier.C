@@ -251,7 +251,8 @@ void CkSyncBarrier::resumeClients()
   // The fire of the next step is attempted here also when no end receiver
   // released this PE's last registration (it was released earlier in the step):
   // a kick recorded during the step would be lost otherwise. A balancer that
-  // still holds a registration (CentralLB, DistBaseLB) leaves it off.
+  // still holds its registration here (CentralLB in a step that balances,
+  // DistBaseLB) leaves it off.
   checkBarrier();
 
   for (const auto& c : clients) c->fn();

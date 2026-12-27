@@ -91,14 +91,24 @@ calls `turnOn`, which calls `checkBarrier`; `resumeClients` then calls
 PE's last registration was released earlier in the step (its location managers
 deleted, or an array bound to one created there or given its
 `doneInserting()`), so that a kick recorded during the step is acted on.
-`CentralLB` and `DistBaseLB` hold an anonymous registration from the step's
-statistics until after the client loop (`CentralLB::CheckMigrationComplete`,
-`DistBaseLB::ResumeClients`), so `checkBarrier` returns at once there and
-their release is the attempt; under TreeLB and HybridBaseLB, in a CentralLB
-step that skips balancing, and in a step with no balancer the attempt is
-`resumeClients`', before the loop. resume_once's `twicesolo` runs that case
-under all three, and load_balancing/resume_recheck the early releases under
-TreeLB.
+`CentralLB`, in a step that balances, holds an anonymous registration from its
+statistics (`SendStats`) until after the client loop
+(`CentralLB::CheckMigrationComplete`, which `CentralLB::ResumeClients` calls
+after resuming the PE; a rescale step reaches it through `RescaleStepDone` and
+`ResumeAfterRescale`), and `DistBaseLB` holds one from the start of every step
+until after the loop (`DistBaseLB::ResumeClients`); there `checkBarrier`
+returns at once and their release is the attempt. A CentralLB step that skips
+balancing (`QueryBalanceNow` false, or one PE) sends no statistics and takes no
+hold, so there, as under TreeLB and HybridBaseLB and in a step with no
+balancer, the attempt is `resumeClients`', before the loop. When the PE's only
+client joined the next step before the resume, that attempt fires the next
+step before the loop, which then skips the client (`ResumeFromSyncHelper`):
+resume_once's `twicesolo` runs that case under all three (TreeLB:
+`+p2 +balancer RotateLB`). The attempt counts a kick only if the kick carries
+the epoch of the step another PE started, which is above this PE's `curEpoch`
+after `reset()` (`curKickEpoch`); a late kick of the step that just ended
+carries an epoch no greater than `curEpoch` and is ignored.
+load_balancing/resume_recheck runs the early releases under TreeLB.
 
 On a GPU build `ResumeFromSyncHelper` also leaves joined an element whose move
 this step ordered, with
