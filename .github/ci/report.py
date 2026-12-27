@@ -16,6 +16,7 @@ and the step summary.
 """
 import collections
 import csv
+import datetime
 import glob
 import json
 import os
@@ -31,6 +32,7 @@ EVENT = os.environ.get("EVENT", "")
 LIVE = os.environ.get("MODE") == "live"
 STATUS_ISSUE = os.environ.get("STATUS_ISSUE", "")
 LABEL = "ci-failure"
+KIND = "kind:ci"   # added to a new issue, with LABEL
 MANY = 10
 # Steps whose failures are the directories in results.tsv.
 DIR_STEPS = ("build tests", "test (", "repeat ")
@@ -56,9 +58,19 @@ def post(title, body, summary):
         if issue["title"] == title:
             gh("issue", "comment", str(issue["number"]), "-R", REPO, "--body-file", "-", stdin=body)
             return f"#{issue['number']}"
-    url = gh("issue", "create", "-R", REPO, "--label", LABEL, "--title", title,
+    url = gh("issue", "create", "-R", REPO, "--label", LABEL, "--label", KIND, "--title", title,
              "--body-file", "-", stdin=body).strip()
     return "#" + url.rsplit("/", 1)[-1]
+
+
+def when(t):
+    return datetime.datetime.fromisoformat(t.replace("Z", "+00:00")) if t else None
+
+
+def minutes(a, b):
+    """Minutes from time a to time b of the jobs API, or "-" when either is missing."""
+    a, b = when(a), when(b)
+    return f"{(b - a).total_seconds() / 60:.0f}" if a and b and b >= a else "-"
 
 
 def main():
@@ -74,7 +86,8 @@ def main():
                          f"repos/{REPO}/actions/runs/{RUN_ID}/attempts/{ATTEMPT}/jobs"))
     jobs = [j for page in jobs for j in page["jobs"] if j["name"] not in ("plan", "report")]
 
-    head = f"Run {RUN_URL} ({EVENT}), commit {SHA[:9]}.\n\n"
+    again = f", attempt {ATTEMPT}" if ATTEMPT != "1" else ""
+    head = f"Run {RUN_URL} ({EVENT}{again}), commit {SHA[:9]}.\n\n"
     summary, reported = [], []
 
     failing = [r for r in rows if r["status"] != "pass"]
@@ -102,14 +115,17 @@ def main():
 
     # Failures that are not one directory's: a setup, build or other step,
     # or a job in which more than MANY directories failed. A job that was
-    # given no runner (no steps) is not a failure of the code: it gets no
-    # issue, and the table below says so. rerun.yaml runs such jobs again.
+    # given no runner (no steps) is not a failure of the code: in a run's
+    # first attempt it gets no issue, and the table below says so;
+    # ci-rerun.yaml runs such jobs again. With no runner in a later attempt
+    # too, the job has not run at all for this commit, and that is reported.
     for j in jobs:
         if j["conclusion"] not in ("failure", "cancelled", "timed_out"):
             continue
         if not j.get("steps"):
             j["conclusion"] = "no runner"
-            continue
+            if ATTEMPT == "1":
+                continue
         steps = [s["name"] for s in j.get("steps", []) if s["conclusion"] == "failure"]
         if j["name"] in broken:
             whats = [f"{per_job[j['name']]} directories failed"]
@@ -123,13 +139,27 @@ def main():
             reported.append(f"job {j['name']}: {what} ({ref})")
 
     if EVENT == "schedule" or not LIVE:
-        text = head + "| job | result | directories run | failed | minutes of builds and tests |\n|---|---|---|---|---|\n"
+        # "job minutes" is the job's start to its end; "waited" is the time
+        # the job was queued before a runner took it.
+        text = head + ("| job | result | directories run | failed | minutes of builds and tests "
+                       "| job minutes | waited |\n|---|---|---|---|---|---|---|\n")
         for j in sorted(jobs, key=lambda j: j["name"]):
             mine = [r for r in rows if r["job"] == j["name"]]
             ran = len({(r["label"], r["dir"]) for r in mine if r["label"] != "build"})
             bad = len({(r["label"], r["dir"]) for r in mine if r["status"] != "pass"})
             mins = sum(int(r["secs"]) for r in mine) / 60
-            text += f"| {j['name']} | {j['conclusion']} | {ran} | {bad} | {mins:.1f} |\n"
+            text += (f"| {j['name']} | {j['conclusion']} | {ran} | {bad} | {mins:.1f} "
+                     f"| {minutes(j.get('started_at'), j.get('completed_at'))} "
+                     f"| {minutes(j.get('created_at'), j.get('started_at'))} |\n")
+        starts = [when(j.get("created_at")) for j in jobs if j.get("created_at")]
+        ends = [when(j.get("completed_at")) for j in jobs if j.get("completed_at")]
+        work = sum((when(j["completed_at"]) - when(j["started_at"])).total_seconds()
+                   for j in jobs if j.get("started_at") and j.get("completed_at")
+                   and when(j["completed_at"]) >= when(j["started_at"])) / 60
+        if starts and ends:
+            wall = (max(ends) - min(starts)).total_seconds() / 60
+            text += (f"\nFirst job queued to last job finished: {wall:.0f} minutes. "
+                     f"Sum of the jobs' minutes: {work:.0f}.\n")
         text += "\n" + ("Failures:\n" + "".join(f"- {r}\n" for r in reported) if reported else "No failures.\n")
         if LIVE and STATUS_ISSUE:
             gh("issue", "comment", STATUS_ISSUE, "-R", REPO, "--body-file", "-", stdin=text)
