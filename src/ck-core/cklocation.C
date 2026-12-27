@@ -3823,7 +3823,8 @@ void CkLocMgr::grantTranche(CmiUInt8 base, CmiUInt8 len)
 }
 
 void CkLocMgr::deferInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIndex& idx,
-                              const int listenerData[CK_ARRAYLISTENER_MAXLEN])
+                              const int listenerData[CK_ARRAYLISTENER_MAXLEN],
+                              bool homeApproved)
 {
   // Once per process (a static shared by its PEs); informational.
   static std::atomic<bool> warned{false};
@@ -3851,6 +3852,7 @@ void CkLocMgr::deferInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIn
   d.msg = msg;
   d.idx = idx;
   for (int i = 0; i < CK_ARRAYLISTENER_MAXLEN; ++i) d.listenerData[i] = listenerData[i];
+  d.homeApproved = homeApproved;
   deferredInsertions.push_back(d);
 }
 
@@ -3867,7 +3869,7 @@ void CkLocMgr::resumeDeferredInsertions()
       CkFreeMsg(d.msg);
       continue;
     }
-    mgr->insertElement(d.msg, d.idx, d.listenerData);
+    mgr->insertElement(d.msg, d.idx, d.listenerData, d.homeApproved);
   }
 }
 
@@ -4635,6 +4637,7 @@ void CkLocMgr::reclaim(CkLocRec* rec)
       died.epoch = epoch;
       died.life = rec->getLife();
       homeNoteDeath(rec->getIndex(), died);
+      for (auto& m : managers) m.second->demandCreationDied(rec->getIndex(), false);
     }
     else if (!duringDestruction)
       thisProxy[home].reclaimRemote(rec->getIndex(), rec->getID(), CkMyPe(), epoch,
@@ -4783,8 +4786,8 @@ void CkLocMgr::reclaimRemote(const CkArrayIndex& idx, CmiUInt8 id, int deletedOn
   died.life = life;
   // The updates of a life not reported yet will be dropped when they come
   // (homeNoteLocation), so the approval of its creation ends here.
-  if (!homeNoteDeath(idx, died) && demandCreated)
-    for (auto& m : managers) m.second->demandCreationDied(idx);
+  const bool approvalEnds = !homeNoteDeath(idx, died) && demandCreated;
+  for (auto& m : managers) m.second->demandCreationDied(idx, approvalEnds);
   // Messages that came before this notice and could not be handled without the index
   // (CkArray::handleUnknownByID) are handled again.
   if (cache->getPe(id) == -1 && hasBufferedMsgs(id)) notifyArrays(id, CkMyPe());

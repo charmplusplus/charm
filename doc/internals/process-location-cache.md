@@ -556,6 +556,19 @@ for a later life; the flag moves with the element (`CkLocRec::demandCreated`), w
 can die on another PE than the one it was created on. A message held for an id the
 home does not know prints a warning after 5 s and then every 10 s.
 
+A PE that holds creating messages sends the home one request
+(`CkArray::requestDemandCreation`), which asks both for the location and for the
+creation; the home handles both at once. As two messages, an element that
+registered and died between them left the second waiting for a location that nothing
+would report. In the home's process the home also sees elements in the shared table
+before they register, and sees them gone before their death notice. So: the messages
+the home itself holds go to the location the table shows, since the element may die
+without registering; and while a life is on record with the home
+(`CkLocMgr::homeRecordsLife`) no creation is approved, since a late update of that
+life would end the approval and allow a second element. A request that is not approved
+is kept, and served when the death notice comes (`demandCreationDied`), if a message
+still waits.
+
 Bound arrays: a record can stand on a PE without this array's element. A message
 held there for that element follows the record when it leaves, and goes to the home
 when it dies. An element of a bound array must not be inserted while its sibling is

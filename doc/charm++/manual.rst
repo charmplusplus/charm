@@ -7932,8 +7932,10 @@ bound array. When corresponding elements are created together, before any of
 them migrates, no care is needed. An element must not be inserted while an
 element bound to it may be migrating, whether by load balancing or
 ``migrateMe``: this includes creating a new array bound to one that is
-already in use. Insert it before the migration, or after it has completed
-(at quiescence, for example). The program aborts if the two meet.
+already in use. The element must exist before the migration starts, or be
+inserted after the migration has completed (at quiescence, for example).
+Sending the insertion before the migration starts is not enough, because it may
+be handled later. The program aborts if the two meet.
 
 Bound arrays are often useful if A[i] and B[i] perform different aspects
 of the same computation, and thus will run most efficiently if they lie

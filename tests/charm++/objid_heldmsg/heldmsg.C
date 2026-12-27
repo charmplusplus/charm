@@ -83,7 +83,9 @@ public:
   void ckJustMigrated()
   {
     CBase_Elem::ckJustMigrated();
-    if (dieOnArrival) ckDestroy();
+    if (!dieOnArrival) return;
+    mainProxy.movedAndDied();
+    ckDestroy();
   }
   void pup(PUP::er& p)
   {
@@ -208,6 +210,12 @@ public:
     diesMoving = how == MOVE;
     diesLeft.assign(n, how != STAY);
     diesFirst = first;
+    sendMany(first, n);
+    // A second PE asks for the same elements: only one approval may stand at a time.
+    if (how == MOVE) thisProxy[(CkMyPe() + 2) % CkNumPes()].sendMany(first, n);
+  }
+  void sendMany(int first, int n)
+  {
     for (int i = 0; i < n; i++) uarr[first + i].create();
   }
 
@@ -260,7 +268,7 @@ Elem::Elem()
 
 class Main : public CBase_Main
 {
-  int hits[NKINDS], hitPe[NKINDS], made = 0, sibMade = 0, phase = 0, idx = 0, turn = 0;
+  int hits[NKINDS], hitPe[NKINDS], made = 0, sibMade = 0, moved = 0, lateMade = 0, phase = 0, idx = 0, turn = 0;
   bool created = false, refused = false, refusedLocal = false, early = false;
   static const int PerPe = 200;  // early deaths: messages sent by each PE
   int third = 2;  // the PE that may be in another process
@@ -489,15 +497,27 @@ public:
         next();
         return;
       case 200:
-        if (hits[CREATE] != PerPe * CkNumPes())
+      {
+        const int all = PerPe * CkNumPes();
+        const int sent = idx == 2 ? 2 * all : all;
+        if (hits[CREATE] != sent)
           CkAbort("objid_heldmsg: early deaths: %d of %d messages delivered\n", hits[CREATE],
-                  PerPe * CkNumPes());
+                  sent);
         // Rounds: the first lives die in their constructor; more messages, which find
-        // the elements; the first lives move and die there; more messages.
-        // An approval given twice would make more elements than these (the ones that die
-        // in their constructor do not report).
-        if (idx < 2) expectMade(idx == 0 ? PerPe * CkNumPes() : 0);
-        if (idx == 3) break;
+        // the elements; the first lives move and die there, with two senders for each
+        // element; more messages. An approval given twice would make more elements than
+        // these (the first lives do not report). A first life of the third round may take
+        // the messages before it moves: the fourth round then makes the element.
+        if (idx < 2) expectMade(idx == 0 ? all : 0);
+        if (idx >= 2) lateMade += made;
+        if (idx == 3)
+        {
+          CkPrintf("objid_heldmsg: early deaths: %d elements died after a move\n", moved);
+          if (moved == 0) CkAbort("objid_heldmsg: early deaths: no element moved\n");
+          made = lateMade;
+          expectMade(all);
+          break;
+        }
         begin("early deaths", idx + 1);
         for (int p = 0; p < CkNumPes(); p++)
           driver[p].createMany((idx / 2 * CkNumPes() + p) * PerPe, PerPe,
@@ -505,6 +525,7 @@ public:
         phase = 200;
         next();
         return;
+      }
       default:
         break;
     }
@@ -513,6 +534,7 @@ public:
   }
 
   void constructed(int) { made++; }
+  void movedAndDied() { moved++; }
   void sibConstructed() { sibMade++; }
   void hit(int kind, int pe)
   {

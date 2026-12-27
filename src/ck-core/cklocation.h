@@ -683,6 +683,7 @@ private:
     CkArrayMessage* msg;
     CkArrayIndex idx;
     int listenerData[CK_ARRAYLISTENER_MAXLEN];
+    bool homeApproved;
   };
   std::vector<DeferredInsertion> deferredInsertions;  // this PE's, waiting for a tranche
 
@@ -904,20 +905,13 @@ public:
   /// knows of no later element of its index, here or anywhere
   /// (CkArray_IfNotThere_abortdeleted).
   bool homeKnowsDeleted(CmiUInt8 id) const;
+  /// At the home: a life of id has reported here and its death notice has not come.
+  bool homeRecordsLife(CmiUInt8 id) const { return homeLives.count(id) != 0; }
 
   /// The migration of rec to toPe is ordered by a load-balancing step that
   /// every element of rec joined with a blocking AtSync (ckpersistent.C);
   /// absent gets the arrays whose element did not.
   bool migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& absent);
-
-  /// Ask the home of idx for its location by index, whether or not this PE already
-  /// holds an id for it. The home buffers the request until the element exists, so
-  /// this is the request to pair with a demand-creation request.
-  void requestLocationAtHome(const CkArrayIndex& idx)
-  {
-    const int home = homePe(idx);
-    if (home != CkMyPe()) thisProxy[home].requestLocation(idx, CkMyPe());
-  }
 
   int getMapHandle() const { return mapHandle; }
   CkGroupID getMap() const { return mapID; }
@@ -1063,7 +1057,7 @@ public:
   void resumeDeferredInsertions();                       // on a PE that deferred insertions
   // Hold an insertion until this process has a tranche again (see mintUnique).
   void deferInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIndex& idx,
-                      const int listenerData[CK_ARRAYLISTENER_MAXLEN]);
+                      const int listenerData[CK_ARRAYLISTENER_MAXLEN], bool homeApproved);
   void dummyAtSync(void);
 
   /// return a list of migratables in this local record

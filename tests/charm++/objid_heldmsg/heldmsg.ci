@@ -11,6 +11,7 @@ mainmodule heldmsg {
     entry void step();
     entry void hit(int kind, int pe);
     entry void constructed(int pe);
+    entry void movedAndDied();
     entry void sibConstructed();
     entry void bothThere(bool both, int pe);
   };
@@ -45,6 +46,7 @@ mainmodule heldmsg {
     entry void sendToSib(int idx);
     // early deaths
     entry void createMany(int first, int n, int how);
+    entry void sendMany(int first, int n);
   };
 
   array [1D] Elem {
