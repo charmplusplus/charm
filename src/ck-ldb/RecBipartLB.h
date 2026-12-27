@@ -21,7 +21,7 @@ class RecBipartLB : public CBase_RecBipartLB
 {
  public:
   RecBipartLB(const CkLBOptions& opt);
-  RecBipartLB(CkMigrateMessage* m) : CBase_RecBipartLB(m){};
+  RecBipartLB(CkMigrateMessage* m);
 
   void work(LDStats* stats);
   void pup(PUP::er& p) {}
