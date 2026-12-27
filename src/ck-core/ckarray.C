@@ -1208,7 +1208,11 @@ void CkArray::retryInsertion(CkMarshalledMessage&& m, const CkArrayIndex& idx,
                              int listenerData[CK_ARRAYLISTENER_MAXLEN])
 {
   releasedInsertions.erase(idx);
-  insertElement((CkArrayMessage*)m.getMessage(), idx, listenerData);
+  if (insertElement((CkArrayMessage*)m.getMessage(), idx, listenerData)) return;
+  // The element destroyed itself in its constructor: what waited for the insertion
+  // is handled again, while a sibling's record stands here to hold it.
+  CmiUInt8 id;
+  if (locMgr->lookupID(idx, id) && !locMgr->isRemote(id)) sendBufferedMsgs(id, CkMyPe());
 }
 
 /// This method is called by ck.C or the user to add an element.
@@ -1237,6 +1241,11 @@ bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
     return false;
   }
 
+  // A demand creation at a sibling's record (sendToPe) needed no approval
+  CmiUInt8 known;
+  const bool approved = homeApproved && (!locMgr->lookupID(idx, known) ||
+                                         locMgr->localRecord(known) == nullptr);
+
   // Register the new element with the location manager
   CkLocRec* rec = locMgr->registerNewElement(idx);
   if (rec == nullptr)
@@ -1248,7 +1257,7 @@ bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
     return false;
   }
   CmiUInt8 id = rec->getID();
-  if (homeApproved) rec->demandCreated = true;
+  if (approved) rec->demandCreated = true;
 
   // Make sure the element doesn't already exist
   CkAssertMsg(getEltFromArrMgr(id) == nullptr, "Cannot insert array element twice!");
@@ -2211,6 +2220,34 @@ void CkArray::deliverToElement(CkArrayMessage* msg, ArrayElement* elem)
   elem->ckInvokeEntry(msg->array_ep(), (void*)msg, doFree);
 }
 
+// Print a line, and again every 10 s, while the home still holds a message for an id
+// whose index it does not know. The timer only prints.
+void CkArray::warnUnknownHeldAfter(CmiUInt8 id, double since, double seconds)
+{
+  struct Timer
+  {
+    CkGroupID gid;
+    CmiUInt8 id;
+    double since;
+  };
+  CcdCallFnAfter(
+      [](void* arg, double) {
+        const Timer t = *(Timer*)arg;
+        delete (Timer*)arg;
+        CkArray* a = (CkArray*)CkLocalBranch(t.gid);
+        CkArrayIndex idx;
+        if (a == nullptr || a->bufferedIDMsgs.count(t.id) == 0 ||
+            a->locMgr->recoverIndex(t.id, idx))
+          return;
+        CkPrintf("[%d] Warning: a message for element id %" PRIx64 " of chare array %d has"
+                 " waited %.0f s at the element's home PE, which has not heard of the"
+                 " element's creation\n",
+                 CkMyPe(), t.id, t.gid.idx, CkWallTimer() - t.since);
+        a->warnUnknownHeldAfter(t.id, t.since, 10.0);
+      },
+      new Timer{thisgroup, id, since}, 1000.0 * seconds);
+}
+
 // Handle a message for an element whose index this PE cannot name (recvMsg): the
 // same choices as handleUnknown below, sourced entirely from the id. An id-addressed
 // message buffers against bufferedIDMsgs anyway; bufferForLocation only needs the
@@ -2287,7 +2324,9 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
     // this message overtook both its creation update and its death notice. The first
     // of them to come names the index and releases the message (updateLocation,
     // reclaimRemote).
-    bufferedIDMsgs[id].push_back(msg);
+    std::vector<CkArrayMessage*>& held = bufferedIDMsgs[id];
+    held.push_back(msg);
+    if (held.size() == 1) warnUnknownHeldAfter(id, CkWallTimer(), 5.0);
     return;
   }
 

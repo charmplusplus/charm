@@ -45,15 +45,25 @@ static std::atomic<int> dieWithHome{-1};  // the next element made dies at once
 // time they are made on this PE
 static thread_local int diesFirst = -1;
 static thread_local std::vector<char> diesLeft;
+static thread_local bool diesMoving = false;  // on arrival at the next PE instead
+enum { DIE, MOVE, STAY };
 static std::atomic<bool> packing{false};
 static std::atomic<bool> releasePack{false};
+
+// PE 0, which runs the watchdog, waits here too
+static void waitFor(const std::atomic<bool>& flag, const char* name)
+{
+  const double start = CkWallTimer();
+  while (!flag.load())
+    if (CkWallTimer() - start > 60) CkAbort("objid_heldmsg: PE %d: no %s in 60 s\n", CkMyPe(), name);
+}
 
 enum { HOLD, CREATE, SIB, NKINDS };
 static const int Seconds = 60;  // a message that circulates prevents quiescence
 
 class Elem : public CBase_Elem
 {
-  bool waitInPack = false;
+  bool waitInPack = false, dieOnArrival = false;
 
 public:
   Elem();
@@ -66,14 +76,20 @@ public:
     migrateMe(pe);
   }
   void die() { ckDestroy(); }
+  void ckJustMigrated()
+  {
+    CBase_Elem::ckJustMigrated();
+    if (dieOnArrival) ckDestroy();
+  }
   void pup(PUP::er& p)
   {
     if (waitInPack && p.isSizing())
     {
       packing = true;  // the table already names the destination
-      while (!releasePack.load()) {}
+      waitFor(releasePack, "releasePack");
     }
     p | waitInPack;
+    p | dieOnArrival;
     if (p.isUnpacking()) waitInPack = false;
   }
 };
@@ -95,7 +111,7 @@ public:
   void spinAsHome(int idx, int oldPe, int newPe)
   {
     thisProxy[oldPe].firstLife(idx, CkMyPe(), newPe);
-    while (!releaseHome.load()) {}
+    waitFor(releaseHome, "releaseHome");
   }
   void firstLife(int idx, int home, int newPe)
   {
@@ -120,7 +136,7 @@ public:
     // The old PE must handle that message while the table still names it: the death
     // notice is next in this PE's queue and clears the entry.
     thisProxy[oldPe].afterHold();
-    while (!holdSeen.load()) {}
+    waitFor(holdSeen, "holdSeen");
     thisProxy[CkMyPe()].secondLife(idx, newPe);  // after the death notice
   }
   void afterHold() { holdSeen = true; }
@@ -130,7 +146,7 @@ public:
   {
     uarr[idx].hold();  // no id here: held by index, and the home is asked
     thisProxy[home].makeAndKill(idx);
-    while (!killed.load()) {}  // the home's answer waits in this PE's queue
+    waitFor(killed, "killed");  // the home's answer waits in this PE's queue
   }
   void makeAndKill(int idx)
   {
@@ -166,7 +182,7 @@ public:
   }
   void sendWhileLanding(int idx, bool bound)
   {
-    while (!packing.load()) {}
+    waitFor(packing, "packing");
     if (bound)
     {
       sib[idx].insert(CkMyPe());
@@ -183,9 +199,10 @@ public:
                     CkMyPe());
   }
 
-  void createMany(int first, int n)
+  void createMany(int first, int n, int how)
   {
-    diesLeft.assign(n, true);
+    diesMoving = how == MOVE;
+    diesLeft.assign(n, how != STAY);
     diesFirst = first;
     for (int i = 0; i < n; i++) uarr[first + i].create();
   }
@@ -201,7 +218,7 @@ public:
   }
   void waitPacking(int idx, int to)
   {
-    while (!packing.load()) {}
+    waitFor(packing, "packing");
     thisProxy[to].insertAhead(idx, CkMyPe());
   }
   void insertAhead(int idx, int from)
@@ -218,7 +235,13 @@ Elem::Elem()
   if (thisProxy == uarr && diesFirst >= 0 && k >= 0 && k < (int)diesLeft.size() && diesLeft[k])
   {
     diesLeft[k] = false;
-    ckDestroy();
+    if (diesMoving)
+    {
+      dieOnArrival = true;
+      migrateMe((CkMyPe() + 1) % CkNumPes());
+    }
+    else
+      ckDestroy();
     return;
   }
   mainProxy.constructed(CkMyPe());
@@ -228,7 +251,7 @@ Elem::Elem()
   // answer waits here until the home has handled the death notice too.
   ckDestroy();
   driver[home].noticeHandled();
-  while (!noticeSeen.load()) {}
+  waitFor(noticeSeen, "noticeSeen");
 }
 
 class Main : public CBase_Main
@@ -319,7 +342,7 @@ public:
         if (early)
         {
           begin("early deaths", 0);
-          for (int p = 0; p < CkNumPes(); p++) driver[p].createMany(p * PerPe, PerPe);
+          for (int p = 0; p < CkNumPes(); p++) driver[p].createMany(p * PerPe, PerPe, DIE);
           phase = 200;
           next();
           return;
@@ -456,7 +479,19 @@ public:
         if (hits[CREATE] != PerPe * CkNumPes())
           CkAbort("objid_heldmsg: early deaths: %d of %d messages delivered\n", hits[CREATE],
                   PerPe * CkNumPes());
-        break;
+        // Rounds: the first lives die in their constructor; more messages, which find
+        // the elements; the first lives move and die there; more messages.
+        // An approval given twice would make more elements than these (the ones that die
+        // in their constructor do not report).
+        if (idx < 2) expectMade(idx == 0 ? PerPe * CkNumPes() : 0);
+        if (idx == 3) break;
+        begin("early deaths", idx + 1);
+        for (int p = 0; p < CkNumPes(); p++)
+          driver[p].createMany((idx / 2 * CkNumPes() + p) * PerPe, PerPe,
+                               idx == 2 ? MOVE : STAY);
+        phase = 200;
+        next();
+        return;
       default:
         break;
     }

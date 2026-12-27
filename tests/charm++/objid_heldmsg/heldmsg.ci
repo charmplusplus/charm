@@ -44,7 +44,7 @@ mainmodule heldmsg {
     // bound
     entry void sendToSib(int idx);
     // early deaths
-    entry void createMany(int first, int n);
+    entry void createMany(int first, int n, int how);
   };
 
   array [1D] Elem {

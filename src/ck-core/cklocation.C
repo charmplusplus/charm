@@ -4690,7 +4690,7 @@ void CkLocMgr::reclaim(CkLocRec* rec)
       died.pe = CkMyPe();
       died.epoch = epoch;
       died.life = rec->getLife();
-      homeNoteDeath(rec->getIndex(), died, rec->demandCreated);
+      homeNoteDeath(rec->getIndex(), died);
     }
     else if (!duringDestruction)
       thisProxy[home].reclaimRemote(rec->getIndex(), rec->getID(), CkMyPe(), epoch,
@@ -4738,8 +4738,7 @@ bool CkLocMgr::homeNoteLocation(const CkArrayIndex& idx, const CkLocEntry& e)
   return false;
 }
 
-void CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died,
-                             bool demandCreated)
+bool CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died)
 {
   bool reported = false;  // this life's creation update (or a later one) has come
   if (died.life != 0) deadLives.insert(died.life);
@@ -4769,10 +4768,7 @@ void CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died,
     for (auto& m : managers) m.second->abortDeletedHeld(died.id, idx);
   }
   homeReinstall(idx, died.id);
-  // The update of this life will be dropped when it comes (homeNoteLocation), so
-  // the approval of its creation ends here.
-  if (demandCreated && !reported)
-    for (auto& m : managers) m.second->demandCreationDied(idx);
+  return reported;
 }
 
 void CkLocMgr::homeReinstall(const CkArrayIndex& idx, CmiUInt8 id)
@@ -4841,7 +4837,10 @@ void CkLocMgr::reclaimRemote(const CkArrayIndex& idx, CmiUInt8 id, int deletedOn
   died.pe = deletedOnPe;
   died.epoch = epoch;
   died.life = life;
-  homeNoteDeath(idx, died, demandCreated);
+  // The updates of a life not reported yet will be dropped when they come
+  // (homeNoteLocation), so the approval of its creation ends here.
+  if (!homeNoteDeath(idx, died) && demandCreated)
+    for (auto& m : managers) m.second->demandCreationDied(idx);
   // Messages that came before this notice and could not be handled without the index
   // (CkArray::handleUnknownByID) are handled again.
   if (cache->getPe(id) == -1 && hasBufferedMsgs(id)) notifyArrays(id, CkMyPe());
@@ -5461,6 +5460,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
                                                     bufSize,
                                                     newEpoch, life, gpuBufSize > 0,
                                                     (int)nGpuBufs);
+  msg->demandCreated = rec->demandCreated;
 #if CMK_LBDB_ON
   // The kind of arrival the balancer counts this as, from the step that ordered
   // it (see CkLocRec::lbOrderedTo). The order is taken here, so the record's
@@ -5706,6 +5706,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
   // once the element has registered.
   CkLocRec* rec = createLocal(idx, true, msg->ignoreArrival || msg->asyncArrival || msg->persistentArrival,
                               false /* home told on departure */, msg->epoch, msg->life);
+  rec->demandCreated = msg->demandCreated;
   releaseHeldInsertions(msg->id);  // queued: they run after this landing
 #if CMK_LBDB_ON
   // Reported once the owner's origins have acknowledged their access updates

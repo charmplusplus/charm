@@ -552,7 +552,9 @@ came meanwhile; and the wait of a `createhere` or `createhome` message that reac
 the home before both, for an id whose index the home did not know
 (`CkArray::handleUnknownByID`, released by `CkLocMgr::reclaimRemote`). The notice
 says whether the element was demand-created, since an approval that stands may be
-for a later life.
+for a later life; the flag moves with the element (`CkLocRec::demandCreated`), which
+can die on another PE than the one it was created on. A message held for an id the
+home does not know prints a warning after 5 s and then every 10 s.
 
 Bound arrays: a record can stand on a PE without this array's element. A message
 held there for that element follows the record when it leaves, and goes to the home

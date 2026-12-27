@@ -132,6 +132,7 @@ public:
   // arrival: the destination reports the arrival to the balancer (and acks the
   // ledger) only once they have acknowledged them (CkLocRec::reportHeldArrival).
   bool persistentArrival = false;
+  bool demandCreated = false;  // CkLocRec::demandCreated
   int length;          // Size in bytes of the packed data
   int epoch;
   CmiUInt8 life;       // the element's life tag (CkLocEntry::life)
@@ -566,8 +567,8 @@ private:
   // earlier is cleared and it is not applied.
   bool homeNoteLocation(const CkArrayIndex& idx, const CkLocEntry& e);
   // The home learns that the life `died` ended where `died` says.
-  void homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died,
-                     bool demandCreated);
+  // False if no update of the life that died had come.
+  bool homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died);
   // The entry is empty but another life of the element is known: install it.
   void homeReinstall(const CkArrayIndex& idx, CmiUInt8 id);
 

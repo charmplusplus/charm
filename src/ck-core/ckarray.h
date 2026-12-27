@@ -802,6 +802,7 @@ public:
   /// Home: the element of an approved demand creation died before its creation
   /// update came; approve the creation again if a request waits.
   void demandCreationDied(const CkArrayIndex& idx);
+  void warnUnknownHeldAfter(CmiUInt8 id, double since, double seconds);
   void retryInsertion(CkMarshalledMessage&&, const CkArrayIndex& idx,
                      int listenerData[CK_ARRAYLISTENER_MAXLEN]);
 
