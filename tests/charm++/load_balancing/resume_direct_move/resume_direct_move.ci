@@ -1,0 +1,15 @@
+mainmodule resume_direct_move {
+  readonly CProxy_Main mainProxy;
+  readonly int mode;
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry [reductiontarget] void counted(int n, int counts[n]);
+    entry void quiet();
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void step();
+  };
+};

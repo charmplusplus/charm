@@ -3958,7 +3958,12 @@ The detailed APIs of these two methods are described as follows:
 	     (:numref:`dynamic_insertion`). Insertions and/or deletions may begin again after
 	     load balancing is complete (i.e. ``ResumeFromSync()`` is called for
 	     an object on the given PE for insertions or for the object in
-	     question for deletions). From ``ResumeFromSync()``, insert only
+	     question for deletions). Inside its ``ResumeFromSync()``, delete
+	     an element with a message, ``thisProxy[thisIndex].ckDestroy()`` or
+	     ``ckDestroyLater()``: an element migrated or destroyed directly
+	     while its own ``ResumeFromSync()`` runs (``ckMigrate()``,
+	     ``ckDestroy()``) aborts naming ``[combo M129]``; move it from a
+	     later entry method. From ``ResumeFromSync()``, insert only
 	     onto the element's own PE, which has resumed the step, or onto
 	     another PE after the program's own synchronization, such as a
 	     reduction after ``ResumeFromSync()``: another PE may still be in
@@ -12463,8 +12468,10 @@ it is when they ask.
   hold such targets is not destroyed there.
   A destroy or deletion that another object asks for (by a message to the
   owner) while the owner is between its arrival and its ``ResumeFromSync``
-  must be deferred by the owner: for example, set a flag in the entry method
-  and call ``destroy`` or ``ckDestroy`` in ``ResumeFromSync``.
+  must be deferred by the owner: for example, set a flag in the entry method,
+  then call ``destroy`` in ``ResumeFromSync``, or send the owner's deletion
+  from there as a message, ``thisProxy[thisIndex].ckDestroy()`` (a direct
+  ``ckDestroy`` inside ``ResumeFromSync`` aborts, ``[combo M129]``).
   In ``ckAboutToMigrate`` a ``destroy``, a transfer still in flight when the
   element is packed, or a transfer that completes a round, aborts the
   migration: the load-balancing step has checked for work in progress before

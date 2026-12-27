@@ -196,17 +196,21 @@ static bool ckTakeArrivalSet(int size, const std::vector<CmiUInt8>& blocks,
 }
 #endif
 
+bool _ckInCkExit();
+
 // The runtime's call of an element's ResumeFromSync, which the sync barrier may
 // call while the element is the running object: regions set up there belong to
 // the element, and device memory allocated there is charged to it.
-static inline void ckResumeFromSync(CkMigratable* el)
+void ckResumeFromSync(CkMigratable* el)
 {
   CkPersistentScope scope(el);
 #if CMK_GPU
   CkDeviceChargeScope charge(el->getCkLocRec());
 #endif
   if (el->getCkLocRec() != nullptr && el->getCkLocRec()->persistent != nullptr) CkPersistentResumeFromSync(el);
+  el->resumeFromSyncDepth++;
   el->ResumeFromSync();
+  el->resumeFromSyncDepth--;
 }
 
 #if CMK_GRID_QUEUE_AVAILABLE
@@ -1951,6 +1955,16 @@ void CkMigratable::ckJustRestored(void) {}
 
 CkMigratable::~CkMigratable()
 {
+  // The barrier's resume loop (CkSyncBarrier::resumeClients) may be walking this
+  // element's client; CkExit's scheduler never returns to that loop.
+  if (resumeFromSyncDepth > 0 && !_ckInCkExit())
+    ::CkAbort("An element of %s was migrated or destroyed synchronously while its own "
+              "ResumeFromSync was running [combo M129]: by ckMigrate, ckEmigrate or ckDestroy, by a "
+              "language binding's migrate or delete in its resume hook, or by a waiting move that an "
+              "inline entry method or a scheduler call made there let go. Delete it there with a "
+              "message, thisProxy[thisIndex].ckDestroy() or ckDestroyLater(), and move it from a later "
+              "entry method (manual, \"Load Balancing Chare Arrays\").",
+              _chareTable[thisChareType]->name);
   myRec->noteElementDeleted(this);
   DEBC((AA "In CkMigratable::~CkMigratable %s\n" AB, idx2str(thisIndexMax)));
 #if CMK_OUT_OF_CORE

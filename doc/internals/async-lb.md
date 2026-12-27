@@ -112,6 +112,23 @@ load_balancing/resume_recheck runs the early releases under TreeLB, with a
 recorded kick (`destroy`, `bound`) and with a client that joined the next step
 early (`ahead`).
 
+The client loop walks `clients`, a `std::list`, and calls each client's
+function, which runs the element's `ResumeFromSync` through `ckResumeFromSync`.
+An element migrated or destroyed synchronously inside its own call (`ckMigrate`,
+`ckEmigrate`, `ckDestroy`) is removed from the list by its destructor
+(`removeClient`), and the loop then advances from the erased node.
+`ckResumeFromSync` therefore counts the element's calls in
+`resumeFromSyncDepth` (a count: with no balancer a step can finish, and resume
+the element again, inside one, since `LBManager::InvokeLB` calls
+`ResumeClients` directly), and `~CkMigratable` aborts while it is above 0 (rule
+M129 resumeDirectMove in [feature-combinations.md](feature-combinations.md)).
+The count is kept on every route that calls `ResumeFromSync`, so the outcome
+does not depend on the route. `CkExit` is exempt: its scheduler never returns
+to the loop. Removing a different element erases a node the loop is not
+standing on, which a `std::list` allows. A deletion sent as a message
+(`thisProxy[thisIndex].ckDestroy()`, `ckDestroyLater()`) runs after the call.
+load_balancing/resume_direct_move checks both.
+
 On a GPU build `ResumeFromSyncHelper` also leaves joined an element whose move
 this step ordered, with
 `waitForMigration`, is still waiting for the element's migration holds, or
