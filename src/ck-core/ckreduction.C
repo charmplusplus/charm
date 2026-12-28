@@ -253,10 +253,8 @@ void CkReductionRescaleReset()
 void CkReductionMgr::rescaleReset()
 {
   CkAssert(!roundOpen());
-  if (CmiRescaleMembershipChanged()) {
-    storedCallback.rescaleRenumber();
-    barrier_storedCallback.rescaleRenumber();
-  }
+  storedCallback.rescaleRenumber();
+  barrier_storedCallback.rescaleRenumber();
   kids.clear();
   // Its keys are PE numbers of the old tree.
   inactiveList.clear();
@@ -267,7 +265,7 @@ void CkReductionMgr::rescaleReset()
   init_TopoTree();
 #endif
   // The contributors that a PE that left had counted are counted where they are.
-  if (CmiRescaleMembershipChanged()) gcount = lcount;
+  gcount = lcount;
   // The new parent waits for this PE until it is told that it is inactive.
   checkIsActive();
 }
@@ -2097,7 +2095,7 @@ bool CkNodeReductionMgr::roundOpen()
 void CkNodeReductionMgr::rescaleReset()
 {
   CkAssert(!roundOpen());
-  if (CmiRescaleMembershipChanged() && storedCallback != NULL) storedCallback->rescaleRenumber();
+  if (storedCallback != NULL) storedCallback->rescaleRenumber();
   kids.clear();
 #ifdef BINOMIAL_TREE
   init_BinomialTree();

@@ -398,10 +398,13 @@ void CkRescaleResume() {
 #endif
     CkSingletonRescaleReset();
     g_waitingDone.rescaleRenumber();
+  } else {
+    if (CkMyPe() == 0 && g_ordered) finishOrder(CK_RESCALE_CARRIED_OUT);
+    return;
   }
   CkReductionRescaleReset();
-  if (CmiRescaleMembershipChanged()) CkSectionRescaleReset(g_oldCount);
-  g_sectionStage = CmiRescaleMembershipChanged() && CmiRescaleKeptNodes() < g_oldCount;
+  CkSectionRescaleReset(g_oldCount);
+  g_sectionStage = CmiRescaleKeptNodes() < g_oldCount;
   g_notices = 1;
   CkLocationRescaleReset();
   if (CkMyPe() == 0 && CmiRescaleKeptNodes() < CkNumPes()) sendState();

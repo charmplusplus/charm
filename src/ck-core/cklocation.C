@@ -446,7 +446,8 @@ void CkArrayMap::populateInitial(int arrayHdl, CkArrayOptions& options, void* ct
   /* The CkArrayIndex is supposed to have at most 3 dimensions, which
      means that all the fields are ints, and numElements.nInts represents
      how many of them are used */
-  CKARRAYMAP_POPULATE_INITIAL(CMK_RANK_0(procNum(arrayHdl, idx)) == thisPe);
+  CKARRAYMAP_POPULATE_INITIAL(CMK_RANK_0(_ckRescaleWrapPe(procNum(arrayHdl, idx))) ==
+                              thisPe);
 
   CkFreeMsg(ctorMsg);
 }
@@ -4439,7 +4440,7 @@ void CkLocMgr::informHome(const CkArrayIndex& idx, const CkLocEntry& e)
 
 void CkLocMgr::rescaleReset()
 {
-  if (CmiRescaleMembershipChanged()) map->rescaleReset();
+  map->rescaleReset();
   homeLives.clear();
   std::map<int, std::pair<std::vector<CkArrayIndex>, std::vector<CkLocEntry>>> notices;
   for (const auto& entry : hash)

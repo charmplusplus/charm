@@ -16,6 +16,8 @@
  *   step      the step refuses the request: the program has a section of a group.
  *             The restarted run has none, and removes its last PE.
  *   second    a request without a give-up time removes the last PE; then as nostep.
+ *   middle    as second, but the PE removed is PE 1, so the PEs after it are
+ *             renumbered (4 or more PEs).
  *   intime    the request can be carried out at every second iteration.
  *   replaced  a request that is refused and one that is pending, both with a
  *             give-up time, are followed by one without, which is carried out.
@@ -113,6 +115,10 @@ class Main : public CBase_Main {
       request(CkNumPes() - 1, keep, 0.3);
     } else if (mode == "second") {
       requestLast(0);
+    } else if (mode == "middle") {
+      std::vector<char> keep(CkNumPes(), 1);
+      keep[1] = 0;
+      request(CkNumPes() - 1, keep, 0);
     } else if (mode == "other") {
       requestLast(0);
       std::vector<char> keep(CkNumPes(), 1);
@@ -153,7 +159,7 @@ class Main : public CBase_Main {
     if (mode == "step" && !restarted &&
         (outcome != CK_RESCALE_REFUSED || !strstr(r.text, "[combo P49]")))
       CkAbort("giveup: the request was not refused for the section\n");
-    const bool first = mode == "second" && r.seq == 1;
+    const bool first = (mode == "second" || mode == "middle") && r.seq == 1;
     const int expected = restarted ? CK_RESCALE_CARRIED_OUT
                          : mode == "refused" || mode == "other" || mode == "step" ? CK_RESCALE_REFUSED
                          : first || mode == "replaced" ? CK_RESCALE_CARRIED_OUT

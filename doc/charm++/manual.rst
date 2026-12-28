@@ -15244,8 +15244,8 @@ run of one process, refuses the request.
   branch of a group (``groupProxy[pe]``); and a proxy or a callback to a
   chare that is not an array element, on a PE whose number changed or
   that left, since it holds the PE's number; a future (``CkFuture``) or a
-  semaphore (``CkSemaID``); and a callback of that kind registered as a CCS
-  handler. An old number can now be that of another PE (when PE 1 of 4
+  semaphore (``CkSemaID``); a ``CkNcpyBuffer``, which must be made again;
+  and a callback of that kind registered as a CCS handler. An old number can now be that of another PE (when PE 1 of 4
   leaves, 2 is the PE that was 3), and the message goes there without an
   error.
 - What a removed process does. ``charm_main`` returns in it, so its
