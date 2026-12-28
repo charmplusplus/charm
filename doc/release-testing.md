@@ -90,6 +90,10 @@ submodules are initialized: charm at the tag with `contrib/reconverse` and
 `miniapps` at their recorded commits, under `charm-<version>/`. The same tag
 gives the same bytes on any machine, so the checksum of a second run can be
 compared with the asset's (`charm-<version>.tar.gz.sha256`).
+The script adds `charm-version.txt` (`v<version>`) at the top of the tree; a
+build without git takes its version string from that file. Check it after
+the build: `include/charm-version-git.h` in the build directory defines
+`CHARM_VERSION_GIT` as `"v9.0.0-rc1"` for the rc1 asset, not `"v90000"`.
 
 ## 6. GPU channel run
 
