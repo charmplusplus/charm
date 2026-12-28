@@ -12620,6 +12620,11 @@ the transport does:
   origin's has been applied or answered; these counts travel with the owner
   and the origin. A region and its counter may still be destroyed in either
   order without waiting: the counter's destroy completes after the region's.
+  A transfer through a target after its region's destroy (which "When to
+  call destroy" above rules out) is not always detected at the origin, for
+  example through a copy of the target that reaches it in a message after
+  the destroy did; at the owner it then aborts, or is dropped once the owner
+  has seen an origin array destroyed (a get's ``.done`` then never runs).
 - **Size.** One put or get moves at most ``INT_MAX`` bytes less about 1 KiB
   of headers (just under 2 GiB); a larger one aborts (cell M121 msgTooBig). Split a
   larger transfer into several, or run without the option.
