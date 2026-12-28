@@ -720,7 +720,7 @@ void handleOwnerData(CkPersistentObj* po, const DataHdr* h) {
     if (c != nullptr && c->convDestroying) {
       pe().counts.msgToDestroying++;
     } else if (c != nullptr) {
-      c->stagedHere++;
+      c->expected++;  // owed, as CmiCounterLanded counts the contribution
       CmiCounterContribute(c->conv, 1);
     }
   }
@@ -877,18 +877,15 @@ void regionConvDone(void* arg) {
 // Under +region_messages the messages reported and not yet applied
 // (stagedOwed, per origin: stagedBalance) are counted apart (Message mode):
 // none is owed, or none will come, since they go to the owner element and one
-// deleted drops them (its record has lost its location record).
-// CmiCounterLanded counts their contributions too (stagedHere).
+// deleted drops them (its record has lost its location record). A message
+// applied here adds its contribution to expected (handleOwnerData), as
+// CmiCounterLanded counts it.
 inline bool stagedDone(int64_t owed, const CkPersistentObj* po) {
   return owed <= 0 || po == nullptr || po->rec == nullptr;
 }
 
-// The counter's landed count without the contributions of messages applied
-// here (stagedHere): what direct transfers and .local completions landed.
-inline int64_t directLanded(const CkCounterImpl* c) { return CmiCounterLanded(c->conv) - c->stagedHere; }
-
 bool counterLanded(const CkCounterImpl* c) {
-  return directLanded(c) >= (int64_t)(c->expected + c->localIssued) &&
+  return CmiCounterLanded(c->conv) >= (int64_t)(c->expected + c->localIssued) &&
          stagedDone(c->stagedOwed, c->obj);
 }
 
@@ -953,7 +950,7 @@ void landWaitPoll(void* arg, double) {
                "its origins reported, and the completions of transfers that named it in .local, to land (%" PRId64
                " of %" PRIu64 ", of which %" PRIu64 " .local; by message: %" PRId64 " not yet applied)\n",
                CkMyPe(), describe(w->c->owner, b, sizeof(b)),
-               directLanded(w->c), w->c->expected + w->c->localIssued,
+               (int64_t)CmiCounterLanded(w->c->conv), w->c->expected + w->c->localIssued,
                w->c->localIssued, w->c->stagedOwed);
   }
   CcdCallFnAfter(landWaitPoll, w, 0.05);
@@ -990,7 +987,7 @@ void counterDetached(CkCounterImpl* c) {
     return;
   }
   // for tests: the wait includes .local completions not yet landed
-  if (c->localIssued > 0 && directLanded(c) < (int64_t)(c->expected + c->localIssued))
+  if (c->localIssued > 0 && CmiCounterLanded(c->conv) < (int64_t)(c->expected + c->localIssued))
     pe().counts.localHeld++;
   CcdCallFnAfter(landWaitPoll, new LandWait{nullptr, c, CkWallTimer(), false}, 0.05);
 }
@@ -3079,9 +3076,9 @@ StepHold ownerHoldCause(const CkPersistentObj* po, char* buf, size_t n) {
       return StepHold::Queued;
     }
     if (!counterLanded(c)) {
-      snprintf(buf, n, "counter %u: %" PRId64 " of %" PRIu64 " owed have landed (%" PRIu64 " reported by origins, %"
-               PRIu64 " .local completions); by message %" PRId64 " not yet applied", c->id,
-               directLanded(c), c->expected + c->localIssued, c->expected,
+      snprintf(buf, n, "counter %u: %" PRId64 " of %" PRIu64 " owed have landed (%" PRIu64 " reported by origins or "
+               "applied by message, %" PRIu64 " .local completions); by message %" PRId64 " not yet applied", c->id,
+               (int64_t)CmiCounterLanded(c->conv), c->expected + c->localIssued, c->expected,
                c->localIssued, c->stagedOwed);
       return StepHold::Contributions;
     }
@@ -3179,7 +3176,7 @@ void packOwner(CkPersistentObj* po, const char* cell) {
   if (po->countsAsked) {  // for tests: what landed matches what is owed
     bool exact = true, over = false;
     for (const auto& kv : po->counters) {
-      const int64_t landed = directLanded(kv.second), owed = (int64_t)(kv.second->expected + kv.second->localIssued);
+      const int64_t landed = CmiCounterLanded(kv.second->conv), owed = (int64_t)(kv.second->expected + kv.second->localIssued);
       exact = exact && landed == owed;
       over = over || landed > owed;
     }

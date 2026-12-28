@@ -117,16 +117,15 @@ struct CkCounterImpl {
   bool convDestroying = false;   // CmiCounterDestroy called: conv may be freed any time
   int repliesPending = 0;        // detach replies the destroy waits for
   uint64_t token = 0;            // the destroy's entry in the PE's teardown table
-  uint64_t expected = 0;         // transfers the origins reported (detach and count replies)
+  uint64_t expected = 0;         // transfers the origins reported (detach and count replies),
+                                 // and messages applied here (+region_messages)
   uint64_t localIssued = 0;      // transfers that named it in .local; CmiCounterLanded counts
                                  // their completions, and its destroy and migration wait for them
   uint32_t queued = 0;           // QueuedActions of its rounds not yet handled; its owner's
                                  // migration aborts while one is
   // +region_messages (Message mode): messages its origins reported and not yet
-  // applied here (CkPersistentObj::msgBal), which travel with the owner, and the
-  // contributions CmiCounterContribute made since this PE's CmiCounterCreateFrom
+  // applied here (CkPersistentObj::msgBal), which travel with the owner
   int64_t stagedOwed = 0;
-  int64_t stagedHere = 0;
   CkCallback destroyCb;
   CkPersistentObj* obj = nullptr;
   CmiCounterState migrated;      // written by CmiCounterMove at the pack
