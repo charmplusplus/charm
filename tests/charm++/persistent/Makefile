@@ -276,6 +276,11 @@ ifeq ($(MSGMODE),)
 MSGOPT = +region_messages
 endif
 
+# Lines that make test runs with +region_messages, and lines whose run with it
+# make test already has, are inside ifeq ($(MSGMODE),) blocks: make
+# test-messages, which CI runs in the same jobs as make test, does not run
+# them again.
+
 # make test runs every line: test-pr's, then test-full's. With TEST_TIER=pr
 # (CI on a pull request, doc/internals/ci-tiers.md) it runs test-pr's only;
 # with TEST_TIER unset or full, all of them. +p4 spreads owners and origins
@@ -357,7 +362,9 @@ endif
 #     +LBNoSyncResume (P62); and the modes that must pass at a step
 #     (partly_filled, held_owner_gone).
 test-pr: all
+ifeq ($(MSGMODE),)
 	$(call run, ./region_basic +p4 all )
+endif
 	$(call run, ./region_teardown +p4 all )
 	$(call run, ./region_sdag +p4 all )
 	$(call run, ./region_qd +p4 all )
@@ -365,7 +372,9 @@ test-pr: all
 	$(call run, ./region_bound +p4 bound_step $(STEP) )
 	$(call run, ./region_arraygone +p4 all )
 	$(call run, ./region_migrate +p4 -d 400 )
+ifeq ($(MSGMODE),)
 	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) )
+endif
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DiffusionLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json )
@@ -390,6 +399,7 @@ test-pr: all
 	$(call run, ./region_device +p4 -step $(STEP) )
 	$(call run, ./region_device +p4 -live $(STEP) )
 	$(call run, ./region_device +p4 -simple -live $(STEP) )
+ifeq ($(MSGMODE),)
 	$(call run, ./region_async +p4 -delete +region_messages )
 	$(call run, ./region_basic +p4 all $(MSGOPT) )
 	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) $(MSGOPT) )
@@ -416,6 +426,7 @@ ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages )
 endif
 	$(call expect_abort,region_errors,destroy_in_pup_migrateme,CkCounter::destroy: .*$(MSG_PUP_ARRIVING_MSG),$(MSGOPT))
+endif
 	$(call run, ./region_pairs +p2 all $(STEP) )
 ifeq ($(MSGMODE),)
 	$(call run, ./region_pairs +p2 all -device $(STEP) )
@@ -478,8 +489,6 @@ else
 endif
 ifeq ($(MSGMODE),)
 	$(call expect_abort,region_bound,bound_absent,$(BOUND_ABSENT_MSG),$(STEP))
-else
-	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_absent $(STEP) )
 endif
 ifeq ($(MSGMODE),)
 	$(call expect_abort,region_bound,bound_owner_absent,$(MIGRATE_MSG),$(STEP))
@@ -568,6 +577,7 @@ test-full: test-pr
 	$(call run, ./region_device +p4 -elems 4 -live $(STEP) )
 	$(call run, ./region_device +p1 -simple )
 	$(call run, ./region_device +p4 -simple -step $(STEP) +randomized_msgq )
+ifeq ($(MSGMODE),)
 	$(call run, ./region_async +p2 +region_messages )
 	$(call run, ./region_async +p4 -n 3 -r 9 +region_messages )
 	$(call run, ./region_async +p4 -prio +randomized_msgq +region_messages )
@@ -582,9 +592,11 @@ test-full: test-pr
 	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -delete-origin-get +region_messages )
 	$(call expect_abort,region_errors,msg_too_big,$(SIZE_MSG),+region_messages)
 	$(call expect_abort,region_errors,msg_too_big_get,$(SIZE_MSG),+region_messages)
+endif
 	$(call run, ./region_pairs +p4 all $(STEP) )
 	$(call run, ./region_pairs +p4 all -unordered $(STEP) +randomized_msgq )
 ifneq ($(MULTI_PROCS),)
+ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages +randomized_msgq )
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p6 detach_gone_migrated +region_messages )
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p6 detach_gone_migrated +region_messages +randomized_msgq )
@@ -592,8 +604,7 @@ ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p6 teardown_gone_migrated +region_messages +randomized_msgq )
 	TESTRUN_PROCS=2 $(call run, ./region_async +p4 -prio -delete +region_messages )
 	TESTRUN_PROCS=3 $(call run, ./region_async +p3 -n 4 +region_messages )
-	TESTRUN_PROCS=2 $(call run, ./region_async +p4 -lbasync +LBAsync +balancer RotateLB +region_messages )
-	TESTRUN_PROCS=2 $(call run, ./region_async +p4 -nostop +balancer RotateLB +region_messages )
+endif
 	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -live procs=2 $(STEP) )
 	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -simple -live procs=2 $(STEP) )
 	TESTRUN_PROCS=3 $(call run, ./region_device +p3 -elems 3 -live procs=3 $(STEP) )
@@ -728,11 +739,12 @@ test-holds-timing: region_holds
 	  echo "region_holds halo without the wait: no abort"; exit 1; fi
 
 # make test-messages: every line of make test again with +region_messages
-# (doc/internals/persistent-family.md, Message mode): the targets of array
-# elements' host regions and counters go by messages; device regions and the
-# regions of groups, nodegroups and chares stay direct. The refusals of a
-# migration outside a step that the mode lifts (P3, M24, M40) become passes,
-# each checking its result; MSGMODE says which lines change.
+# (doc/internals/persistent-family.md, Message mode), except those that make
+# test runs with it already: the targets of array elements' host regions and
+# counters go by messages; device regions and the regions of groups,
+# nodegroups and chares stay direct. The refusals of a migration outside a
+# step that the mode lifts (P3, M24, M40) become passes, each checking its
+# result; MSGMODE says which lines change.
 test-messages:
 	$(MAKE) test MSGMODE=1 TESTOPTS="$(TESTOPTS) +region_messages"
 

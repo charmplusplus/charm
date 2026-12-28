@@ -399,7 +399,8 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_VA_RANDOMIZATION=1 .github/ci/run-tests.sh test 1p
       # Every region test again with +region_messages (the manual's "Message
-      # Mode"); the pull request tier runs a few lines of it inside make test.
+      # Mode"), except the lines make test runs with it already (some of them
+      # in the pull request tier).
       - name: tests/charm++/persistent in message mode (single process)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
         run: TESTRUN_VA_RANDOMIZATION=1 timeout 1200 make -C tests/charm++/persistent test-messages CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
