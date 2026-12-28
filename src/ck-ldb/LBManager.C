@@ -5,7 +5,6 @@
 
 #include "converse.h"
 #include <charm++.h>
-#include <ck.h>
 #include "cksyncbarrier.h"
 
 #include "DistributedLB.h"
