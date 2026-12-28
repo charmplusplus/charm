@@ -1,4 +1,5 @@
 mainmodule gputrace {
+  readonly int streamKind;
   mainchare Main {
     entry Main(CkArgMsg* m);
     entry void next();
@@ -11,6 +12,7 @@ mainmodule gputrace {
     entry void partly();             // with tracing off on PE 0
     entry void untraced(bool first); // with tracing off on the worker's PE too
     entry void again(bool first);    // with tracing on again
+    entry void unlogged(bool first); // with tracing off on the worker's PE only
     entry void filler(int i);
     entry void idleDone();
     entry void busyDone();
@@ -18,5 +20,6 @@ mainmodule gputrace {
     entry void partlyDone();
     entry void untracedDone();
     entry void againDone();
+    entry void unloggedDone();
   };
 };

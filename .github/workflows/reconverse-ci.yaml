@@ -155,6 +155,11 @@ env:
   # registration during a step fires the next step after its resume, when it
   # recorded that step's kick (its location managers deleted, or an array bound
   # to them created during the step) or its only element joined that step early.
+  # load_balancing/resume_direct_move: an element migrated or destroyed directly
+  # while its own ResumeFromSync runs aborts naming [combo M129], inside the
+  # barrier's loop and outside it (no balancer); a deletion sent there as a
+  # message (ckDestroy, ckDestroyLater) works and a second step completes with
+  # exactly the survivors; CkExit after ckDestroyLater there exits 0.
   # readonly_zc: readonlies of at least 1 MiB are broadcast at startup by gets
   # down the node spanning tree; every byte checked on every PE, small ones
   # still in the message; 2 and 6 processes cross the network.
@@ -220,6 +225,7 @@ env:
     tests/charm++/load_balancing/resume_once
     tests/charm++/load_balancing/array_destroy
     tests/charm++/load_balancing/resume_recheck
+    tests/charm++/load_balancing/resume_direct_move
     tests/charm++/xarray_section_reduction
     tests/charm++/jacobi3d-coro
     tests/charm++/ckcoro
@@ -1037,6 +1043,7 @@ jobs:
             relink.script \
             src/scripts/commitid.sh \
             src/scripts/testrun \
+            tests/site/weekly.sh \
             .github/ci/run-tests.sh \
             .github/ci/apt-install.sh
 
