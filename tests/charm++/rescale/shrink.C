@@ -719,7 +719,50 @@ static void sectionSumHere(void *m) {
   delete (CkReductionMsg *)m;
 }
 
+#if CMK_GPU
+#include "hapi.h"
+// Device memory that moves with its Cell through the device pup.
+class DeviceCopy {
+  static const int N = 4096;
+  CmiInt8 *d = nullptr;
+  void alloc() { if (d == nullptr) hapiCheck(hapiMalloc((void **)&d, N * sizeof(CmiInt8))); }
+
+public:
+  ~DeviceCopy() { if (d != nullptr) hapiCheck(hapiFree(d)); }
+  void set(CmiInt8 v) {
+    alloc();
+    std::vector<CmiInt8> h(N);
+    for (int i = 0; i < N; i++) h[i] = v + i;
+    hapiCheck(hapiMemcpy(d, h.data(), N * sizeof(CmiInt8), hapiMemcpyHostToDevice));
+  }
+  void check(CmiInt8 v, int cell) const {
+    std::vector<CmiInt8> h(N);
+    hapiCheck(hapiMemcpy(h.data(), d, N * sizeof(CmiInt8), hapiMemcpyDeviceToHost));
+    for (int i = 0; i < N; i++)
+      if (h[i] != v + i)
+        CkAbort("shrink: Cell %d on PE %d: device element %d is %lld, expected %lld\n", cell,
+                CkMyPe(), i, (long long)h[i], (long long)(v + i));
+  }
+  void pup(PUP::er &p) {
+    alloc();
+    if (p.isUnpacking()) hapiCheck(hapiMemset(d, 0xA5, N * sizeof(CmiInt8)));
+    p(d, N, PUP::PUPMode::DEVICE);
+    if (p.isDeleting()) {
+      hapiCheck(hapiFree(d));
+      d = nullptr;
+    }
+  }
+};
+#else
+struct DeviceCopy {
+  void set(CmiInt8) {}
+  void check(CmiInt8, int) const {}
+  void pup(PUP::er &) {}
+};
+#endif
+
 class Cell : public CBase_Cell {
+  DeviceCopy device;  // of v
   CmiInt8 v, got = 0;
   int it = -1, gotIt = -1;
   CkSectionInfo cookie;
@@ -741,17 +784,20 @@ class Cell : public CBase_Cell {
 
 public:
   Cell(bool twin_) : v(thisIndex + 1), twin(twin_) {
+    device.set(v);
     usesAtSync = !twin;
     usesAutoMeasure = false;
   }
   Cell(CkMigrateMessage *) { usesAutoMeasure = false; }
   void UserSetLBLoad() override { setObjTime(twin ? 0 : 1e-3); }
-  void pup(PUP::er &p) { p | v; p | got; p | it; p | gotIt; p | cookie; p | own; p | ownMade; p | twin; PUParray(p, ownCookies, 3); }
+  void pup(PUP::er &p) { p | v; p | got; p | it; p | gotIt; p | cookie; p | own; p | ownMade; p | twin; PUParray(p, ownCookies, 3); device.pup(p); }
 
   void step(int i, bool) {
     if (i != it + 1) CkAbort("shrink: Cell %d: step %d after %d\n", thisIndex, i, it);
     it = i;
+    device.check(v, thisIndex);
     v = (3 * v + i + thisIndex) % 1000003;
+    device.set(v);
     thisProxy[(thisIndex + 1) % numCells].recv(i, v);
     done();
   }
@@ -818,6 +864,7 @@ public:
     if (twin || thisIndex % 2 == 0) reduce();
   }
   void ResumeFromSync() {
+    device.check(v, thisIndex);
     if (atResume && thisIndex % 2 == 0)
       CProxy_CkMulticastMgr(mcastId).ckLocalBranch()->contribute(
           sizeof(v), &v, CkReduction::sum_long_long, cookie);
