@@ -283,6 +283,29 @@ Since beta1:
   known location (#4309); pup_buffer with an empty buffer, and a
   duplicate device ack (#4540).
 
+- Fixed, zero-copy pup (#4687): an array element that migrates with
+  pup_buffer data to a PE of another process is complete there only once
+  that PE's zero-copy gets have landed. Destroying the whole array in
+  that time crashed, or aborted with the regions' message ([combo M4])
+  for an owner of regions; it now aborts with a message that names the
+  remedy (destroy the array after the step's ResumeFromSync, or at
+  quiescence). Migrating the element again in that time (a periodic or
+  joined-ahead load balancing step, ckMigrate by a direct call, or a
+  migration before the ResumeFromSync of the step that migrated it) packed
+  unfilled buffers or lost that ResumeFromSync; it now aborts likewise,
+  as does deleting the element by a direct call (an [inline] or [local]
+  entry method, ckLocal(), an inline callback, TRAM's local delivery).
+  Inserting an element of a bound array at that index on that PE in
+  that time, also by a [createhere] or [createhome] message that creates
+  it, aborts too ([combo M95]). Every bound element whose
+  ResumeFromSync came in that time gets it; only one per index did
+  before. Quiescence is no longer detected between the gets and the
+  element's arrival. AMPI: a one-sided call (put, get, accumulate,
+  get-accumulate, compare-and-swap) to a rank on the same PE that is
+  still arriving goes by message instead of reading the rank, and under
+  -pieglobals the lookup of a user-defined reduction operator skips such
+  ranks.
+
 - Fixed, regions: after the origins' array was destroyed and the owner
   migrated at a load-balancing step, destroying a counter before its
   region read freed memory and aborted; a region is now paired with its

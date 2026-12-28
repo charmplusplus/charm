@@ -500,6 +500,12 @@ void _zcpyPupCompleteHandler(zcPupPendingRgetsMsg *msg);
 
 class CkLocMgr;
 void zcPupIssueRgets(CmiUInt8 id, CkLocMgr *locMgr);
+// Tests: while on, this PE keeps the zero-copy pup gets of the elements that
+// arrive here unissued, so each waits as if they were in flight (they are not
+// counted for quiescence detection); off issues the kept ones.
+// CkZcPupTestParked: how many are kept. For the tests of cell M124 zcPupWindow.
+void CkZcPupTestParkGets(bool on);
+int CkZcPupTestParked();
 
 void CkRdmaZCPupCustomHandler(void *ack);
 
