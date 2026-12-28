@@ -3,6 +3,19 @@
 #include <random>
 #include <vector>
 
+// AddressSanitizer keeps freed blocks for a while (256 MB by default), so
+// under it the memory test's growth is printed but not checked.
+#if defined(__SANITIZE_ADDRESS__)
+#define ASAN_BUILD 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ASAN_BUILD 1
+#endif
+#endif
+#ifndef ASAN_BUILD
+#define ASAN_BUILD 0
+#endif
+
 #define MIGRATION_ELEMS 64
 #define SUMS 100
 
@@ -322,8 +335,15 @@ public:
     const CmiUInt8 now = CmiMemoryUsage();
     if (round == MEMORY_WARMUP) base = now;
     if (round == MEMORY_ROUNDS - 1 && now > base + MEMORY_LIMIT)
-      CkAbort("SDAG reduction memory test: %.1f MB more in use after %d rounds\n",
-              (now - base) / 1e6, MEMORY_ROUNDS - 1 - MEMORY_WARMUP);
+    {
+      if (ASAN_BUILD)
+        CkPrintf("SDAG reduction memory test: %.1f MB more in use after %d rounds, "
+                 "not checked under AddressSanitizer\n",
+                 (now - base) / 1e6, MEMORY_ROUNDS - 1 - MEMORY_WARMUP);
+      else
+        CkAbort("SDAG reduction memory test: %.1f MB more in use after %d rounds\n",
+                (now - base) / 1e6, MEMORY_ROUNDS - 1 - MEMORY_WARMUP);
+    }
   }
 
   void contributePair() {
