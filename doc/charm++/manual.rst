@@ -12618,6 +12618,9 @@ the transport does:
   attachments), and the load balancer's communication graph records these
   transfers as the array messages they are.
 
+A rescale is refused while any region, counter or target exists, in message
+mode as in direct mode ([combo M30]): destroy them before requesting one.
+
 The tests are ``region_async`` in ``tests/charm++/persistent`` (owners and
 origins migrating in the middle of rounds, under ``migrateMe`` and
 ``+LBAsync``, a deleted owner, and a get's reply to a deleted origin),

@@ -1658,9 +1658,12 @@ aborts above that with M121 msgTooBig's message, in `newDataMsg` for a put and i
 `getMsg` for a get, whose reply carries the bytes), and a large put is copied twice:
 into the message at the origin and into the region at the owner's PE, where
 every put into that owner lands. `CheckRounds` sees only contributions through
-attachments. A rescale (M30) still refuses live regions (stage S4). The
-run-time switch between modes (S2, S3) and device regions (S1b) are later
-stages.
+attachments. A rescale (M30) is refused while regions, counters or targets
+exist, in message mode as in direct mode; message-mode regions crossing a
+rescale (S4) wait until an application needs regions together with rescale.
+The run-time switch between modes (S2, S3) will not be built: the mode is
+chosen once per run (Kale, 2026-12-27). Device regions (S1b) are a later
+stage.
 
 ## Quiescence detection
 
