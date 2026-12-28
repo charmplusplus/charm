@@ -4198,6 +4198,8 @@ CkPersistentMigrationCounts& CkPersistentMigrationCountsHere() { return pe().cou
 
 bool CkPersistentMessageMode() { return g_messages; }
 
+size_t CkPersistentMsgHeaderBytes() { return sizeof(DataHdr); }
+
 void CkPersistentUseDeviceOpsForTest(const CmiDeviceOps* ops) {
 #if CMK_GPU
   (void)ops;

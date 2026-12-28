@@ -38,9 +38,10 @@
  *                   CkLoop or OpenMP helper, which puts through it (checked in
  *                   error-checking builds; elsewhere the mode says it skips,
  *                   with the expected message)
- *   msg_too_big     under +region_messages: element 1 puts 2 GiB (malloc'd, never
- *                   touched) through a target of a 2 GiB region of element 0;
- *                   aborts before any copy (M121)
+ *   msg_too_big     under +region_messages: element 1 puts one byte more than
+ *                   one message carries (INT_MAX less the data header and
+ *                   1 KiB; malloc'd, never touched) through a target of a
+ *                   2 GiB region of element 0; aborts before any copy (M121)
  *   msg_too_big_get the same with a get, which aborts as it is issued (M121)
  *   msg_device_src  under +region_messages, mock device operations: element 1
  *                   puts from device memory through its target of element
@@ -227,6 +228,7 @@
  */
 #include "region_errors.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
+#include <climits>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -285,7 +287,10 @@ static bool msgPassMode(int m) {
 static inline int lastPe() { return CkNumPes() - 1; }
 static const size_t B = 1000;
 static const size_t BIG = 1u << 20;
-static const size_t kHuge = (size_t)1 << 31;  // msg_too_big: above one message's limit (INT_MAX)
+static const size_t kHuge = (size_t)1 << 31;  // msg_too_big's region; msg_too_big_get's get
+// msg_too_big: one byte more than one message carries (kMsgMaxBytes in
+// ckpersistent.C), so a limit that left out either margin lets it through
+static size_t overLimit() { return (size_t)INT_MAX - CkPersistentMsgHeaderBytes() - 1024 + 1; }
 
 // The modes that run under the mock device operations, installed on every
 // process before any region (a build without CUDA or HIP).
@@ -838,7 +843,7 @@ public:
       }
 #endif
       case GET_PAST: CkGet(dst.data(), 2 * B, tgt); break;
-      case MSG_TOO_BIG: CkPut(tgt, malloc(kHuge), kHuge); break;  // aborts (M121)
+      case MSG_TOO_BIG: CkPut(tgt, malloc(overLimit()), overLimit()); break;  // aborts (M121)
       case MSG_TOO_BIG_GET: CkGet(malloc(kHuge), kHuge, tgt); break;
       case NO_REGION: CkPut(tgt, src.data(), 8); break;
       case NO_COUNTER: CkSignal(tgt); break;

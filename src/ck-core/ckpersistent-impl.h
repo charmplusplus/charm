@@ -308,6 +308,9 @@ struct CkPersistentMigrationCounts {
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 // For tests: whether +region_messages is on (Message mode).
 bool CkPersistentMessageMode();
+// For tests: the bytes of the header of a put or get by message, which one
+// message's limit leaves room for, with 1 KiB more (M121).
+size_t CkPersistentMsgHeaderBytes();
 // For tests: called on the origin's PE once an origin object has answered an
 // owner's count request, with the object and the owner (CkTarget::ready is
 // then false for the owner's targets).
