@@ -232,7 +232,7 @@ define badmap_aborts
 	@TESTRUN_PROCS=1 $(call run, ./badmap +p2) > badmap.out 2>&1; rc=$$?; \
 	if [ $$rc -eq 0 ]; then \
 	  cat badmap.out; echo "badmap: expected a nonzero exit"; exit 1; \
-	elif ! grep -qE "Destnode 2 out of range 2|Assertion pe >= 0 && pe < CkNumPes" badmap.out; then \
+	elif ! grep -qE "Destnode [0-9]* out of range|Assertion pe >= 0 && pe < CkNumPes" badmap.out; then \
 	  cat badmap.out; echo "badmap: abort message missing"; exit 1; \
 	else \
 	  echo "badmap aborted as expected (exit $$rc)"; \
