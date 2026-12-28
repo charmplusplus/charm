@@ -470,8 +470,10 @@ void CkPersistentMigrationDropped(CkLocRec* rec);
 // CkArray::ckDestroy, on each PE, after the PE's elements are deleted: destroys
 // and arrivals of owners here stop waiting for origins of that array.
 void CkPersistentArrayGone(CkArrayID aid);
-// Startup, rank 0, after the built-in modules are registered: the message
-// CkArray_IfNotThere_abortdeleted prints for a control message.
+// Startup, rank 0, after the built-in modules are registered: the ifDeleted
+// hooks (CkRegisterIfDeleted) of the control entry, which aborts with its own
+// text, and of ckPersistentData, which counts the drop of a put or signal to a
+// deleted owner (a get aborts, M120).
 void CkPersistentRegister();
 // The end of the exit sequence on this PE: handles released later (static
 // objects) touch nothing.

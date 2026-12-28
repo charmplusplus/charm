@@ -24,7 +24,8 @@ struct CkHeldArrival {
 // warning about a migration that waits for them too long.
 enum class CkMigrationHoldKind : unsigned char {
   DeviceChannel = 1,  // ckdevicechannel.C: puts, reads and closings in flight
-  RegionWork = 2,     // ckpersistent.C: region and counter work at a step
+  RegionWork = 2,     // ckpersistent.C: region and counter work at a step, or
+                      // outside one under +region_messages
   PostTransfer = 4,   // ckrdma.C: a zero-copy post message's transfer
 };
 // This PE's records with migration holds, read by the rescale point.
