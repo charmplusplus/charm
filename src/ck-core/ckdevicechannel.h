@@ -302,7 +302,7 @@ private:
   uint32_t credits_seen;    // sender: credits already taken from the word
   bool shm_waiting;         // sender: listed for the per-PE credit poll (a put is queued)
   size_t landed_unseen;     // see unseenBytes()
-  uint64_t landed_seq;      // owner: the put those bytes are (from the close ack), 0 once taken
+  uint64_t landed_seq;      // owner: the put that holds the buffer untaken (onPulled or the close ack), 0 once taken
   size_t last_put_bytes;    // sender: bytes of the last put written into the buffer (carried by the closing ack)
   uint64_t last_direct_seq; // sender: that put's seq. Announced puts are read, never written.
   int sender_pe;            // the resolved sender: where credits and closings go

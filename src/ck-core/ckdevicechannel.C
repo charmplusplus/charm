@@ -1897,15 +1897,12 @@ void CkChannel::replyResolve(int pe, uint64_t token, int mgr, CmiUInt8 elem) {
   m->epoch = epoch;
   m->free = busy ? 0 : 1;
   // The last of the sender's puts to have entered the buffer: taken_seq once
-  // event() took it; before that, an announced put read (pull_ev; onPulled set
-  // busy and sent its DONE) or a direct put that landed before the pack and
-  // came with the pup (landed_seq, from the close ack). The sender counts only
-  // puts after this one as still on their way.
+  // event() took it; before that, landed_seq, the put that holds the buffer
+  // untaken (read by onPulled, or named by a closing ack), zero bytes
+  // included. The sender counts only puts after this one as still on their way.
   m->taken_seq = taken_seq;
-  if (busy && !have_last) {
-    if (landed_unseen > 0 && landed_unseen != SIZE_MAX) { if (landed_seq > m->taken_seq) m->taken_seq = landed_seq; }
-    else if (pull_ev.seq > m->taken_seq) m->taken_seq = pull_ev.seq;
-  }
+  CkAssert(!(busy && !have_last) || landed_seq > taken_seq);
+  if (busy && !have_last && landed_seq > m->taken_seq) m->taken_seq = landed_seq;
   m->desc_bytes = (int)n;
   m->dst_pe = pe;
   m->src_pe = CkMyPe();
@@ -2970,8 +2967,8 @@ void CkChannel::pup(PUP::er& p) {
     staged_outstanding = 0;   // a holder does not move with a staged put unread (it holds the element)
     acct_seq = 0; occupant_credit_due = false;
     // The DONEs seen while unresolved pair with a reply to the old token, which
-    // is dropped; the reply to this copy's new resolve comes after those reads
-    // and its taken_seq includes them.
+    // is dropped; the reply to this copy's new resolve comes after those reads,
+    // and its taken_seq (landed_seq for a read not yet taken) includes them.
     dones_seen.clear();
     close_ack_due = false;
     close_ack_pe = -1;
