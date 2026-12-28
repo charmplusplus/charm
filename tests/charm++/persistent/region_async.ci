@@ -34,6 +34,7 @@ mainmodule region_async {
     entry void takeTargets(int side, CkTarget put, CkTarget sig, CkTarget get);
     entry void start();
     entry void go(int side, int r);
+    entry void landed(int side);
     entry void gotPub();
     entry void getDone(int r);
     entry void putsDone(CkDataMsg *m);

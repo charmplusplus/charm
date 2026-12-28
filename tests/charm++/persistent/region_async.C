@@ -39,21 +39,22 @@
  * With -lbasync (run with +LBAsync +balancer RotateLB) no element calls
  * migrateMe: each calls AtSyncStart() as its round 2 starts, keeps going, and
  * AtSyncWait() after its last round; the balancer moves every element while
- * rounds are in flight. An element the balancer has not moved yet when its
- * last round is due waits for its arrival (ckJustMigrated) before starting
- * it, and the run checks that every element arrived that way, so each
- * element's last round runs after its migration. The balancer migrations
- * made while the element's own round was in flight (started, not all of its
- * puts, signals and get in) are counted in ckAboutToMigrate and printed;
- * at least one is required (all 6 were, in each of 30 runs).
+ * rounds are in flight. A handshake keeps each element's round 2 open until
+ * the balancer has moved it: its neighbors hold their round-2 puts, signals
+ * and get into it until it sends them landed() from ckJustMigrated. The step
+ * needs only that every element has called AtSyncStart, which each does as
+ * its round 2 starts, so the holds cannot stop it. The run checks that the
+ * balancer moved every element (ckJustMigrated) and that each was moved with
+ * its own round in flight (started, not all of its puts, signals and get in;
+ * counted in ckAboutToMigrate).
  * With -nostop (run with +balancer RotateLB, without +LBAsync; cell M42
  * noStopRegionsPost, elements that call AtSync and keep computing, as
  * quinoa's -n option does): as -lbasync, but each element calls the blocking
  * AtSync() as its round 2 starts and goes on with its rounds without waiting
  * for ResumeFromSync, so the balancer's step, a blocking one, migrates
- * elements that are not stopped. The same checks as -lbasync (every element
- * migrated by the balancer before its last round, at least one with its own round in
- * flight), and each element's ResumeFromSync runs exactly once; an element
+ * elements that are not stopped. The same handshake and checks as -lbasync
+ * (every element migrated by the balancer with its own round in flight), and
+ * each element's ResumeFromSync runs exactly once; an element
  * that finishes its rounds before its ResumeFromSync contributes to the end
  * of the rounds from ResumeFromSync. Every migration of an owner with live
  * regions is at the step (the teardown's comes after the destroys), so the
@@ -129,7 +130,7 @@ static bool byBalancer() { return lbAsync || noStop; }  // -lbasync, -nostop: th
 enum {
   kSent, kApplied, kReplies, kDropped, kGets, kPending, kQueued, kDestroys, kPacks, kLbMoves, kLbInFlight, kResumes, kN
 };
-static thread_local uint64_t lbMovesHere = 0;  // -lbasync, -nostop: elements the balancer moved before their last round
+static thread_local uint64_t lbMovesHere = 0;  // -lbasync, -nostop: elements the balancer moved
 static thread_local uint64_t lbInFlightHere = 0;  // of those, moved with their own round in flight
 static thread_local uint64_t resumesHere = 0;     // ResumeFromSync calls
 static void countsHere(uint64_t* v) {
@@ -222,11 +223,12 @@ class Main : public CBase_Main {
         CkAbort("region_async: FAIL: no migration held for a queued action\n");
       if (v[kDestroys] == 0) CkAbort("region_async: FAIL: no migration held for a destroy\n");
       const char* mode = lbAsync ? "-lbasync" : "-nostop";
-      if (byBalancer() && v[kLbInFlight] == 0)
-        CkAbort("region_async: FAIL: %s: no balancer migration happened with the element's round in flight\n", mode);
       if (byBalancer() && v[kLbMoves] != (uint64_t)nElems)
-        CkAbort("region_async: FAIL: %s: %llu of %d elements were moved by the balancer before their last "
-                "round\n", mode, (unsigned long long)v[kLbMoves], nElems);
+        CkAbort("region_async: FAIL: %s: %llu of %d elements were moved by the balancer\n", mode,
+                (unsigned long long)v[kLbMoves], nElems);
+      if (byBalancer() && v[kLbInFlight] != (uint64_t)nElems)
+        CkAbort("region_async: FAIL: %s: %llu of %d balancer migrations happened with the element's round in "
+                "flight\n", mode, (unsigned long long)v[kLbInFlight], nElems);
       if (noStop && v[kResumes] != (uint64_t)nElems)
         CkAbort("region_async: FAIL: -nostop: %llu ResumeFromSync calls for %d elements\n",
                 (unsigned long long)v[kResumes], nElems);
@@ -329,7 +331,10 @@ class E : public CBase_E {
   int pubRound = 0;                        // the round of the get in flight
   bool putsOk = false, sigsOk = false, gotOk = false, finished = false, tearing = false;
   bool getWaiting = false;  // a get issued, its .done not run yet
-  bool lbMoved = false, waitMove = false;  // -lbasync, -nostop: moved by the balancer; the last round waits for it
+  bool lbMoved = false;                    // -lbasync, -nostop: moved by the balancer
+  // -lbasync, -nostop, for the owner on [side]: its landed() came (it has
+  // been moved by the balancer); its go(round 2) came first and waits for it
+  bool landedIn[2] = {false, false}, goHeld[2] = {false, false};
   bool resumed = false;                    // ResumeFromSync has run
   int targetsIn = 0, started = 0, sentRounds = 0, destroys = 0;
 
@@ -378,7 +383,8 @@ class E : public CBase_E {
     p | sentRounds;
     p | destroys;
     p | lbMoved;
-    p | waitMove;
+    PUParray(p, landedIn, 2);
+    PUParray(p, goHeld, 2);
     p | resumed;
   }
   void ckAboutToMigrate() override {
@@ -392,10 +398,17 @@ class E : public CBase_E {
     if (!byBalancer() || tearing || lbMoved) return;
     lbMoved = true;
     lbMovesHere++;
-    if (waitMove) {
-      waitMove = false;
-      startRound(r + 1);
-    }
+    // its round 2 may now complete: it is the left neighbor's side 1 and the
+    // right neighbor's side 0
+    thisProxy[left()].landed(1);
+    thisProxy[right()].landed(0);
+  }
+  // -lbasync, -nostop: the owner on `side` has been moved by the balancer
+  void landed(int side) {
+    landedIn[side] = true;
+    if (!goHeld[side]) return;
+    goHeld[side] = false;
+    go(side, 2);
   }
 
   void takeTargets(int side, CkTarget put, CkTarget sig, CkTarget get) {
@@ -428,6 +441,10 @@ class E : public CBase_E {
   void go(int side, int round) {
     if (!putT[side].valid()) {  // the owner's targets are still on their way (+randomized_msgq)
       thisProxy[thisIndex].go(side, round);
+      return;
+    }
+    if (byBalancer() && round == 2 && !landedIn[side]) {  // until the owner's move (landed)
+      goHeld[side] = true;
       return;
     }
     const int owner = side == 0 ? left() : right();
@@ -480,10 +497,6 @@ class E : public CBase_E {
   }
   void next() {
     if (!putsOk || !sigsOk || !gotOk) return;
-    if (byBalancer() && r + 1 == nRounds && !lbMoved) {  // its last round starts after the balancer's move
-      waitMove = true;
-      return;
-    }
     if (r < nRounds) {
       startRound(r + 1);
       return;
