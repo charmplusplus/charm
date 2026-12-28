@@ -123,6 +123,21 @@
  * first step. Every census must find PE N empty, and at the end PE 0's
  * vector must still be the program's.
  *
+ * -zcpup (more than one process): as default, and every Cell also carries
+ * 256 KiB of pup_buffer data, which its new PE fetches with zero-copy gets
+ * (every PE is a process of its own here). Run with +balancer
+ * RescaleNextPeLB, the test's CentralLB that moves every Cell to the next PE
+ * at the first step and none later. A step ends on a PE once its arrivals
+ * have unpacked, which can be before their data has landed; the rescale
+ * point's vote counts such a migration as in progress until then
+ * ("migrations and post messages"), so a rescale point in that time is
+ * postponed (cell M124 zcPupWindow). At the first step, which carries request
+ * 1, every PE parks its gets (CkZcPupTestParkGets) before the Cells call
+ * AtSync, and releases them at quiescence: the moved Cells' resumes wait for
+ * their data, request 1 must be postponed once, at that step, and carried
+ * out at the next, and the other requests without a postponement. A Cell's
+ * data is checked in its ckJustMigrated.
+ *
  * Refusals (each prints "lbrescale: request N refused: <text>"):
  *
  * -refuse: one request at startup, refused at the request (run it with an
@@ -154,6 +169,7 @@
 #include <string>
 #include <vector>
 
+#include "CentralLB.h"
 #include "LBManager.h"
 #include "persistent.h"
 #include "pup_stl.h"
@@ -166,6 +182,7 @@
 /* readonly */ int asyncJoin;
 /* readonly */ std::vector<int> pinnedCells;
 /* readonly */ int readyLatePe;
+/* readonly */ int zcPup;
 
 namespace {
 
@@ -175,6 +192,15 @@ enum Mode { DEFAULT, WITHHOLD, SAMEENTRY, SUPERSEDE, SUPERSEDE_STEP, SUPERSEDE_R
 
 const int kMaxSteps = 8;
 const int kMaxIters = 400;
+const size_t kZcBytes = 256 * 1024;  // -zcpup: each Cell's pup_buffer data
+
+char zcPattern(size_t i, int index) { return (char)(1 + (i * 131 + index) % 251); }
+void *zcAlloc(size_t n) {
+  void *b = malloc(n);
+  if (b == nullptr) CkAbort("lbrescale: no memory\n");
+  memset(b, 0, n);  // so a buffer whose data has not landed shows it
+  return b;
+}
 
 long nextValue(long v, int it, int index) { return (3 * v + it + index) % 1000003; }
 
@@ -242,6 +268,7 @@ class Main : public CBase_Main {
   bool orderArmed = false, orderCcd = false;
   int programOrders = 0, programAnswers = 0, programCarried = 0, orderDepth = 0;
   std::vector<int> orderOutcomes;
+  bool zcParkDone = false;  // -zcpup: the gets were parked at a step
 
   bool refusedAtStep() const {
     return mode == ASYNC_ELSEWHERE;
@@ -266,6 +293,7 @@ public:
       else if (!strcmp(a, "-oneatsync")) mode = ONEATSYNC;
       else if (!strcmp(a, "-asyncjoin")) mode = ASYNCJOIN;
       else if (!strcmp(a, "-orderretry")) mode = ORDER_RETRY;
+      else if (!strcmp(a, "-zcpup")) zcPup = 1;
       else if (!strcmp(a, "-refuse")) mode = REFUSE;
       else if (!strcmp(a, "-refusepersistent")) mode = REFUSE_PERSISTENT;
       else if (!strcmp(a, "-refuseregion")) mode = REFUSE_REGION;
@@ -296,6 +324,7 @@ public:
     g_main = this;
     mainProxy = thisProxy;
     numPesAtStart = CkNumPes();
+    if (zcPup && mode != DEFAULT) CkAbort("lbrescale: -zcpup goes with the default mode only\n");
     oneAtSync = mode == ONEATSYNC;
     asyncJoin = mode == ASYNCJOIN;
     evacuating = stepModes() && (!keepLast || !keepMid);
@@ -534,10 +563,33 @@ public:
       CkAbort("lbrescale: iteration %d sum %ld, expected %ld\n", it, sum, expected);
     waitingSum = false;
     if (isStep && !sameEntry) {
+      if (zcPup && !zcParkDone && outstanding != 0) {
+        // the step's arrivals keep their gets parked until quiescence
+        zcParkDone = true;
+        tallyProxy.parkGets();
+        return;
+      }
       if (oneAtSync) cellProxy[0].balance();
       else cellProxy.balance();
     }
     tryAdvance();
+  }
+
+  // -zcpup: every PE parks its gets; the step begins
+  void zcParked() {
+    cellProxy.balance();
+    CkStartQD(CkCallback(CkIndex_Main::zcHeld(), thisProxy));
+  }
+
+  // -zcpup: at quiescence the step is over, its rescale point postponed, and
+  // the Cells' resumes wait for their data
+  void zcHeld() { tallyProxy.unparkGets(); }
+
+  void zcUnparked(int parked) {
+    if (parked == 0)
+      CkAbort("lbrescale: -zcpup: no gets were parked at the step that carried request %d\n", outstanding);
+    CkPrintf("lbrescale: -zcpup: %d gets parked at the step that carries request %d, released at quiescence\n",
+             parked, outstanding);
   }
 
   void resumed(int moved) {
@@ -698,6 +750,9 @@ public:
     if (mode == ASYNCJOIN && r.postponements != wantPostponed)
       CkAbort("lbrescale: request %d carried out after %d postponements, expected %d\n", r.seq,
               r.postponements, wantPostponed);
+    if (zcPup && r.postponements != wantPostponed)
+      CkAbort("lbrescale: -zcpup: request %d carried out after %d postponements, expected %d (the step whose gets "
+              "were parked postpones request 1)\n", r.seq, r.postponements, wantPostponed);
     carried++;
     // The program's rescale is counted from its done, which comes after it.
     const int uncounted = CmiRescalePass() - (carried + programCarried);
@@ -761,7 +816,7 @@ public:
       CkAbort("lbrescale: %d postponements, expected %d\n", totalPostponements,
               wanted * holdSteps);
     const int wantPostponements = readyLate || dropLater ? 1 : 0;
-    if ((mode == DEFAULT || mode == SUPERSEDE || mode == SUPERSEDE_STEP ||
+    if (((mode == DEFAULT && !zcPup) || mode == SUPERSEDE || mode == SUPERSEDE_STEP ||
          mode == SUPERSEDE_REFUSED || mode == ONEATSYNC || dropLater) &&
         totalPostponements != wantPostponements)
       CkAbort("lbrescale: %d postponements, expected %d\n", totalPostponements,
@@ -793,6 +848,7 @@ class Cell : public CBase_Cell {
   bool held = false;
   int atSyncs = 0, resumes = 0, migrations = 0;
   int lastVerifiedIt = -1;
+  char *zcBuf = nullptr;  // -zcpup
 
   void tryContribute() {
     if (stepFor < 0 || nbrFor != stepFor || held) return;
@@ -820,8 +876,20 @@ public:
       setMigratable(false);
     if (CkMyPe() == readyLatePe && !usesAtSync) ReadyMigrate(false);
     if (asyncJoin) usesAutoMeasure = false;
+    if (zcPup) {
+      zcBuf = (char *)zcAlloc(kZcBytes);
+      for (size_t i = 0; i < kZcBytes; i++) zcBuf[i] = zcPattern(i, thisIndex);
+    }
   }
   Cell(CkMigrateMessage *m) : CBase_Cell(m) {}
+  ~Cell() { free(zcBuf); }
+
+  void ckJustMigrated() override {
+    for (size_t i = 0; zcPup && i < kZcBytes; i++)
+      if (zcBuf == nullptr || zcBuf[i] != zcPattern(i, thisIndex))
+        CkAbort("Cell %d on PE %d: its pup_buffer data has not landed at ckJustMigrated\n", thisIndex,
+                CkMyPe());
+  }
 
   // -asyncjoin: the load every step's statistics give the balancer.
   void UserSetLBLoad() override { setObjTime(0.001); }
@@ -838,6 +906,10 @@ public:
     p | resumes;
     p | migrations;
     p | lastVerifiedIt;
+    if (zcPup) {
+      p.pup_buffer(zcBuf, kZcBytes, zcAlloc, free);
+      if (p.isPacking()) zcBuf = nullptr;  // the runtime frees it once the new PE has it
+    }
     if (p.isUnpacking()) migrations++;
   }
 
@@ -910,6 +982,23 @@ public:
                CkCallback(CkReductionTarget(Main, censusDone), mainProxy));
   }
 };
+
+// -zcpup: every Cell to the next PE at the first step; none later.
+class RescaleNextPeLB : public CBase_RescaleNextPeLB {
+public:
+  RescaleNextPeLB(const CkLBOptions &opt) : CBase_RescaleNextPeLB(opt) { lbname = "RescaleNextPeLB"; }
+  RescaleNextPeLB(CkMigrateMessage *m) : CBase_RescaleNextPeLB(m) {}
+  void work(LDStats *stats) override {
+    const int n = (int)stats->nprocs();
+    const int shift = step() == 0 ? 1 : 0;
+    for (size_t i = 0; i < stats->objData.size(); i++)
+      if (stats->objData[i].migratable) stats->to_proc[i] = (stats->from_proc[i] + shift) % n;
+  }
+};
+
+static void registerRescaleNextPeLB() {
+  LBRegisterBalancer<RescaleNextPeLB>("RescaleNextPeLB", "test balancer of lbrescale: every Cell to the next PE");
+}
 
 class Tally : public CBase_Tally {
   CkCounter counter;                  // -refuseregion
@@ -995,6 +1084,19 @@ public:
   void requestHere() {
     CkRescaleRequest(CkNumPes(), nullptr, CkCallback(CkCallback::ignore));
     CkExit(0);  // one PE: PE 0 may request
+  }
+
+  // -zcpup: this PE's arrivals keep their zero-copy pup gets unissued
+  void parkGets() {
+    CkZcPupTestParkGets(true);
+    contribute(CkCallback(CkReductionTarget(Main, zcParked), mainProxy));
+  }
+
+  void unparkGets() {
+    int parked = CkZcPupTestParked();
+    CkZcPupTestParkGets(false);
+    contribute(sizeof(int), &parked, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, zcUnparked), mainProxy));
   }
 };
 

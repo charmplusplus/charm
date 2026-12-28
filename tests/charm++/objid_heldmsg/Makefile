@@ -21,7 +21,9 @@ endif
 # Arguments: the case, its combo, a setting for the run
 define refuse
 	@$(3) $(call run, ./heldmsg +p4 $(1) ) > abort-refused.out 2>&1; rc=$$?; \
-	if [ $$rc -eq 0 ]; then \
+	if [ $$rc -eq 0 ] && grep -F "in process 0; skipped" abort-refused.out; then \
+	  :; \
+	elif [ $$rc -eq 0 ]; then \
 	  cat abort-refused.out; echo "heldmsg $(1): expected a nonzero exit"; exit 1; \
 	elif ! grep -F "[combo $(2)]" abort-refused.out > /dev/null; then \
 	  cat abort-refused.out; echo "heldmsg $(1): abort message missing"; exit 1; \

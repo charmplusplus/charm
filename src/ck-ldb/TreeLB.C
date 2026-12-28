@@ -439,8 +439,8 @@ void TreeLB::receiveDecision(TreeLBMessage* decision, int level)
 
   // incoming and outgoing are integers. logic objects determine and interpret these
   // values
-  int& incoming = expected_incoming[level];
-  int& outgoing = expected_outgoing[level];
+  CmiInt8& incoming = expected_incoming[level];
+  CmiInt8& outgoing = expected_outgoing[level];
   stepSync[level] = decision->syncResume;
   if (level == 0 && decision->syncResume) lbmgr->setStepSyncResume();  // before its moves
   logic[level]->processDecision(decision, incoming, outgoing);
@@ -515,7 +515,7 @@ void TreeLB::recvLoadTokens(CkMessage* tokens)
 #if DEBUG__TREE_LB_L3
   fprintf(stderr, "[%d] Received load token, level=%d\n", CkMyPe(), level);
 #endif
-  int load = logic[level]->tokensReceived(token_set);
+  CmiInt8 load = logic[level]->tokensReceived(token_set);
   load_received[level] += load;
   checkLoadExchanged(level);
 }
@@ -546,8 +546,8 @@ void TreeLB::objMovedIn(bool waitBarrier)
 void TreeLB::abortUnorderedArrival()
 {
   CkAbort("TreeLB: PE %d received an array element it did not order (load balancing "
-          "step %d, received %d, expected %d)\n",
-          CkMyPe(), lbmgr->step(), load_received[0], expected_incoming[0]);
+          "step %d, received %lld, expected %lld)\n",
+          CkMyPe(), lbmgr->step(), (long long)load_received[0], (long long)expected_incoming[0]);
 }
 
 void TreeLB::migrateObjects(const IDM& mig_order)

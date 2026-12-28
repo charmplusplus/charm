@@ -487,10 +487,17 @@ class StrKey {
 class NestedEvent {
  public:
   int event, msgType, ep, srcPe, ml;
-  CmiObjId *idx;
-  NestedEvent() {}
+  // A copy, not the caller's pointer: the entry is read again when an event
+  // nested in it ends, and the caller's CmiObjId (a local of
+  // CkLocRec::invokeEntry, for one) may be gone by then.
+  bool hasIdx;
+  CmiObjId idx;
+  NestedEvent() : hasIdx(false) {}
   NestedEvent(int _event, int _msgType, int _ep, int _srcPe, int _ml, CmiObjId *_idx) :
-    event(_event), msgType(_msgType), ep(_ep), srcPe(_srcPe), ml(_ml), idx(_idx) { }
+    event(_event), msgType(_msgType), ep(_ep), srcPe(_srcPe), ml(_ml), hasIdx(_idx != nullptr)
+  {
+    if (_idx != nullptr) idx = *_idx;
+  }
 };
 
 /// class for recording trace projections events 
