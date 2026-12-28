@@ -50,7 +50,7 @@ struct RescaleStateMsg {
   int resumeEpoch;            // LBManager's
   int lbIndex;                // LBManager's current balancer
   int centralPe;              // +LBCentPE's, in the present numbering
-  int syncResume, peerDecision;  // _lb_args': CkLBSetAsync(true) leaves both set
+  int syncResume;             // _lb_args': CkLBSetAsync(true) leaves it set
   size_t size;
 };
 
@@ -289,7 +289,6 @@ static void sendState() {
     m->lbIndex = LBManager::Object() != nullptr ? LBManager::Object()->currentLB() : 0;
     m->centralPe = _lb_args.central_pe();
     m->syncResume = _lb_args.syncResume();
-    m->peerDecision = _lb_args.lbPeerDecision();
     m->size = s.size();
     PUP::toMem p(m + 1, PUP::er::IS_CHECKPOINT);
     pupState(p);
@@ -338,7 +337,6 @@ void _ckRescaleStateHandler(void *msg) {
   g_startCount = m->startCount;
   _lb_args.central_pe() = m->centralPe;
   _lb_args.syncResume() = m->syncResume != 0;
-  _lb_args.lbPeerDecision() = m->peerDecision != 0;
   _inrestart = g_joining = true;
   PUP::fromMem p(m + 1, PUP::er::IS_CHECKPOINT);
   pupState(p);
