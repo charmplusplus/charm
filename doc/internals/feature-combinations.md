@@ -256,6 +256,8 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | rescale request that drops PEs (also under `+rescale_test_evacuate`) x an element left on a dropped PE after the step: not migratable, or not moved by the balancer | refused P54 | `rescaleAtStep`, at the step, after the postponements: every PE unavailable in the step's decision counts its elements (`CkLocalElements`), and the reply names one (type, index, array id, PE, and which of the two). GreedyRefineCentralLB, GreedyCentralLB and GreedyRefineCentralGPULB leave a non-migratable element on an unavailable PE in place at such a step instead of aborting (the last two only at a request's step, `rescaleEvacuateStep()`; under plain `+LBEvacuateOnly` they abort as before). An element whose move waits for `ReadyMigrate(true)` postpones the request instead (M56) | `rescale`: lbrescale `+rescale_test_evacuate -keeplast -pinned`, also with `+balancer GreedyCentralLB`, with `+balancer GreedyRefineCentralGPULB` (host path) and with `-withhold` (postponed first, refused at the next step); `-keeplast -pinnedonly +LBGreedyRefineTolerance 0` (every PE computes a candidate); `-keepmid -keeplast -pinned` (4 processes, two PEs each naming an element: "(2 in all)", the lowest PE named) (3 processes unless stated; outside `TEST_TIER=pr`); all under the option. Without it: none, the check is the same | shrinkexpand |
 | rescale that removes or adds PEs x singleton chares | supported when they are on PEs that stay; refused P54 when one, or the id of one, is on a PE that leaves | the runtime's virtual ids get the new PE numbers (`CkSingletonRescaleReset`); `CkLocalElements` counts them on a leaving PE; a proxy in the program's data names its creator's old PE number: manual, unchecked | `rescale`: shrink `-chare=3 1` (renumbered), `-chare=1 1` (refused) | shrinkexpand |
 | rescale that removes or adds PEs x tracing (a program linked with `-tracemode`, also under `+traceoff`) | refused P69 | `rescaleRefusal`, at the request: a trace module is registered on PE 0. A PE keeps the log it opened at the start, under its number then, and a PE that leaves does not end its log. A request that keeps every PE is accepted; manual | `rescale`: shrink_traced `1` (refused), `:0` (every PE stays), 2 processes, in a build with tracing | shrinkexpand |
+| rescale that removes or adds PEs x a GPU build (CUDA or HIP) | refused M36 | `rescaleRefusal`, at the request. The device state of a new process, device memory in the pup of an element that moves, and device channels have not been tested in a rescale. A request that keeps every PE is accepted | compiled in the CUDA and HIP build-only jobs; the refusal needs a GPU to run | no |
+| rescale that removes or adds PEs x AMPI | refused P72 | `ampiPeMgr::ckRescaleRefusal`, at the request. The ranks are user-level threads whose communicators and requests have not been tested in a rescale. A request that keeps every PE is accepted | `tests/ampi/rescale_refused` | shrinkexpand |
 | rescale that removes PEs x user-level threads, Ccd timers, and futures or semaphores held by the program | not cons., unchecked P70 | what is on a PE that leaves is lost, and a stored future or semaphore names its PE by the old number, which can now be that of another PE, so a message goes there without an error; manual ("What is lost", "Stored PE numbers") | none | no |
 | rescale that removes or adds PEs x CCS handlers registered with a `CkCallback` | not cons., unchecked P71 | Converse's handler table is per PE and in no group: a new PE lacks them, and a callback that names a PE keeps the old number; manual ("Stored PE numbers", "Adding PEs") | none | no |
 | rescale that adds PEs x more than one `CentralLB` balancer | supported | a PE that joined takes PE 0's place in the list (`LBManager::rescaleJoined`), so that the follow-up step runs on one balancer everywhere | `rescale`: shrink `:1 :1` with two balancers | shrinkexpand |
@@ -273,7 +275,7 @@ Left out on purpose: balancing through an application's own object manager (NAMD
 
 ### 4.3 Short names
 
-One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M46-M48 are the ids of the row left out above.
+One name per id (section 3), sorted by id. M46-M48 are the ids of the row left out above.
 
 | Id | Short name |
 |---|---|
@@ -442,13 +444,14 @@ One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M4
 | P69 | rescaleTracing |
 | P70 | rescaleThreadsFutures |
 | P71 | rescaleCcsHandlers |
+| P72 | rescaleAmpi |
 
 ## 5. Planned (not merged; not in the cells)
 
 | Work | PR | Cells it would change |
 |---|---|---|
 | `migrateMe` deferred from the start of a request's step to its rescale point (step C2a-5) | none yet | M58 |
-| Rescale that changes the PEs: the pairs with no test | none yet | every cell of the rescale row and column again, for a rescale that moves elements; GPU pup (M36); sections (P49): group sections |
+| Rescale that changes the PEs: the pairs with no test | none yet | every cell of the rescale row and column again, for a rescale that moves elements; sections (P49): group sections |
 | MetaLB insertion contract ("PR 2"): the manual's rule ("Dynamic Insertion") that after the initial population only elements of the same array insert, a new element inheriting its creator's position; stated, rule-unchecked until this work, after 9.0 | none yet | enforcement: M50 to refused (demand creation), and an insert not made by an element refused; stamps taken from the creating element instead of the inserting PE's state |
 | Broadcast post to elements that migrate in | charm#4402 (paused) | M52; with Kale's restriction R1 (no migration while a post or get is pending), M45 and M52 to rule-checked |
 | Device post to an element that migrated to another process, sent from a process with its old location (workaround today: a `-DCMK_GLOBAL_LOCATION_UPDATE=1` build, AtSync migrations only) | none yet (follow-up of #4459) | M43: every cross-process migration; d2dtest `-m` round 4 at 3 processes from expected abort to pass |

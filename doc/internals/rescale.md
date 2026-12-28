@@ -152,6 +152,8 @@ A request refused at the request changes nothing. One refused or superseded at a
 | the request adds PEs: fewer processes wait to join than it asks for, or a group or nodegroup has no migration constructor | on PE 0 | P26 |
 | the request removes or adds PEs, and a group or nodegroup returns a reason from `ckRescaleRefusal()` (TRAM's streamers do) | on PE 0 | P26 |
 | the request removes or adds PEs, and the program is linked with a trace module (`-tracemode`), also under `+traceoff` | on PE 0 (`_traces` is not empty) | P69 |
+| the request removes or adds PEs in a GPU build (`CMK_GPU`) | on PE 0 | M36 |
+| the request removes or adds PEs in an AMPI program | on PE 0 (`ampiPeMgr::ckRescaleRefusal`) | P72 |
 
 A request refused at the request is not announced and does not supersede a pending one. The exit, once started, refuses the request at its next step. The three counts of the persistent family and the channels are entry 5 of the vote, and the section trees entry 8, so state created after the step's reduction postpones the rescale point and the next step refuses the request.
 

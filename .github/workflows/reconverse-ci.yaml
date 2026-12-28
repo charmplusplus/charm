@@ -607,13 +607,14 @@ jobs:
       - name: production build, rescale tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand --with-production --suffix=prod -j4
+          ./build AMPI reconverse-linux-x86_64 --enable-shrinkexpand --with-production --suffix=prod -j4
           for d in tests/charm++/rescale examples/charm++/shrink_expand; do
             make -C $d clean
             make -C $d all CHARMC=$PWD/reconverse-linux-x86_64-prod/bin/charmc
           done
           TEST_TIER=pr timeout 900 make -C tests/charm++/rescale test
           TESTRUN_PROCS=2 TEST_TIER=full timeout 300 make -C examples/charm++/shrink_expand test
+          timeout 300 make -C tests/ampi/rescale_refused test CHARMC=$PWD/reconverse-linux-x86_64-prod/bin/ampicxx
       - name: keep the results
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
