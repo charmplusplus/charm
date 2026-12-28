@@ -114,7 +114,11 @@ a target entry. It is found:
   the acknowledgements of an owner's access updates (Owner migration).
 
 A record keeps the PE whose tables hold it (`pe`, set in `newRecord`). The
-incarnation, `self.inc`, is `(PE << 40) | n` with n from the PE's counter
+incarnation, `self.inc`, is `(PE << 40) | n` (after a rescale that changed the
+processes, `_ckRescaleStartNode()` in place of the PE, a number that is not used
+again: a record keeps its incarnation when its element moves off a process that
+leaves, and a process that joins can get that one's PE number; `putByInc` aborts
+on a duplicate), with n from the PE's counter
 `nextInc`, so it is unique in the job; `newRecord` aborts at 2^40 records on
 one PE. It is part of every target key, so that an owner that is set up again
 (re-created, or re-inserted at the same index) never matches the keys of its

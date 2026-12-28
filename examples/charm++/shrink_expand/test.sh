@@ -15,6 +15,8 @@
 #                 starts: PE 1 is removed, a process that joins makes it 2 PEs
 #                 again, and PE 1 is removed again. JOIN is the command that
 #                 starts the server on one process, COORD the coordinator;
+#   renumber      the run has 3 processes: PE 1 is removed, so PE 2 becomes
+#                 PE 1, and a same-size request follows;
 #   supersede     the server holds its Cells until request 2 is announced
 #                 (-hold 2): a first client's request is superseded by a
 #                 second client's, which is carried out;
@@ -122,6 +124,11 @@ resize)
   else
     kill $jpid 2>/dev/null
   fi
+  ;;
+renumber)
+  rescales=2
+  expect "^client: rescale: CARRIED_OUT seq=1 " rescale 2 101 60
+  expect "^client: rescale: CARRIED_OUT seq=2 " rescale 2 all 60
   ;;
 supersede)
   rescales=1
