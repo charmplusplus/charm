@@ -3924,7 +3924,12 @@ The detailed APIs of these two methods are described as follows:
 	     (:numref:`dynamic_insertion`). Insertions and/or deletions may begin again after
 	     load balancing is complete (i.e. ``ResumeFromSync()`` is called for
 	     an object on the given PE for insertions or for the object in
-	     question for deletions). From ``ResumeFromSync()``, insert only
+	     question for deletions). Inside its ``ResumeFromSync()``, delete
+	     an element with a message, ``thisProxy[thisIndex].ckDestroy()`` or
+	     ``ckDestroyLater()``: an element migrated or destroyed directly
+	     while its own ``ResumeFromSync()`` runs (``ckMigrate()``,
+	     ``ckDestroy()``) aborts naming ``[combo M129]``; move it from a
+	     later entry method. From ``ResumeFromSync()``, insert only
 	     onto the element's own PE, which has resumed the step, or onto
 	     another PE after the program's own synchronization, such as a
 	     reduction after ``ResumeFromSync()``: another PE may still be in
@@ -4206,6 +4211,11 @@ Below are the descriptions about the compiler and runtime options:
       | This option tells the load balancer to test the speed of all
         processors at runtime. The load balancer may use this
         measurement to perform speed-aware load balancing.
+
+   -  | *+LBTestPESpeedValue* ``<s>``
+      | For tests: as *+LBTestPESpeed*, but every PE reports the speed
+        ``s`` instead of a measured one, so that the balancers' decisions
+        do not depend on how fast the machine ran.
 
    -  | *+LBTestDevices* ``<k>``
       | For tests, on a build without GPUs: the central strategies see
@@ -7928,7 +7938,14 @@ permissible to bind arrays of different types or of the same type. It is
 also permissible to have different numbers of elements in the arrays,
 although elements of A which have no corresponding element in B obey no
 special semantics. Any method may be used to create the elements of any
-bound array.
+bound array. When corresponding elements are created together, before any of
+them migrates, no care is needed. An element must not be inserted while an
+element bound to it may be migrating, whether by load balancing or
+``migrateMe``: this includes creating a new array bound to one that is
+already in use. The element must exist before the migration starts, or be
+inserted after the migration has completed (at quiescence, for example).
+Sending the insertion before the migration starts is not enough, because it may
+be handled later. The program aborts if the two meet.
 
 Bound arrays are often useful if A[i] and B[i] perform different aspects
 of the same computation, and thus will run most efficiently if they lie
@@ -10067,6 +10084,15 @@ the programmer should write a PUP routine for the mainchares and
 declare them as ``[migratable]`` in the .ci file, just as in the case
 of group and nodegroup.
 
+A group that is not ``[migratable]`` and was deleted on every PE before
+the checkpoint is skipped, and the restart does not create it. CkIO
+deletes such a group of its own when a read session is closed
+(``Ck::IO::closeReadSession``), and the session's callback may arrive
+before every PE has deleted it: start a checkpoint after a closed read
+session at quiescence, or a PE that still has the group aborts with
+``(Node)Group ... needs a migration constructor and PUP'er routine for
+restart``. CkIO files must also be closed before a checkpoint.
+
 Variables marked as readonly are automatically checkpointed and
 restored by the runtime system, so user PUP routines do not need to
 explicitly handle them.
@@ -10332,10 +10358,17 @@ Preconditions:
   with elements). Creating an array bound to an existing one
   (``CkArrayOptions::bindTo``) with elements counts as insertion, even
   though its elements join the location records of the existing array's
-  elements. The runtime counts both and aborts a rollback after
+  elements. Destroying a whole array with elements
+  (``CProxy_CkArray(a.ckGetArrayID()).ckDestroy()``) counts as deletion,
+  also when another array bound to it keeps its elements' location
+  records. The runtime counts both and aborts a rollback after
   either with the message ``CharmFT> rollback refused: N array elements
   inserted on PE p since the last in-memory checkpoint`` or ``... deleted
-  on PE p ...``.
+  on PE p ...``. An array destroyed before the checkpoint is supported
+  when it is destroyed on every PE before the checkpoint starts (start
+  the checkpoint at quiescence after ``ckDestroy``, for example); a PE
+  that writes its elements into the checkpoint before it destroys them
+  refuses the rollback as above.
 - The program must have stopped its own message traffic. The rollback
   starts only when the runtime detects quiescence (see
   :numref:`sec:qd`), so a program that keeps sending messages delays it
@@ -12390,8 +12423,10 @@ it is when they ask.
   hold such targets is not destroyed there.
   A destroy or deletion that another object asks for (by a message to the
   owner) while the owner is between its arrival and its ``ResumeFromSync``
-  must be deferred by the owner: for example, set a flag in the entry method
-  and call ``destroy`` or ``ckDestroy`` in ``ResumeFromSync``.
+  must be deferred by the owner: for example, set a flag in the entry method,
+  then call ``destroy`` in ``ResumeFromSync``, or send the owner's deletion
+  from there as a message, ``thisProxy[thisIndex].ckDestroy()`` (a direct
+  ``ckDestroy`` inside ``ResumeFromSync`` aborts, ``[combo M129]``).
   In ``ckAboutToMigrate`` a ``destroy``, a transfer still in flight when the
   element is packed, or a transfer that completes a round, aborts the
   migration: the load-balancing step has checked for work in progress before

@@ -138,7 +138,7 @@ public:
      int numGroups=CkpvAccess(_groupIDTable)->size();
      for(int i=0;i<numGroups;i++) {
         IrrGroup *obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();
-	if (obj->isArrMgr())
+	if (obj && obj->isArrMgr())
 	{ /* This is an array manager: examine its array elements */
 	  mgr=(CkArray *)obj;
 	  mgr->getLocMgr()->iterate(*this);
@@ -180,6 +180,7 @@ public:
      for(int i=0;i<numGroups;i++) {
        CkGroupID groupID = (*CkpvAccess(_groupIDTable))[i];
         IrrGroup *obj = CkpvAccess(_groupTable)->find(groupID).getObj();
+        if (obj == NULL) continue;  // destroyed
 	/*if (obj->isArrMgr())
 	{ / * This is an array manager: examine its array elements * /
 	  CkArray *mgr=(CkArray *)obj;

@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC=../../../bin/charmc $(OPTS)
 
-all: ckpt_restart ckpt_plain_main ckpt_singleton
+all: ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio
 	rm -rf log/
 
 # GreedyLB comes from CommonLBs; RotateLB is built into the load balancing manager.
@@ -22,6 +22,12 @@ ckpt_singleton: ckpt_singleton.decl.h ckpt_singleton.C
 
 ckpt_singleton.decl.h: ckpt_singleton.ci
 	$(CHARMC) ckpt_singleton.ci
+
+ckpt_ckio: ckpt_ckio.decl.h ckpt_ckio.C
+	$(CHARMC) -language charm++ ckpt_ckio.C -o ckpt_ckio -module CkIO
+
+ckpt_ckio.decl.h: ckpt_ckio.ci
+	$(CHARMC) ckpt_ckio.ci
 
 # Windows CI sets RUN_PROCS= (no multi-process runs there), which makes the
 # two-process lines single-process ones.
@@ -99,6 +105,7 @@ endif
 	-rm -rf log ref.chk
 	$(MAKE) test-plain-main
 	$(MAKE) test-singleton
+	$(MAKE) test-ckio
 
 # charm#4468: ckpt_plain_main's mainchare is not [migratable], so the restart
 # does not restore it, and the checkpoint callback then targets a mainchare
@@ -160,6 +167,36 @@ test-singleton: ckpt_singleton
 	$(call singleton_abort,+p3 +restart singleton.log -own-ids,$(SINGLETON_PES_MSG))
 	-rm -rf singleton.log abort-singleton.out
 
+# A disk checkpoint after a CkIO read session was closed, which deletes the
+# session's ReadAssembler group (not [migratable]) on every PE: the checkpoint
+# must save the destroyed group as not present (it aborted with "needs a
+# migration constructor" before the fix), and the restart on the same and on
+# more PEs must restore the mainchare's state.
+#
+# The session has one reader (an element of its array, destroyed with the
+# session) per process, on PEs 0 to processes-1. The lines with their own
+# process count run in the plain pass only (see test), and not where RUN_PROCS
+# is empty: a checkpoint in 3 processes of 2 PEs, where the readers were on
+# PEs 0-2, so PE 3 and all of process 2 held none, restarted in 3 processes on
+# 3 PEs and in 1 process on 2.
+test-ckio: ckpt_ckio
+	-rm -rf ckio.log
+	$(call run, ./ckpt_ckio +p2 )
+	-sync
+	$(call run, ./ckpt_ckio +p2 +restart ckio.log )
+	$(call run, ./ckpt_ckio +p4 +restart ckio.log )
+	-rm -rf ckio.log
+ifneq ($(RUN_PROCS),)
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+	TESTRUN_PROCS=3 $(call run, ./ckpt_ckio +p6 )
+	-sync
+	TESTRUN_PROCS=3 $(call run, ./ckpt_ckio +p3 +restart ckio.log )
+	TESTRUN_PROCS=1 $(call run, ./ckpt_ckio +p2 +restart ckio.log )
+	-rm -rf ckio.log
+endif
+endif
+	-rm -rf ckio.log ckpt_ckio.dat
+
 # Checkpoint on $(P) PEs, restart on $(P) and $(P)/2 PEs; then on $(P)/2, restart on $(P).
 testp: all
 	-rm -rf log ref.chk
@@ -208,6 +245,6 @@ smptest:
 	@echo "ckpt_restart: no separate smptest (make test covers 1 and 2 processes)"
 
 clean:
-	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton charmrun ref.chk \
-	  abort-plain-main.out abort-singleton.out distlb-restart.out
-	rm -rf log/ plain_main.log singleton.log
+	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio charmrun \
+	  ref.chk abort-plain-main.out abort-singleton.out distlb-restart.out ckpt_ckio.dat
+	rm -rf log/ plain_main.log singleton.log ckio.log

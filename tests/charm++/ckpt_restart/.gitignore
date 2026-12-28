@@ -3,3 +3,6 @@ log/
 ref.chk
 ckpt_plain_main
 ckpt_singleton
+ckpt_ckio
+ckio.log/
+ckpt_ckio.dat

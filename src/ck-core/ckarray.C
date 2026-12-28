@@ -1220,6 +1220,22 @@ bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
     thisProxy[onPe].insertElement(m, idx, listenerData);
     return false;
   }
+  CmiUInt8 siblingId;
+  if (!homeApproved && locMgr->servesBoundArrays() && locMgr->lookupID(idx, siblingId) &&
+      locMgr->isRemote(siblingId) && locMgr->isHereOrLanding(siblingId))
+  {
+    // A record made now would be replaced by the landing's.
+    CkAbort("The insertion of element %s of a bound array was handled while the element it is"
+            " bound to is migrating (to PE %d). Do not insert a bound element while the other"
+            " elements of its index may be migrating: make sure that it exists before the"
+            " migration starts, or insert it after the migration has completed [combo M96].",
+            idx2str(idx), CkMyPe());
+  }
+
+  // A demand creation at a sibling's record (sendToPe) needed no approval
+  CmiUInt8 known;
+  const bool approved = homeApproved && (!locMgr->lookupID(idx, known) ||
+                                         locMgr->localRecord(known) == nullptr);
 
   // Register the new element with the location manager
   CkLocRec* rec = locMgr->registerNewElement(idx);
@@ -1228,10 +1244,11 @@ bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
     // Hashed-kind id and this process is out of unique numbers until the allocator's
     // next tranche arrives: the insertion completes then (the element does not exist
     // when this call returns, even for a local [inline] insert).
-    locMgr->deferInsertion(this, m, idx, listenerData);
+    locMgr->deferInsertion(this, m, idx, listenerData, homeApproved);
     return false;
   }
   CmiUInt8 id = rec->getID();
+  if (approved) rec->demandCreated = true;
 
   // Make sure the element doesn't already exist
   CkAssertMsg(getEltFromArrMgr(id) == nullptr, "Cannot insert array element twice!");
@@ -1961,6 +1978,13 @@ void CkArray::ckDestroy()
   // to send messages to remote PEs with reclaimRemote messages.
   locMgr->setDuringDestruction(true);
 
+#if CMK_MEM_CHECKPOINT
+  // A bound array keeps these elements' records, so CkLocMgr::reclaim returns
+  // before it counts the deletions; a rollback is refused after one (P9).
+  if (!CkInRestarting() && locMgr->servesBoundArrays())
+    for (size_t i = 0; i < localElemVec.size(); i++) CkMemCheckPTNoteDeletion();
+#endif
+
   // ckDestroy deletes the CkMigratable, which also removes it from this vector
   while (!localElemVec.empty())
   {
@@ -2024,7 +2048,7 @@ void CkArray::sendMsg(CkArrayMessage* msg, const CkArrayIndex& idx, CkDeliver_t 
 // similar logic as sendMsg to forward the message, buffer it, or trigger demand creation.
 void CkArray::recvMsg(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t type, int opts)
 {
-  msg->array_hops()++;
+  if (msg->array_hops() < 255) msg->array_hops()++;  // an unsigned char
 
   // First, if this is the actual location of the element, just deliver the message
   // right away and completely avoid location management.
@@ -2052,8 +2076,9 @@ void CkArray::recvMsg(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t type, int op
       // chase a chain of stale location entries; the home always knows. (Sound now
       // that the home of an id and the home of its index are the same PE.) The home
       // itself must follow its own entry: redirecting there would send the message
-      // to this PE again, forever.
-      if (msg->array_hops() > 1)
+      // to this PE again, forever. Nor is a message redirected that the entry sends
+      // here: the home would send it back; sendToPe holds it or sends it home itself.
+      if (msg->array_hops() > 1 && pe != CkMyPe())
       {
         const int home = locMgr->homePe(id);
         if (CkMyPe() != home) pe = home;
@@ -2113,9 +2138,31 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
     ArrayElement* elem = lookup(id);
     if (elem == nullptr)
     {
-      // The element has not yet been created but the location is known. This means the
-      // element is bound to a sibling that has already been created here.
-      if (holdsIfNotThere(msg->array_ifNotThere()))
+      const bool landing = locMgr->isRemote(id);  // no sibling here either
+      if (landing && !locMgr->isHereOrLanding(id))
+      {
+        // The entry that named this PE came by message: the element has left or died,
+        // or has not landed yet; or the entry has changed since it was read. Nothing
+        // here would release a held message, so the home decides. In the home's own
+        // process this table is what the home would follow, back to this PE: hold the
+        // message with this rank's waiter bit set, and the next location written
+        // releases it (process-location-cache.md, section 3.4).
+        const int home = locMgr->homePe(id);
+        if (home != CkMyPe() && (CkNodeOf(home) != CkMyNode() ||
+                                 msg->array_ifNotThere() != CkArray_IfNotThere_buffer))
+        {
+          CkArrayManagerDeliver(home, msg, opts);
+          return;
+        }
+        bufferedIDMsgs[id].push_back(msg);
+        const int now = locMgr->requestLocation(id);
+        if (now != -1 && now != CkMyPe()) sendBufferedMsgs(id, now);
+        return;
+      }
+      // Otherwise the element is on its way here (its landing releases what is held,
+      // and creating it now would make a second one), or it is bound to a sibling
+      // that has already been created here.
+      if (landing || holdsIfNotThere(msg->array_ifNotThere()))
       {
         // Directly buffer. Since we are the location of a sibling, we don't need to make
         // a location request. (abortdeleted too: an element in transit to this PE, or a
@@ -2128,7 +2175,6 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
         // Directly demand create. Since we are the location of a sibling, we don't need
         // to request permission from home.
         const CkArrayIndex& idx = locMgr->lookupIdx(id);
-        CkAssert(!locMgr->isRemote(id));
         int chareType = _entryTable[msg->array_ep()]->chareIdx;
         int ctor = _chareTable[chareType]->getDefaultCtor();
         CkAssertMsg(ctor != -1,
@@ -2167,6 +2213,34 @@ void CkArray::deliverToElement(CkArrayMessage* msg, ArrayElement* elem)
   // it until the get completes (as in _processArrayEltMsg).
   const bool doFree = CMI_ZC_MSGTYPE(UsrToEnv(msg)) != CMK_ZC_P2P_RECV_MSG;
   elem->ckInvokeEntry(msg->array_ep(), (void*)msg, doFree);
+}
+
+// Print a line, and again every 10 s, while the home still holds a message for an id
+// whose index it does not know. The timer only prints.
+void CkArray::warnUnknownHeldAfter(CmiUInt8 id, double since, double seconds)
+{
+  struct Timer
+  {
+    CkGroupID gid;
+    CmiUInt8 id;
+    double since;
+  };
+  CcdCallFnAfter(
+      [](void* arg, double) {
+        const Timer t = *(Timer*)arg;
+        delete (Timer*)arg;
+        CkArray* a = (CkArray*)CkLocalBranch(t.gid);
+        CkArrayIndex idx;
+        if (a == nullptr || a->bufferedIDMsgs.count(t.id) == 0 ||
+            a->locMgr->recoverIndex(t.id, idx))
+          return;
+        CkPrintf("[%d] Warning: a message for element id %" PRIx64 " of chare array %d has"
+                 " waited %.0f s at the element's home PE, which has not heard of the"
+                 " element's creation\n",
+                 CkMyPe(), t.id, t.gid.idx, CkWallTimer() - t.since);
+        a->warnUnknownHeldAfter(t.id, t.since, 10.0);
+      },
+      new Timer{thisgroup, id, since}, 1000.0 * seconds);
 }
 
 // Handle a message for an element whose index this PE cannot name (recvMsg): the
@@ -2241,9 +2315,14 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
       sendToPe(msg, home, type, opts);
       return;
     }
-    CkAbort("CkArray::handleUnknownByID: demand creation requested for element id"
-            " %" PRIx64 " of chare array %d, whose index its home PE %d cannot"
-            " recover\n", id, thisgroup.idx, CkMyPe());
+    // The home has not heard of the element yet: it died where it was created, and
+    // this message overtook both its creation update and its death notice. The first
+    // of them to come names the index and releases the message (updateLocation,
+    // reclaimRemote).
+    std::vector<CkArrayMessage*>& held = bufferedIDMsgs[id];
+    held.push_back(msg);
+    if (held.size() == 1) warnUnknownHeldAfter(id, CkWallTimer(), 5.0);
+    return;
   }
 
   // Same forwarding rule as handleUnknown: hand a small message to the home, which
@@ -2452,55 +2531,96 @@ void CkArray::bufferForCreation(CkArrayMessage* msg, const CkArrayIndex& idx)
     if (msg->array_ifNotThere() == CkArray_IfNotThere_createhere)
       pe = UsrToEnv(msg)->getsetArraySrcPe();
 
-    // Send the request to the target PE
-    thisProxy[home].requestDemandCreation(idx, ctor, pe);
-    // The request carries no reply for the requester: the home creates the element
-    // (or finds it exists) and, for createhome, tells nobody. Ask the home for the
-    // location by index as well; it buffers that request until the element exists and
-    // its answer is what flushes bufferedCreationMsgs here.
-    locMgr->requestLocationAtHome(idx);
+    // The home creates the element, or finds that it exists; either way its answer, the
+    // location by index, is what flushes bufferedCreationMsgs here.
+    thisProxy[home].requestDemandCreation(idx, ctor, pe, CkMyPe());
   }
   bufferedCreationMsgs[idx].push_back(msg);
+}
+
+void CkArray::demandCreationDied(const CkArrayIndex& idx, bool wasApproved)
+{
+  auto it = pendingDemandCreations.find(idx);
+  if (it == pendingDemandCreations.end()) return;
+  DemandRequest& request = it->second;
+  if (request.approved && !wasApproved) return;
+  request.approved = false;
+  if (!request.askersWait && bufferedCreationMsgs.count(idx) == 0)
+    pendingDemandCreations.erase(it);
+  else  // by message: this can run inside the deletion of an element
+    thisProxy[CkMyPe()].requestDemandCreation(idx, request.ctor, request.pe, CkMyPe());
 }
 
 // TODO: Need to make sure we use msg source PE for createhere cases where the message
 // has moved around, but ended up on an unknown PE because the element was deleted or
 // never created at some point?
-void CkArray::requestDemandCreation(const CkArrayIndex& idx, int ctor, int pe)
+//
+// PE `asker` holds messages for idx, to be created on `pe`. One request asks both for the
+// location and for the creation: with two, an element that registers and dies between
+// them would leave the asker waiting for an answer to the second.
+void CkArray::requestDemandCreation(const CkArrayIndex& idx, int ctor, int pe, int asker)
 {
   // Only the home PE can fulfill requests for demand creation
   CkAssert(locMgr->homePe(idx) == CkMyPe());
 
   CmiUInt8 id;
-  if (!locMgr->lookupID(idx, id) || locMgr->whichPe(id) == -1)
+  if (asker != CkMyPe())
   {
-    // We (the home PE) do not know the elements location, therefore it (and its siblings)
-    // do not exist. So we can approve the demand creation request -- once: until the
-    // element registers here, further requests would create it again (a creation on
-    // another PE has not reported yet, or one here is deferred for an element id).
-    // The requester asked for the location as well and is told when it exists.
-    if (!pendingDemandCreations.insert(idx).second) return;
-    if (pe == CkMyPe())
-    {
-      // Directly create the element
-      demandCreateElement(idx, ctor);
-    }
-    else
-    {
-      // Trigger creation at the request site
-      thisProxy[pe].demandCreateElement(idx, ctor);
-    }
+    // Answered now if the location is known, else when an element registers here
+    if (locMgr->requestLocation(idx, asker)) return;
   }
   else
   {
-    // The object (or one of its siblings already exists, tell the requester.
-    if (pe != CkMyPe())
+    // This PE's own request, or demandCreationDied's: what waited may have been served
+    // since it was sent, and then no element must be made.
+    auto pending = pendingDemandCreations.find(idx);
+    if (bufferedCreationMsgs.count(idx) == 0 &&
+        (pending == pendingDemandCreations.end() || !pending->second.askersWait))
     {
-      // TODO: This API needs work
-      // TODO: The requester and the pe to create on may be different
-      locMgr->requestLocation(idx, pe);
+      if (pending != pendingDemandCreations.end() && !pending->second.approved)
+        pendingDemandCreations.erase(pending);
+      return;
+    }
+    const int at = locMgr->lookupID(idx, id) ? locMgr->whichPe(id) : -1;
+    if (at != -1)
+    {
+      // The messages held here go there now. The element may be known from this process's
+      // table only, and could die without ever registering.
+      auto held = bufferedCreationMsgs.find(idx);
+      if (held == bufferedCreationMsgs.end()) return;
+      const std::vector<CkArrayMessage*> msgs = std::move(held->second);
+      bufferedCreationMsgs.erase(held);
+      for (CkArrayMessage* msg : msgs)
+      {
+        UsrToEnv(msg)->setRecipientID(makeID(id));
+        sendToPe(msg, at, CkDeliver_queue);
+      }
+      return;
     }
   }
+
+  // We (the home PE) do not know the element's location, therefore it (and its siblings)
+  // do not exist. So we can approve the demand creation request -- once: until the
+  // element registers here, further requests would create it again (a creation on
+  // another PE has not reported yet, or one here is deferred for an element id).
+  // Nor while a life of the element is on record here: it has died in this process,
+  // whose table shows it, and its notice is on the way. An update of it that came
+  // before the notice would end an approval given now.
+  DemandRequest& request = pendingDemandCreations[idx];
+  request.ctor = ctor;
+  request.pe = pe;
+  if (request.approved || (locMgr->lookupID(idx, id) && locMgr->homeRecordsLife(id)))
+  {
+    if (asker != CkMyPe()) request.askersWait = true;
+    return;
+  }
+  request.approved = true;
+  // The messages held on pe itself are delivered by the creation
+  if (asker != CkMyPe() && asker != pe) request.askersWait = true;
+  if (pe == CkMyPe())
+    demandCreateElement(idx, ctor);
+  else
+    thisProxy[pe].demandCreateElement(idx, ctor);
 }
 
 void CkArray::sendBufferedMsgs(CmiUInt8 id, int pe)

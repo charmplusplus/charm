@@ -76,7 +76,7 @@ class Driver : public CBase_Driver
     e.life = life;
     lm->updateLocation(idx, e);
   }
-  void dead(int pe, int epoch, CmiUInt8 life) { lm->reclaimRemote(idx, id, pe, epoch, life); }
+  void dead(int pe, int epoch, CmiUInt8 life) { lm->reclaimRemote(idx, id, pe, epoch, life, false); }
   void expect(int pe, int scenario, const char* when)
   {
     ++checked;

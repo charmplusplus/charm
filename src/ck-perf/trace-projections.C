@@ -1366,7 +1366,8 @@ void TraceProjections::endExecute(void)
   if (traceNestedEvents) {
     if (!nestedEvents.empty()) {
       NestedEvent &ne = nestedEvents.top();
-      beginExecuteLocal(ne.event, ne.msgType, ne.ep, ne.srcPe, ne.ml, ne.idx);
+      beginExecuteLocal(ne.event, ne.msgType, ne.ep, ne.srcPe, ne.ml,
+                        ne.hasIdx ? &ne.idx : nullptr);
     }
   }
 }
