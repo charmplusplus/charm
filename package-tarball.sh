@@ -11,6 +11,12 @@
 # a tag gets a warning, so that its archive is not taken for a release's.
 # The checksum is written beside it as charm-<version>.tar.gz.sha256.
 #
+# The archive also gets one file that is not in the repository,
+# charm-version.txt, holding "v<version>". A build outside a git checkout
+# reads it for its version string (the CHARM_VERSION_GIT macro, the
+# CHARMVERSION line of a Projections .sts file, MPI_Get_library_version in
+# AMPI); without it every 9.0.0 archive would report "v90000".
+#
 # It reads the repositories' objects with git archive, not the working tree:
 # uncommitted changes are not included, and nothing is checked out (a
 # checkout on a case-insensitive file system keeps only one of two files
@@ -51,9 +57,10 @@ done < "$tmp/tree"
 
 # One archive from the parts, without extracting them. A submodule's folder
 # is in charm's part (empty) and in its own: the first entry is kept.
-python3 - "$out" "$tmp"/*.tar << 'PY'
-import gzip, sys, tarfile
-out, parts = sys.argv[1], sys.argv[2:]
+when=$(git show -s --format=%ct "$commit")
+python3 - "$out" "$top/charm-version.txt" "v$version" "$when" "$tmp"/*.tar << 'PY'
+import gzip, io, sys, tarfile
+out, vname, vtext, when, parts = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5:]
 seen = set()
 with open(out, "wb") as raw, gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=raw, mtime=0) as gz, \
         tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as dst:
@@ -65,6 +72,14 @@ with open(out, "wb") as raw, gzip.GzipFile(filename="", mode="wb", compresslevel
                 seen.add(m.name)
                 m.pax_headers = {}
                 dst.addfile(m, src.extractfile(m) if m.isreg() else None)
+    # The version file, dated as the commit so that the bytes do not change.
+    if vname in seen:
+        sys.exit(f"package-tarball.sh: the tree already has {vname}")
+    data = (vtext + "\n").encode()
+    m = tarfile.TarInfo(vname)
+    m.size, m.mtime, m.mode, m.uname, m.gname = len(data), when, 0o664, "root", "root"
+    dst.addfile(m, io.BytesIO(data))
+    seen.add(vname)
 print(f"{len(seen)} entries")
 PY
 if command -v sha256sum > /dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
