@@ -15296,9 +15296,11 @@ processes that wait. A request whose target is the number of PEs kept plus
   elements receive ``ResumeFromSync``. It uses the loads measured before
   the request (with ``+LBGreedyRefineTolerance 0``, an element that the first
   step moved counts with no load).
-- ``+pemap`` and ``+setcpuaffinity`` take effect in a new process when it has
+- To bind a new process, use ``+pemap``: it takes effect when the process has
   its PE number. The processes that stay keep their CPUs also when they are
-  renumbered, so a new process can share a CPU with one of them. It ignores
+  renumbered, so the map can give a new process a CPU that one of them holds;
+  that costs speed only. With ``+setcpuaffinity`` alone a new process runs
+  unbound, and the operating system places it. It ignores
   ``++server`` and ``++server-port``, with a warning: the CCS server is on PE 0.
 - What the program registered while it ran is missing on a new PE unless a
   group's ``pup`` registers it again: callbacks of ``CkRescaleOnRequest`` and
