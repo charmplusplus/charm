@@ -144,8 +144,10 @@ The receiver passes the message to `event()`, which records the put (`last`,
 `have_last`, `busy`, `taken_seq`) and returns it. `release()` credits the
 current sender, if one is resolved: a `DeviceChannelCredit` message carrying
 the put's seq and the epoch of the resolution, or an increment of a
-shared-memory credit slot. The copy's `onCredit` adds the credit and issues a
-put queued behind it. A put made with no credit is queued in `pending`, one
+shared-memory credit slot. The copy's `onCredit` adds the credit and, if the
+count is then positive, issues a put queued behind it: the count can be -1 for
+a while, when a staged put's DONE is handled before the previous put's credit
+(the two messages are not ordered), and the buffer then still holds that put. A put made with no credit is queued in `pending`, one
 deep; a second one aborts (`a put is already queued behind the credit`).
 
 ### Shared memory between processes on one host

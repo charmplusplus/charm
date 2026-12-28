@@ -2107,7 +2107,7 @@ void CkChannel::describeStall(const char* role) const {
   const bool sender_stuck = pending.valid || resolving || in_flight > 0 || close_ack_due || staged_outstanding > 0;
   const bool owner_stuck = is_owner && (!waiting.empty() || closing_sent || !pulls.empty() || destroying);
   if (!sender_stuck && !owner_stuck) return;
-  if (device_channel_watch_tally && !is_owner && pending.valid && resolved && credits == 0 && in_flight == 0) {
+  if (device_channel_watch_tally && !is_owner && pending.valid && resolved && credits <= 0 && in_flight == 0) {
     // Waiting for a credit that is not coming: ask the owner what it thinks.
     auto* m = deviceChannelMsg<DeviceChannelProbe>(device_channel_probe_handler);
     m->channel = channel_id; m->token = my_token; m->epoch = epoch; m->seq = send_seq; m->pe = CkMyPe();
@@ -2747,23 +2747,7 @@ void CkChannel::issueStaged(const void* src, size_t bytes, hapiStream_t stream,
     (*CkpvAccess(device_channel_senders))[my_token] = this;
     deviceChannelMarkHeld();
   }
-  void* stage = nullptr;
-  if (bytes > 0) {
-    stage = CkDeviceMalloc(bytes);
-    if (stage == nullptr) {
-      // No device memory for the copy: wait for the new home. The queued put
-      // is issued directly once resolved and credited, and only behind the
-      // staged ones (onStagedDone).
-      if (pending.valid) {
-        CkAbort("CkChannel::put: a put is already queued on channel %llx while its receiver migrates, "
-                "and there is no device memory (%zu bytes) to stage another\n", (unsigned long long)channel_id, bytes);
-      }
-      pending.src = src; pending.bytes = bytes; pending.stream = stream; pending.done = src_done; pending.tag = tag;
-      pending.valid = true;
-      if (!resolved && !resolving) requestResolve();
-      return;
-    }
-  }
+  void* stage = bytes > 0 ? CkDeviceMalloc(bytes) : nullptr;   // aborts when the device has no memory
   const uint64_t seq = ++send_seq;   // in the one sequence with direct puts: the receiver reads in order
   CkDeviceChannelEndpoint sep;
   if (bytes > 0) {
