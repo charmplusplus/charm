@@ -116,7 +116,6 @@ static void lbinit()
   LBRegisterBalancer<RecBipartLB>(
       "RecBipartLB",
       "Algorithm for load balacing based on recursive bipartitioning of object graph");
-  LBTurnCommOn();
 }
 
 // removes from BQueue but not from boundaryline
@@ -161,10 +160,17 @@ void BQueue::push(CkVertex* vert)
 RecBipartLB::RecBipartLB(const CkLBOptions& opt) : CBase_RecBipartLB(opt)
 {
   lbname = "RecBipartLB";
+  LBTurnCommOn();  // the strategy partitions the communication graph
   if (CkMyPe() == 0 && (quietModeRequested == 0))
   {
     CkPrintf("CharmLB> RecBipartLB created.\n");
   }
+}
+
+RecBipartLB::RecBipartLB(CkMigrateMessage* m) : CBase_RecBipartLB(m)
+{
+  lbname = "RecBipartLB";
+  LBTurnCommOn();
 }
 
 bool RecBipartLB::QueryBalanceNow(int _step) { return true; }

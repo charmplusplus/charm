@@ -55,20 +55,24 @@ test: period_selection
 	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 0 after empty -move 2 0 first full -alone +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 0 after empty -move 2 1 first full -alone +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -anylb -steps 3 -insert 1 1 -move 1 3 after full +balancer RotateLB +MetaLB +LBObjOnly)
-	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead +balancer RotateLB +MetaLB +LBObjOnly +LBNoSyncResume)
 	$(call run, +p4 ./period_selection -destroy end +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -destroy end +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -destroy resume +balancer RotateLB +MetaLB +LBObjOnly)
-	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead far +balancer RotateLB +MetaLB +LBObjOnly)
-	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead ring +balancer RotateLB +MetaLB +LBObjOnly)
-	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead ringmove +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead far +balancer RotateLB +MetaLB +LBObjOnly +LBNoSyncResume)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead ring +balancer RotateLB +MetaLB +LBObjOnly +LBNoSyncResume)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead ringmove +balancer RotateLB +MetaLB +LBObjOnly +LBNoSyncResume)
 	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 1 -move 0 2 after empty +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 2 -move 1 0 after empty +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 2 -insert 1 2 -replace +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -anylb -steps 3 -insert resume +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -anylb -steps 3 -insert resume +balancer RotateLB +LBObjOnly)
 ifeq ($(HAVE_ZLIB),1)
-	$(call run, +p4 ./period_selection -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly)
+	# The model's features need the recording of communication.
+	$(call run, +p4 ./period_selection -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly) > model.out 2>&1 || { cat model.out; exit 1; }
+	cat model.out
+	! grep "instrumentation for communication is off" model.out
+	rm -f model.out
 	$(call run, +p4 ./period_selection -emptype -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly)
 else
 	@echo "meta_lb_test: skipping the random forest model run: Charm++ was built without zlib"

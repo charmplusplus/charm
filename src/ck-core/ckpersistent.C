@@ -281,13 +281,23 @@ Chare* runningObject(const char* call) {
   return a;
 }
 
-// The record of the running object, which makes an owner call.
+// The record of the running object, which makes an owner call. Every caller
+// creates a region or counter, which +LBNoSyncResume refuses (P62).
 CkPersistentObj* runningRecord(const char* call) {
   Chare* obj = runningObject(call);
   if (obj == nullptr)
     CkAbort("%s: called outside an entry method or constructor of the owner object\n", call);
   CkObjId id;
   objIdOf(obj, id);
+#if CMK_LBDB_ON
+  if (!_lb_args.syncResume()) {
+    char b[96];
+    CkAbort("%s: persistent regions and counters cannot be used with +LBNoSyncResume (owner %s) "
+            "[combo P62]: an owner's migration requires every PE to resume together so origins "
+            "receive the updated access before ResumeFromSync; drop +LBNoSyncResume\n",
+            call, describe(id, b, sizeof(b)));
+  }
+#endif
   return recordOf(obj, id, true);
 }
 
@@ -3514,18 +3524,6 @@ void stepHoldPoll(void*, double) {
 
 }  // namespace
 
-// Whether this PE has an array element that owns live regions or counters with
-// origins other than itself: the balancer then resumes the step on every PE
-// together (LBManager::stepSyncBit), so that no origin resumes before it has
-// the owner's new access. One pass over the PE's records, once per step.
-bool CkPersistentStepNeedsSync() {
-  for (const auto& kv : pe().byInc) {
-    const CkPersistentObj* po = kv.second;
-    if (po->rec != nullptr && po->live > 0 && hasOtherOrigins(po)) return true;
-  }
-  return false;
-}
-
 int CkPersistentLiveCount() {
   if (!CkpvInitialized(persistentPe) || CkpvAccess(persistentPe) == nullptr) return 0;
   int n = (int)pe().teardowns.size();
@@ -3569,15 +3567,13 @@ const char* msgRemedy() {
 
 // The first step of an array element's migration (CkLocMgr::emigrate). An
 // element that owns live regions or counters, or holds attachments, migrates
-// only at a load-balancing step it joined with a blocking AtSync; an owner
-// with origins other than itself, only at a step that resumes every PE
-// together (LBManager::syncResumeStep), whose resume waits for the access
-// updates on every PE. Under +region_messages an owner whose targets all go by
-// messages, and an origin that holds no attachment, migrates at any time
-// (Message mode). At the step, or for such a migration, a migration hold of
-// the element waits for its transfers, actions and rounds in progress (Step
-// holds); emigrate defers the migration while the element has holds and calls
-// this again when the last is released.
+// only at a load-balancing step it joined with a blocking AtSync. Under
+// +region_messages an owner whose targets all go by messages, and an origin
+// that holds no attachment, migrates at any time (Message mode). At the step,
+// or for such a migration, a migration hold of the element waits for its
+// transfers, actions and rounds in progress (Step holds); emigrate defers the
+// migration while the element has holds and calls this again when the last is
+// released.
 void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* absent, int nAbsent) {
   for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
     if (po->handles == 0 && (po->live == 0 || msgOwner(po))) continue;
@@ -3607,20 +3603,6 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* 
               "them first (wait for the destroy callbacks of its regions and counters and of those whose targets "
               "it holds), and set them up again after the migration.%s\n",
               describe(po->self, b, sizeof(b)), po->live, po->handles, asyncCell(rec, toPe, nAbsent), msgRemedy());
-#if CMK_LBDB_ON
-    // This PE's request (CkPersistentStepNeedsSync) is read when the balancer
-    // builds its statistics, after the elements' AtSync: a target made for
-    // another object after that is not in it.
-    if (po->live > 0 && !rec->getLBMgr()->syncResumeStep() && hasOtherOrigins(po))
-      CkAbort("Migration of %s, which owns regions or counters whose targets other objects hold, at a "
-              "load-balancing step that resumes each PE on its own [combo P4]: this PE's request to resume the step on "
-              "every PE together did not reach the balancer. Either the element made a target for another "
-              "object after its AtSync, when the balancer had read the request (an owner makes no new target "
-              "for another object between its AtSync and its migration), or the balancer does not gather "
-              "the request (a TreeLB step that balances only within subtrees, or HybridBaseLB). Run with "
-              "+LBSyncResume, or make the target before AtSync, in ckJustMigrated or later\n",
-              describe(po->self, b, sizeof(b)));
-#endif
   }
   if (!atSync && !g_messages) return;
   // At the step, transfers, actions and rounds in progress, and an owner's
@@ -3664,19 +3646,7 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync, int toPe, int nAbsent) {
               "ckJustMigrated\n",
               describe(po->self, b, sizeof(b)), cell);
     if (po->live > 0) {
-      const bool others = hasOtherOrigins(po);
-#if CMK_LBDB_ON
-      // CkPersistentBeforeMigrate checked this before ckAboutToMigrate; a
-      // target made for another object there would make a held arrival at a
-      // step whose resume does not wait for it.
-      if (others && !rec->getLBMgr()->syncResumeStep())
-        CkAbort("Migration of %s at a load-balancing step that resumes each PE on its own [combo P4]: it made a "
-                "target for another object in ckAboutToMigrate, so that object could resume with the old access. "
-                "An owner makes no new target for another object between its AtSync and its migration; make it "
-                "before AtSync, in ckJustMigrated or later, or run with +LBSyncResume\n",
-                describe(po->self, b, sizeof(b)));
-#endif
-      hold = hold || others;
+      hold = hold || hasOtherOrigins(po);
     }
     // at a step, the hold waited for the transfers in flight there; checked
     // before packOwner, whose device copies poll and could complete them
@@ -3786,8 +3756,9 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
       CkAbort("Deleting %s, which migrated at a load-balancing step with regions or counters not yet destroyed and "
               "has not reached its ResumeFromSync: an owner is not deleted between its arrival at the step and its "
               "ResumeFromSync (ckJustMigrated included), unless its whole array is destroyed. Delete it before "
-              "AtSync, or from ResumeFromSync on. A deletion another object asks for meanwhile waits in the owner "
-              "until its ResumeFromSync (for example, set a flag and call ckDestroy there)\n",
+              "AtSync, or after its ResumeFromSync (from ResumeFromSync itself by a message, "
+              "thisProxy[thisIndex].ckDestroy()). A deletion another object asks for meanwhile waits in the "
+              "owner until its ResumeFromSync (for example, set a flag and send that message there)\n",
               describe(po->self, b, sizeof(b)));
     std::vector<const CkObjId*> owners;
     for (const auto& kv : po->used) {

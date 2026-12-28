@@ -73,7 +73,7 @@ A difference above about 2%, or above the run-to-run spread, whichever is larger
 
 ## 3. Cell ids
 
-Every cell with a status has an id (M4, P3). One id names one check or rule and can cover several cells. Each refusal and rule-checked message contains its id as `[combo M24]`, and its test greps for that id. A script (`doc/internals/check-feature-combinations.sh`, to be written) reads sections 4.1 and 4.2 and fails when a "refused" or "rule-checked" id has no message in `src/`, or when a cell's test is not in a Makefile or CMakeLists.txt that a CI job runs. The rescale request's refusals (#4491) carry their ids; a PR adds the id to an older message when it touches the message.
+Every cell with a status has an id (M4, P3). One id names one check or rule and can cover several cells. Each refusal and rule-checked message contains its id as `[combo M24]`, and its test greps for that id. A script (`doc/internals/check-feature-combinations.sh`, to be written) reads sections 4.1 and 4.2 and fails when a "refused" or "rule-checked" id has no message in `src/`, or when a cell's test is not in a Makefile or CMakeLists.txt that a CI job runs. The rescale request's refusals (#4491) carry their ids; a PR adds the id to an older message when it touches the message. Every id also has a short camelCase name, listed in section 4.3, which goes with the id wherever the id is mentioned (PR descriptions, reviews, messages to people), as `M24 asyncRegions`; a PR that adds an id adds its name to section 4.3.
 
 ## 4. Matrix
 
@@ -87,7 +87,7 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | **P: migrateMe** | refused P3; supported under `+region_messages` | refused P3; refused M94 msgDeviceRefused under `+region_messages` | supported M44 | rule-unchecked M45 | not cons., unchecked M53 | supported M43 | | rule-unchecked M7 | | | | | supported M54 | | | supported M58 | not cons., unchecked M68 |
 | **R: MetaLB picks the step** | supported M16 | not cons., unchecked M61 | supported M17 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M60 | not cons., unchecked M18 | rule-unchecked M7 | not cons., unchecked M19 | supported M20 | not cons., unchecked M21 | not cons., unchecked M22 | supported M54 | supported M49 | not cons., unchecked M50 | refused M15 | supported M69 |
 | **R: +LBAsync** | refused M24; supported under `+region_messages` | refused M24; refused M94 msgDeviceRefused under `+region_messages` | supported M25 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M60 | supported M26 | rule-unchecked M7 | supported M27 | not cons., unchecked M28 | supported M29 | not cons., unchecked M22 | supported M54 | | | refused M23 | supported M70 |
-| **R: AtSync by 1 element** | refused M40; supported under `+region_messages` | refused M40; refused M94 msgDeviceRefused under `+region_messages` | rule-unchecked M41 | | | | | | | | | | | | | rule-warned M56 | not cons., unchecked M71 |
+| **R: AtSync by 1 element** | refused M40; supported under `+region_messages` | refused M40; refused M94 msgDeviceRefused under `+region_messages` | rule-unchecked M41 | | | | | | | | | | supported M54 | | | rule-warned M56 | not cons., unchecked M71 |
 | **R: AtSync, not stopped** | not cons., unchecked M42 | not cons., unchecked M42 | not cons., unchecked M42 | | | | | | | | | | | | | | not cons., unchecked M71 |
 | **R: rescale (no-op)** | refused M30 | refused M30 | supported M31 | | | | refused M32 | refused M33 | supported M34 | refused by request M35 | | refused by request M37 | supported M39 | | | | not cons., unchecked M72 |
 
@@ -97,7 +97,7 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 
 | Id | Check or rule, and where | Test | CI |
 |---|---|---|---|
-| M4 | Work in progress holds the migration (`ckpersistent.C`, through the `CkLocRec` hold, #4448). Aborts: `ReadyMigrate(false)` in the step; a bound partner that did not call AtSync; a late target and a step not resumed together (P4's check, `[combo P4]`); an action or transfer begun in `ckAboutToMigrate`, after the hold was checked (`abortIfNotQuiet` and the pack's transfers-in-flight abort, `[combo M4]`; outside a step they name the migration's cell, P3, M24 or M40). The hold keeps a migrating element's data; it gives a program nothing at `ResumeFromSync` (Kale's decision Q219), in either mode: an owner that stays can resume before transfers issued before `AtSync` land, and under `+region_messages` they follow a migrating owner instead of holding it. A program learns that puts have landed from its counter's action, and an owner changes a piece only after its getters signal (rule-unchecked). Manual: "Migration, Load Balancing and Checkpoints" ("What a program may rely on at `ResumeFromSync`"). | `persistent`: region_holds, region_ready, region_errors (action_pending also under `+region_messages`, the round fired by a `.local` contribution); region_holds halo -nocounter (with RotateLB, GreedyRefineCentralLB and MetaLB) and -nocounter -get (with RotateLB and GreedyRefineCentralLB) follow the rule in both modes (pieces checked after quiescence detection, each get at its `.done`, the owner's piece rewritten after its getter's signal) | yes |
+| M4 | Work in progress holds the migration (`ckpersistent.C`, through the `CkLocRec` hold, #4448). Aborts: `ReadyMigrate(false)` in the step; a bound partner that did not call AtSync; creating a region or counter under `+LBNoSyncResume` (P62); an action or transfer begun in `ckAboutToMigrate`, after the hold was checked (`abortIfNotQuiet` and the pack's transfers-in-flight abort, `[combo M4]`; outside a step they name the migration's cell, P3, M24 or M40). The hold keeps a migrating element's data; it gives a program nothing at `ResumeFromSync` (Kale's decision Q219), in either mode: an owner that stays can resume before transfers issued before `AtSync` land, and under `+region_messages` they follow a migrating owner instead of holding it. A program learns that puts have landed from its counter's action, and an owner changes a piece only after its getters signal (rule-unchecked). Manual: "Migration, Load Balancing and Checkpoints" ("What a program may rely on at `ResumeFromSync`"). | `persistent`: region_holds, region_ready, region_migrate (`owner_sync` incl. `tree3-cutoff.json`), region_errors (action_pending also under `+region_messages`, the round fired by a `.local` contribution); region_holds halo -nocounter (with RotateLB, GreedyRefineCentralLB and MetaLB) and -nocounter -get (with RotateLB and GreedyRefineCentralLB) follow the rule in both modes (pieces checked after quiescence detection, each get at its `.done`, the owner's piece rewritten after its getter's signal) | yes |
 | P3 | Without `+region_messages`: abort in `CkPersistentBeforeMigrate` (`ckpersistent.C`): "For migrateMe, ckMigrate or an asynchronous step, destroy them first ... [combo P3]", naming `+region_messages` as a remedy (`CkPersistentPack` refuses a region made in `ckAboutToMigrate` with the same id). Under `+region_messages` (message mode, [persistent-family.md](persistent-family.md), Message mode): supported for an owner that is an array element whose regions are host memory and for an origin with no direct attachment; the migration waits on the `CkLocRec` hold for an action pending or queued, gets waiting for their replies and a destroy in progress. There an array element owns no region of device memory: its creation aborts (M94 msgDeviceRefused, until S1b); an element holding direct attachments (targets of device regions of other owners, or of owners that are not array elements) is still refused, and the message says so. An owner's destroy or release before its arrival completes (in its unpacking pup, or in an `[inline]` or `[local]` call while its `pup_buffer` data is still being fetched) aborts, at a step or outside one (Q36 as #4648 extended it, `checkNotArriving`, `[combo P3]`): its arrival pairs each region again with the counters it names. | `persistent`: region_errors destroy_in_pup_migrateme (a `migrateMe` under the option, PR tier), destroy_in_pup and release_in_pup under `make test-messages` (that abort), region_pairs (every line under `make test-messages`), region_errors migrate_owner, migrate_origin (abort; under `make test-messages`, passes that check a put after the migration), region_teardown migrate_resumed and about_migrate (the same); region_async (owners `migrateMe` in the middle of rounds, origins `ckMigrate` with a get and an action pending, migrations during destroys, a deleted owner, a deleted and re-inserted owner (`-reinsert`), a get to a deleted owner, to a re-inserted owner at the same index, or through a target of a destroyed array (`-delete-get`, `-reinsert-get`, `-destroy-get`, `-gone-get`, aborts), a get's reply to a deleted origin (`-delete-origin-get`); `+p2`, `+p4`, 1 to 3 processes); region_msgdestroy (a counter and its region destroyed in either order, before and after the owner's migration, a destroy after an origin's lost report, with messages in flight, a counter destroyed after an origin's late report, and an origin's array destroyed with its messages in flight while the owner migrates to another process, `array_gone_migrated`, `detach_gone_migrated` and `teardown_gone_migrated`, two processes); region_errors migrate_origin_group (under `make test-messages`: the text of what the option does not cover); in the PR tier region_basic, region_migrate, region_bound bound_absent, region_sdag priority, region_async -delete and -reinsert, the region_msgdestroy `-fifo` lines and array_gone_migrated (two processes), and the expected aborts of M120 msgGetUnanswered and M94 msgDeviceRefused run with `+region_messages`, and the full tier runs `make test-messages` in one and two processes | yes |
 | M16 | M4's hold. The aborts for bound elements are not tested under MetaLB. | `persistent`: region_migrate owner_sync `+MetaLB`, region_holds queued `+MetaLB` | yes |
 | M24 | P3's abort with `[combo M24]` (an asynchronous step: `+LBAsync`, `AtSync(0)`, `AtSyncStart(0)`). Under `+region_messages`: supported, as P3. | `persistent`: region_errors atsync_async (the `AtSyncStart(0)` form, abort; skipped under `make test-messages`, where TreeLB refuses the arrival of an element that joined with `AtSyncStart(0)`, outside the regions); region_async `-lbasync +LBAsync +balancer RotateLB` (supported: rounds in flight while the balancer moves every element, checked: each element's last round waits for its move; 1 and 2 processes) | yes |
@@ -117,7 +117,7 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | M53 | None. Issue #4414. | none | no |
 | M43 | Migration hold from the start of the transfers (`CkRdmaDeviceIssueRgets`) to the regular entry method (`CkRdmaPostDelivered`, also from CkDyn's `zcArrive` and a generated `[exclusive]` nodegroup wrapper whose lock is taken), the host post's hold; a device message to an element whose migration is pending is not kept back (Q87). Supported for a migration within a process, and for one to another process when no sender has the element's old location; a device message sent after a migration to another process from a third process that has the old location aborts ("Destination process does not match", pre-existing; section 5). Workaround: a build with `-DCMK_GLOBAL_LOCATION_UPDATE=1`, which the manual already requires for migrating GPU applications; migrations must then happen at AtSync (no `migrateMe`, no `+LBAsync`), and AtSync migration across 3+ processes works with it (not run here). [zerocopy-post.md](zerocopy-post.md), Device posts, Known limits. Issue #4459. Substitute run: Delta A40 (jobs 25269176, 25269652), 1 process, 2 processes on 1 node, 2 nodes; 3 processes abort in round 4 (expected). | cuda/d2dtest `-m +balancer RotateLB`; ckdyn `device/migrate`, `device/future`, `migration_counts`; zerocopy/zc_post_exclusive | no (GPU) |
 | M60 | Expected from M43's hold, which does not depend on what started the migration. The element keeps running while its migration waits, so a stream of device messages delays the migration until its senders stop. | none | no |
-| M6 | Migration hold (`ckdevicechannel.C`; [ckchannel.md](ckchannel.md)). | cuda/migmanifest `-chan 1` | no (GPU) |
+| M6 | Migration hold (`ckdevicechannel.C`; [ckchannel.md](ckchannel.md)). Under synchronized resume (the default) no PE resumes before a held move lands; under `+LBNoSyncResume` the source PE can resume while the move waits, and the element gets the step back where it lands. | cuda/migmanifest `-chan 1` (one default row; the RotateLB `+randomized_msgq` rows with `+LBNoSyncResume`) | no (GPU) |
 | M18 | Expected from M6's hold, which does not depend on what started the step. | none | no |
 | M26 | M6's hold; `nocopydevice` sends in flight from the element are not held, transfers into it are (M43, M60; [async-lb.md](async-lb.md)). | cuda/migmanifest `-dropmove -chan 1` | no (GPU) |
 | M7 | Rule, not yet in the manual: create a handle to the PE of an object that does not migrate, or destroy and re-create it after the move. A message for an element that moved away is forwarded. | none with a load-balancing step | no |
@@ -132,8 +132,8 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | M29 | Under `+gpupool` a move whose staging memory was taken aborts. | cuda/migmanifest `-dropmove` | no (GPU) |
 | M11 | Abort in `cklocation.C`: "You must use AtSync or Periodic LB separately!" (names no remedy). | none | no |
 | M22 | None. | load_balancing/periodic_lb_broadcast_test | no |
-| M54 | Static insertion is the common case of every load-balancing test. | load_balancing: lbsweep, meta_lb_test, async_arrival, migrate_then_atsync | yes |
-| M13 | Manual, "Load Balancing Chare Arrays" and "Dynamic Insertion": no insertion and no migrateMe between AtSync and ResumeFromSync; `doneInserting()` before AtSync. | dynamic_insertion; meta_lb_test `-insert` | yes |
+| M54 | Static insertion is the common case of every load-balancing test. Synchronized resume is the default (`LBManager.C`), so "AtSync by 1 element" and un-pinned non-`AtSync` helpers resume every PE together automatically without `+LBSyncResume` ([async-lb.md](async-lb.md)). `+LBNoSyncResume` opts out to per-PE resume; it is unsupported for a single `AtSync` trigger or migratable non-`AtSync` elements, because the program must be correct when elements on one PE run after `ResumeFromSync` while elements elsewhere are still stopped or in transit. | load_balancing: lbsweep (incl. `-trigger 1` and `sync_resume_check`), meta_lb_test, async_arrival, migrate_then_atsync | yes |
+| M13 | Manual, "Load Balancing Chare Arrays" and "Dynamic Insertion": no insertion and no migrateMe between AtSync and ResumeFromSync; `doneInserting()` before AtSync; from `ResumeFromSync`, insertion onto the element's own PE, or onto another PE after the program's own synchronization (another PE may still be in the step). An element inserted during its PE's resume is not resumed by it: the `CkMigratable` constructor sets `lbResumedEpoch` to the PE's resume epoch, in every mode ([async-lb.md](async-lb.md)). Known limit, outside this rule: a location manager's end receiver also releases an insertion registration it did not take (a manager created during a step, a `beginInserting()` during a step, or any manager at the resume of a `CkStartLB` or manual step), so a PE can fire the next step while such an array is still inserting; removing the location managers' per-step registration on `next` closes it. | dynamic_insertion; meta_lb_test `-insert`; load_balancing/resume_once `insert` (an inline insert from each PE's `ResumeFromSync`, and `doneInserting()` before the new elements' first AtSync; `CentralLB` and `DistBaseLB` test balancers; 1 process on 2, 3, 4 PEs; 2 and 3 processes) | yes |
 | M49 | An element's MetaLB sample count travels with it; PEs with no elements keep contributing (#4425, #4434). Open: an insert that crosses a step start. | meta_lb_test `-insert`, `-move` | yes |
 | M50 | None. | none | no |
 | M3 | A request is carried out at the end of a `CentralLB` step, after its migrations, while the elements that called AtSync are held (`LBManager::rescaleAtStep`, `CentralLB::RescaleStepDone`). A program's own point at quiescence after a step also works. A request from a CCS client (the CCS handler `CkRescaleRequest`, registered on PE 0) calls `CkRescaleRequest` and takes the same path, with the same refusals. Manual, "No-restart rescale". The step's open-round count leaves out the balancer's own group (`CkReductionOpenRounds(except)`, `ckreduction.C`), whose round can already be open on an interior PE of the tree: no deterministic test; accepted by Kale 12-14 to limit CI. | `rescale`: lbrescale default, `-gap`, `-withhold`, `-sameentry`, `-supersede`, `-supersedestep`, `-supersederefused`, `-inlineretry` (1, 2, 3 processes); rescale `-lb`; `examples/charm++/shrink_expand` (CCS requests: 1 process; with `TEST_TIER=full`, 2 processes and two clients, one superseded) | shrinkexpand |
@@ -162,13 +162,17 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 |---|---|---|---|---|
 | blocking AtSync x MetaLB | supported M1 | manual, "Load Balancing Chare Arrays" | meta_lb_test, async_arrival | yes |
 | blocking AtSync under +LBAsync | supported M2 | the call joins the step and waits; TreeLB refuses asynchronous arrivals (`TreeLB.C`) | lbsweep, async_arrival | yes |
+| blocking AtSync x PEs that resume each on their own (no `+LBSyncResume`), an element handed the step back on one PE and moved to a PE still in that step, where it joins the next step before that PE's resume (a balancer's move held by `ReadyMigrate(false)` past `ResumeFromSync`, TCharm's `async_migrate`; through `migrateMe` outside M13's rule) | supported M119 | at the join `lbWaitEpoch` is the larger of the PE's resume epoch and the element's `lbResumedEpoch` (`CkMigratable::lbJoinStep`, `metaLBCallLB`), so that PE's resume of the earlier step skips it and it is resumed once, at the resume of the step it joined, or on arrival at a PE that has resumed that step (`lbCheckWaitRelease`). It waits no longer: for a move a balancer ordered, or one made outside a step after the program's own synchronization, a client's barrier epoch is at least its `lbResumedEpoch`, and the PE's resume attempts the next fire even when every client joined early (`CkSyncBarrier::resumeClients` checks the barrier after the end receivers, where the last release of the PE's registrations calls `turnOn`; [async-lb.md](async-lb.md)) | load_balancing/resume_once: `twice` (test balancers on `CentralLB` and `DistBaseLB`; the second step moves the element on to a PE that has resumed only the first); `twicesolo` (the element the destination's only AtSync client; `CentralLB`, `DistBaseLB`, and TreeLB's RotateLB); `twiceasync` (`ReadyMigrate(false)` then `AtSync(0)`, TCharm's route; `CentralLB`, `DistBaseLB`). 1 process on 2, 3, 4 PEs, `+randomized_msgq`; 2 processes on 2 and 4 PEs; 3 processes. async_arrival prints how often the case happened | yes |
+| AtSync load balancing x the last array of a location manager destroyed (`CkArray::ckDestroy`) on a PE while the manager holds a registration there: during a step on that PE, before the PE's resume, or before the array's `doneInserting()` reaches the PE | supported M126 arrayDestroyRace | `LBDatabase::UnregisterOM` releases the registration of the location manager it deletes and, if it was the PE's last, turns the barrier on and sends its check to the PE (`CkSyncBarrier::turnOnFromScheduler`; [async-lb.md](async-lb.md)). Under a balancer that holds no registration through a step (TreeLB, HybridBaseLB; a CentralLB step that skips balancing), a PE whose last registration a deletion released earlier in the step checks its barrier at its resume (`CkSyncBarrier::resumeClients`), so a kick it recorded during the step, or a client that joined the next step there before the resume, starts that step; the same holds when the release came from an array bound to one of its location managers, created during the step. Known limit: a bound array destroyed between its `beginInserting()` and `doneInserting()` while another array of its manager lives on leaves the manager's registration held, and the PE's barrier off | load_balancing/array_destroy: `instep` (the destruction reaches a PE whose step a buffered move holds open; the PE must fire the next step), `inserting` (an array destroyed without `doneInserting()`), `held` (deletions while E waits at the barrier: of a manager that holds a registration while another remains, of one that holds none, then of the last on one PE and on the others; only the last starts the step); RotateLB, and `held` under GreedyCentralLB; 1 process on 2, 3, 4 PEs, `+randomized_msgq`; 2 processes; 3 processes. load_balancing/resume_recheck: `destroy` (a PE held in a step by a buffered move loses its location managers, records the next step's kick and must fire it after its resume), `bound` (the same release by an array bound to its only location manager, created during the step), `ahead` (as `destroy`, with no kick: the PE's only client, moved there by `migrateMe`, joined the next step before the resume); RotateLB; 1 process on 2, 4 PEs, `+randomized_msgq`; 2 processes; 3 processes | yes |
+| AtSync load balancing x an element migrated or destroyed synchronously while its own `ResumeFromSync` runs, on any route that calls it (`ckResumeFromSync`: the barrier's resume, MetaLB's `recvLBPeriod`, `AtSyncWait`, an arrival on a PE that has resumed, the end of a zero-copy pup window): `ckMigrate`, `ckEmigrate`, `ckDestroy`, a binding's call that reaches them (Charm.jl's `migrate` and `Charm.finish` in `Charm.resume`; charm4py sends `resumeFromSync` as a message and is not affected), or a move left by `ReadyMigrate(false)` that an inline entry method or a nested scheduler call lets go. Another element destroyed or moved directly from a `ResumeFromSync`: not considered, unchecked | rule-checked M129 resumeDirectMove | `~CkMigratable` aborts while the element's `resumeFromSyncDepth` (counted in `ckResumeFromSync`) is above 0, except during `CkExit`, whose scheduler never returns to the caller: inside the barrier's loop (`CkSyncBarrier::resumeClients`) the removal erased the list node the loop advances from; the check covers every route so that the outcome does not depend on which route resumed the element; remedy: `thisProxy[thisIndex].ckDestroy()` or `ckDestroyLater()`, messages, and moves from a later entry method; manual, "Load Balancing Chare Arrays" ([async-lb.md](async-lb.md)) | load_balancing/resume_direct_move: `migrate`, `destroy` (abort; through the barrier's loop under GreedyCentralLB and TreeLB, and `migrate -perpe 1` with no balancer, handed back by `AtSyncWait`), `destroymsg` (half the elements destroyed by message, then a second step completes with exactly the rest, by count and index sum; GreedyCentralLB, DistributedLB, TreeLB), `destroylater` (the same with `ckDestroyLater`), `exitlater` (`ckDestroyLater` then `CkExit` inside `ResumeFromSync` exits 0); 1 process on 2, 4 PEs; 2 processes | yes |
 | MetaLB x +LBAsync | not cons., unchecked M14 | GPU trigger only by design; the test starts no step without a GPU | async_arrival `+MetaLBGpuTrigger` | yes |
 | MetaLB x migrateMe | supported M51 | the sample count travels with the element (#4434) | async_arrival shuffle 3 `+MetaLB` | yes |
 | TreeLB x a move it ordered and that is not made (the element destroyed, or moved elsewhere with `migrateMe`, at any point of the step after its PE's statistics, before or after its order; under `+gpupool`, no device memory at its safe point) | supported M62 | `BaseLB::MoveDropped` sends `MissMigrate`, which the destination counts as the arrival (`TreeLB::Migrated`, `objMovedIn`); for an element gone before its order (`LBDatabase::Migrate` returns 0) `PELevel` calls it through `LBManager::OrderedMoveDropped`, in `processDecision` and, for a move sent back by the level above, in `migrateObjects`. A dropped move of an element that joined with `AtSync(0)` aborts at the destination with the message of an asynchronous arrival ([async-lb.md](async-lb.md)). At a blocking step the destroy or `migrateMe` breaks M13's rule; the step still completes. The `+gpupool` drop has no TreeLB test (GPU) | migrate_then_atsync `3`, `4` (`GreedyLB`, `RotateLB` with the drop last at the destination, `3level.json`, `+LBAsync`; `4level.json` with the dropped move between processes, 2 processes), `5` (the abort), `6`, `7` (gone before the order: `6` and `7` with `RotateLB`, `6` with `+LBAsync` and with `4level.json`, whose move is sent back by the level above, 2 processes); async_arrival kill `2`, `-2` with `GreedyLB` and `RotateLB` | yes |
 | DiffusionLB x `+LBAsync` (elements that keep running, asynchronous arrivals) | supported M84 | the step ends on the move ledger (`DistBaseLB::ProcessMigrationDecision`); no phase of the strategy waits for quiescence, so elements may keep polling; [diffusion-lb.md](diffusion-lb.md) | async_arrival `4 0 1`, `4 1 1`, `6 0 0` (`+randomized_msgq`), kill `-2`, each `+LBAsync` (1, 2 processes; `4 1 1` also 3) | yes |
-| DiffusionLB x `+LBSyncResume`, and a step whose sync bit a PE set (an owner of persistent regions with outside origins) | supported M85 | the move ledger ends the step, as without either the arrival counts each root sends its PEs (`ReceiveOrders`) do; the bit goes from every PE through its root and the tree of roots to PE 0 and back to every PE ([persistent-family.md](persistent-family.md)) | lbsweep `DiffusionLB,+LBSyncResume`; async_arrival `4 0 1 +LBSyncResume` (1, 2 processes); persistent: region_migrate owner_sync `-anylb +balancer DiffusionLB` | yes |
+| DiffusionLB x synchronized resume (default) and `+LBNoSyncResume` | supported M85 | the move ledger ends the step by default (and under `+LBAsync`), while under `+LBNoSyncResume` the arrival counts each root sends its PEs (`ReceiveOrders`) do ([async-lb.md](async-lb.md), [diffusion-lb.md](diffusion-lb.md)) | lbsweep `DiffusionLB`, `DiffusionLB,+LBNoSyncResume`, `DiffusionLB` `-trigger 1`, `sync_resume_check`; async_arrival `4 0 1` and `+LBNoSyncResume` (1, 2 processes); persistent: region_migrate owner_sync `-anylb +balancer DiffusionLB` | yes |
+| `+LBAsync` (or `CkLBSetAsync(true)`) x `+LBNoSyncResume` | refused M93 | `LBManager.C`: at startup, in `lbApplyAsync` (`CkLBSetAsync`), and in `LBManager::pup` for a restart from a checkpoint taken in asynchronous mode; the message names both options and `[combo M93]` (`+LBSyncResume` with `+LBNoSyncResume` also aborts at startup) | lbsweep: `aborts` lines for `+LBAsync +LBNoSyncResume` and `+LBSyncResume +LBNoSyncResume`; sync_resume_check `-setasync 1 +LBNoSyncResume` (`src_aborts`); ckpt_async `restart_aborts` (the `+LBAsync` checkpoint restarted with `+LBNoSyncResume`) | yes |
 | DiffusionLB x MetaLB picks the step | supported M86 | MetaLB starts the step; the strategy is the same | async_arrival `60 0 1 0 1 +MetaLB` (1, 2, 3 processes) | yes |
-| DiffusionLB x a move it ordered and that is not made (the element destroyed, or moved elsewhere with `migrateMe`) | supported M87 | `DistBaseLB::ProcessMigrationDecision` sends `MissMigrate` for an element gone before its move, and `BaseLB::MoveDropped` for one gone after it, which DiffusionLB does not override | async_arrival kill `1`, `-1` (the source resumed before the drop), `-2` under `+LBAsync` (1, 2 processes; kill `1` also 3) | yes |
+| DiffusionLB x a move it ordered and that is not made (the element destroyed, or moved elsewhere with `migrateMe`) | supported M87 | Under `+LBNoSyncResume` (arrival counts) `DistBaseLB::ProcessMigrationDecision` sends `MissMigrate` for an element gone before its move, and `BaseLB::MoveDropped` for one gone after it, which DiffusionLB does not override; under synchronized resume (the default, and `+LBAsync`) the move ledger retires the move on the source (`CkLocRec::dropOrderedMove`, `LBManager::ledgerRetireLocal`) | async_arrival kill `1`, `-1` with `+LBNoSyncResume` (the source resumed before the drop), `-2` under `+LBAsync` (the ledger) (1, 2 processes; kill `1` also 3) | yes |
 | DiffusionLB x PE availability (`set_avail_vector`) | refused M88 | `DiffusionLB::Strategy` aborts on PE 0 when any PE is unavailable; the message names `GreedyRefineCentralLB` and `GreedyCentralLB` | lbsweep: the `aborts` line with `-leave 1 +balancer DiffusionLB` | yes |
 | DistBaseLB balancers (DistributedLB, DiffusionLB) x manual load balancing (`TurnManualLBOn`, `CkStartLB`) | rule-unchecked M89 | manual, "Load Balancing Chare Arrays": every PE must call `CkStartLB`, since `DistBaseLB` registers `barrierDone` as its start function and starts the step only on the calling PE (TreeLB and CentralLB broadcast); a call on one PE hangs the step without a message. Issue #4561 | lbsweep `-manual 2` (every PE calls it) with DistributedLB and DiffusionLB; the call on one PE: none | yes |
 | DistBaseLB balancers (DistributedLB, DiffusionLB) x disk checkpoint and restart | supported M90 | the unpack sets what the constructors set (`DistBaseLB::pup`, `DistributedLB::pup`, `DiffusionLB::pup`): the start function registered again, the step's flag and arrival counts, the strategies' constants, DiffusionLB's process layout; the checkpoint waits for the step (M8), so no step state is saved. A restart starts the `+balancer` list again at its first entry: `LBManager::pup` does not save `currentLBIndex` (all balancer families; [async-lb.md](async-lb.md), Checkpoints). Issue #4565. Not tested: 3 or more processes; `+LBAsync` with these balancers at a checkpoint; `+MetaLB +MetaLBModelDir` at a restart | ckpt_async: DistributedLB and DiffusionLB, `+p2` and `+p4`, a checkpoint at iteration 4 and a restart whose step at iteration 8 must be the named balancer's step 1 (`+LBDebug 1`) and move an element (`-move8`); `+balancer DistributedLB +balancer DiffusionLB`, whose restarted step hands over (1 process; 2 processes in the `2p` tier). ckpt_restart: the same two balancers, checkpoint in 1 process on 2 PEs, restart in 2 processes on 6 (PEs with no AtSync element; the restored DiffusionLB, seqno 1, balances steps 2 and 3). restart_manual_lb `-manual`: `CkStartLB` on every PE after the restart, DistributedLB and DiffusionLB, and both as a `+balancer` list, where each `CkStartLB` must run only the entry that is on | yes |
@@ -183,6 +187,9 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | load hook x bound arrays | not cons., unchecked M79 | each bound element's `lbStepLoad` in turn, each getting the previous one's value, in the order of the location manager's `unordered_map` (unspecified); a model-loaded element replaces the value with its set value, so a mixed set, or several model-loaded elements, gets the last one's in that order (manual) | none | no |
 | bound arrays x destroying one of them (the array by `CkArray::ckDestroy`, or its elements by a broadcast of `ckDestroy` or in their constructors), then using and migrating the others | supported M91 | `CkLocMgr::deleteManager` takes the array out of the manager's list, which is what location updates notify; `CkLocRec::invokeEntry` reports an element deleted alone (#4460) | `bound_destroy` | yes |
 | bound arrays x destroying one of them while an element of another is migrating | not cons., unchecked M92 | manual, "Bound Arrays": wait (for quiescence, for example) after the destruction before migrating elements of the others. Issue #4661 | none | no |
+| bound arrays x inserting an element while the element it is bound to migrates to the same PE from another process | rule-checked M95 | abort at the arrival (`CkLocMgr::immigrateWithDevice`, `cklocation.C`) when the inserted element is there first; the destination cannot see the move before the migration message lands. Manual, "Bound Arrays" | `objid_heldmsg`: `refused` (2 processes, expected abort) | yes |
+| bound arrays x inserting an element while the element it is bound to migrates to the same PE within a process | rule-checked M96 | abort at the insertion (`CkArray::insertElement`, `ckarray.C`): the process's location table already names the PE. A `[createhere]` message in the same window is held until the landing. Manual, "Bound Arrays" ([process-location-cache.md](process-location-cache.md), section 3.4) | `objid_heldmsg`: `refusedlocal` (expected abort) | yes |
+| dynamic insertion x an element deleted, created again or moved with `migrateMe` while a message to it is on the way (`[createhere]` included) | supported M97 | a PE holds a message for an element that is not there only when a landing or the next location written in the process releases it; otherwise the message goes to the home (`CkArray::sendToPe`; [process-location-cache.md](process-location-cache.md), section 3.4) | `objid_heldmsg` (1 and 2 processes) | yes |
 | load hook x a hook that creates, destroys or migrates elements | rule-checked M82 | `LBDatabase::readingObjs` is set around each `stepLoad` callback; `RegisterObj` and `UnregisterObj` abort while it is set. A migration deferred by a migration hold is not caught (it happens after the read). Waiting for a message in the hook: rule-unchecked (manual) | `load_balancing/model_load` `-misuse destroy` (expected abort) | yes |
 | load hook x a hook that sends under `+LBCommOn` | supported M83 | the send adds a record to the communication table while the statistics are built; `CentralLB::BuildStatsMsg` and `HybridBaseLB::AssembleStats` size the communication data after `GetObjData` (DistBaseLB did already; TreeLB reads none) | `load_balancing/model_load` `-send +LBCommOn` (GreedyCentralLB, 1, 2, 3 processes) | yes |
 | load hook x time charged to an element from a group entry method (`LBManager::ObjectStart`/`ObjectStop`) | supported M80 | the charge is in the element's measured load at the read | `load_balancing/model_load` `-charge` (GreedyLB) | yes |
@@ -209,17 +216,19 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | regions x device memory x disk ckpt, mem ckpt | rule-checked P2 (disk ckpt); not cons., unchecked P17 (mem ckpt) | a restored region aborts on use, whatever its memory kind (`checkLiveRegion`); device contents are not checkpointed. Mem ckpt: issue #4537 | `persistent`: region_ckpt (host memory; P2's check is the same for device memory) | yes |
 | regions x disk ckpt | rule-checked P2 | a restored region, counter or target aborts on use; set it up again | `persistent`: region_ckpt | yes |
 | regions x mem ckpt | not cons., unchecked P17 | none | none | no |
-| regions (host or device memory) x TreeLB subtree step | refused P4; supported under `+region_messages` | Without the option: `ckpersistent.C` (`CkPersistentBeforeMigrate`, and `CkPersistentPack` for a target made in `ckAboutToMigrate`): "... at a load-balancing step that resumes each PE on its own [combo P4]"; the message names `+LBSyncResume`. The refusal protects an origin from resuming with an owner's old access: a step that migrates an owner with other origins must resume on every PE together, after the access updates, and a subtree step does not gather the request. The same check refuses M4's late target (a target for another object made after `AtSync`), with P4's id. Under `+region_messages` an array element owner sends no access update (its origins' transfers find it by message), so `hasOtherOrigins` is false for it, no resume together is asked, and the check does not fire: the subtree step migrates owners and origins like any step. Its device regions, which would be direct, are refused at creation (M94 msgDeviceRefused) | `persistent`: region_migrate owner_sync, `tree3-cutoff.json` (expected abort; under `make test-messages` a pass that checks the rounds' puts and gets across the migrations and that no step was resumed together); region_errors late_target and about_target (each greps the id) | yes |
+| regions or counters (host or device memory) x `+LBNoSyncResume` | refused P62 | `ckpersistent.C` (`runningRecord`, which every region and counter creation calls); the message names `+LBNoSyncResume` and `[combo P62]` (TreeLB subtree steps now resume every PE together by default and are supported under M4); also under `+region_messages` (no program needs it; refused by default) | `persistent`: region_migrate owner_sync `+LBNoSyncResume` (a region; `expect_abort`) and region_migrate `-flip 2 +LBNoSyncResume` (a counter-only owner) | yes |
 | CkChannel x disk ckpt | rule-unchecked P5 | manual, "GPU Channels": set up endpoints again after a restart | none | no |
 | GPU pup x disk ckpt | supported P6 | device pointers come back null; the chare rebuilds | none found | no |
 | disk ckpt x singleton chares (chares created with `ckNew`), restart on the checkpoint's PE count | supported P50 | `CkRestartMain` (`ckcheckpoint.C`) restores each PE's singleton chares before PE 0's mainchares, and each restored chare and virtual id keeps its index (a chare deleted before the checkpoint as an empty entry). A mainchare's migration constructor may create singleton chares: their virtual ids take the indices after the restored ones, so on the checkpoint's PE count they are distinct from the restored ids (ChaNGa's `Main` creates its `Sorter` there). It must not create groups, nodegroups or arrays; create those in the restart callback (manual, "Checkpoint/Restart"). On a different PE count singleton chares are not restored, and a message to one aborts. Behaviour change (#4593): a singleton chare on PE 0 no longer sees, in its migration constructor or pup, state set by the mainchare's migration constructor or pup | `ckpt_restart`: ckpt_singleton `+p2` checkpoint and restart (the restarted Main's migration constructor creates one more singleton chare and waits for its reply; chare 0 survives, deleted chares keep empty entries; 1 process, and 2 processes in CI's `TESTRUN_PROCS=2` pass); expected aborts `-send-deleted`, `-send-deleted-vid`, `-relay-deleted-vid` (a deleted chare), `+p3` and `+p3 -own-ids` (a different PE count) | yes |
 | disk ckpt x a chare created while singleton chares are restored (by a singleton chare's migration constructor or pup, or on the PE before the restore) | rule-checked P51 | aborts in `CkPupChareData` (the virtual id check and the chare slot check: a restored entry must land at its own index) and in `CkRestartMain` before the restore (both tables must be empty), `ckcheckpoint.C`; remedy: create the chare after the restart callback (manual, "Checkpoint/Restart"). A `ckNew` there reaches only the virtual id check: it appends the virtual id at once, and the chare itself comes from a queued message. No test reaches the other two checks | `ckpt_restart`: ckpt_singleton `+p2 +restart singleton.log -nested` (a restored chare's migration constructor calls `ckNew`; expected abort, the grep names the virtual id check and `[combo P51]`) | yes |
 | device memory in a zero-copy transfer between processes (a `CkDeviceBuffer`; a `pup_buffer_device` buffer at a migration) x `+nordma` | supported M65 | reconverse's copy-based path carries the data in a message and copies device memory at both ends with `memcpyAnyPtr` (`conv-rdma.cpp`: `CmiIssueRputCopyBased`, `putDataHandler`), complete before the acknowledgement; before reconverse#405 the owner died in `memcpy` (reconverse#404) | reconverse ctest `rdma_pingpong_device_nordma` (CUDA or HIP build, 2 processes; checks every get's data). Substitute run: Delta A100, 2 nodes x 1 process and 1 node x 2 processes, 2026-12-18, charm 736cd266c (reconverse 99c4b59, the code of d007d38), job 25479683: region_device_migrate `-big 64 +balancer RotateLB +nordma` (a `pup_buffer_device` buffer at a migration through these copies) passes 3 of 3, crashes 3 of 3 at f336a26; the ctest entry itself is queued on Anvil | no (GPU) |
 | device memory in a zero-copy transfer between processes x the LCW backend | not cons., unchecked M66 | expected: an LCW build always takes the copy-based path of M65, so the same code and test apply; not run on a GPU with LCW. Issue reconverse#407 | none | no |
-| a migration hold x a second migration request while the first is pending (`migrateMe`, a balancer's move, a request for the element's own PE) | supported M59 | the later request replaces the first, whether the first waits for holds, has its resume message queued or is left for the safe point (`nextPe`); a request to stay is a request, and the element stays; a stay drops a balancer's move it replaces, or that the request it replaces had replaced (`deferMigration`, `replacePendingMigration`, `requestStay`, `resumeDeferredMigration`, `_migrateResumeHandler`, `cklocation.C`; ckchannel.md, "The receiving element"); a balancer's move posted under `+LBAsync` and run after the later request, a request to stay included, is not covered. A request made between `AtSync()` and `ResumeFromSync()` over the step's move (`-lb_here`, `-lb_user_here`) is outside the manual's rule (M13): the runtime keeps its counts consistent there, and the tests check only that consistency | `zerocopy/zc_post_rules`: stale_resume, `-stay`, `-early`, `-buffered` (`nextPe`), `-here` (stay), `-lb_here` and `-lb_user_here` (a stay over a balancer's move, directly and through a user request; `-lb_here +LBSyncResume`: the PE resumes the step after the drop; each under GreedyCentralLB and under RotateLB, a TreeLB strategy), 1 process and, in CI's lcrun step, 2; a balancer's move buffered in `nextPe` while a request is pending: none | yes |
+| a migration hold x a second migration request while the first is pending (`migrateMe`, a balancer's move, a request for the element's own PE) | supported M59 | the later request replaces the first, whether the first waits for holds, has its resume message queued or is left for the safe point (`nextPe`); a request to stay is a request, and the element stays; a stay drops a balancer's move it replaces, or that the request it replaces had replaced (`deferMigration`, `replacePendingMigration`, `requestStay`, `resumeDeferredMigration`, `_migrateResumeHandler`, `cklocation.C`; ckchannel.md, "The receiving element"); a balancer's move posted under `+LBAsync` and run after the later request, a request to stay included, is not covered. A request made between `AtSync()` and `ResumeFromSync()` over the step's move (`-lb_here`, `-lb_user_here`) is outside the manual's rule (M13): the runtime keeps its counts consistent there, and the tests check only that consistency | `zerocopy/zc_post_rules`: stale_resume, `-stay`, `-early`, `-buffered` (`nextPe`), `-here` (stay), `-lb_here` and `-lb_user_here` (a stay over a balancer's move, directly and through a user request; `-lb_here` default synchronized resume: the PE resumes the step after the drop; `-lb_here +LBNoSyncResume`: before; each under GreedyCentralLB and under RotateLB, a TreeLB strategy), 1 process and, in CI's lcrun step, 2; a balancer's move buffered in `nextPe` while a request is pending: none | yes |
 | a request to stay (`migrateMe(CkMyPe())`, `ckMigrate(CkMyPe())`) over a balancer's move left for the safe point (`nextPe`), with no migration hold | supported M64 | the request cancels the move: `requestStay` clears `nextPe` and drops the move (`dropOrderedMove`), so its destination stops waiting for it (`cklocation.C`); manual, "Migrating objects"; ckchannel.md, "The receiving element" | `zerocopy/zc_post_rules`: stale_resume `-lb_buffered_here` (`AtSync(0)` under `ReadyMigrate(false)`, the request after `ResumeFromSync` and a reduction; a second step must complete; GreedyCentralLB, as TreeLB refuses an element that joined with `AtSync(0)`), 1 process and, in CI's lcrun step, 2 | yes |
 | post API x disk ckpt | not cons., unchecked P7 | general rule: checkpoint when no message is in flight | ckdyn (sequential phases) | yes |
-| mem ckpt x migration since ckpt | refused P9 | `ckmemcheckpoint.C` | memckpt_rollback testrestriction | syncft |
+| mem ckpt x migration, insertion or deletion of array elements since ckpt | refused P9 | `CkMemCheckPT::rollback` (`ckmemcheckpoint.C`), on each PE whose count is nonzero; the message names the change and the remedy (a new in-memory checkpoint after the change, before the rollback) | memckpt_rollback testrestriction (`-lb`; `-insert`, `-bind`; `-delete`, `-destroybound`, `-destroyafter`) | syncft |
+| mem ckpt x a whole array destroyed before the checkpoint (`CkArray::ckDestroy`; its location manager is destroyed with its last array) | supported M127 | the checkpoint's pack and the rollback's restart chain skip a group table entry that `~IrrGroup` set to NULL (`CKLOCMGR_LOOP` in `ckcheckpoint.h`, `CkMemCheckPT::resetReductionMgr`; [memckpt.md](memckpt.md), The restart chain). The array must be destroyed on every PE before the checkpoint starts (start it at quiescence after `ckDestroy`, for example; manual, "Rollback"): a PE that packs first counts the deletions afterwards and refuses the rollback (P9). An array with elements destroyed between the checkpoint and the rollback is refused as a deletion (P9), a bound array too (`CkArray::ckDestroy` counts its elements, whose records the surviving array keeps) | memckpt_rollback `-destroyarray` (created before the workers, so its NULL entries come first; 8 elements, three per PE from PE 0 and none on the last PE; 1, 2 and 4 PEs in 1 and 2 processes, and 6 PEs in 3 processes, where the last process holds none); testrestriction `-destroybound`, `-destroyafter` | syncft |
+| disk ckpt x a group deleted on every PE before the checkpoint, whose class has no migration constructor (CkIO's `ReadAssembler`, deleted by `closeReadSession`) | supported M128 | `CkPupPerPlaceData` (`ckcheckpoint.C`) writes the group as absent and asks for a migration constructor only for a group that exists; the restart does not create it ([memckpt.md](memckpt.md), Groups). Manual, "Checkpoint/Restart": after `closeReadSession`, start the checkpoint at quiescence (the session's callback can arrive before every PE has deleted the group) | `ckpt_restart`: ckpt_ckio `+p2` checkpoint after a closed CkIO read session, restart `+p2` and `+p4` (1 process, and 2 processes in CI's `TESTRUN_PROCS=2` pass); checkpoint `+p6` in 3 processes (the session's readers on PEs 0-2, none in the last process), restart `+p3` in 3 processes and `+p2` in 1 | yes |
 | pers. channels x CkLoop | not cons., unchecked P15 | a handle used on a helper PE that did not create it sends an ordinary message and prints nothing | none | no |
 | own balancer x `+balancer` | not cons., unchecked P16 | both run, at alternate steps | none | no |
 | reconverse no-op rescale x several PEs per process, `+ipc`, `+randomized_msgq`, `+partitions`, LCW, shmem pool | refused P14 | reconverse `CmiRescaleRefusal()`, at startup (exit status 1), and again at a request or an order | reconverse ctest rescale_noop-refuse-*; `rescale`: two PEs in one process, `+randomized_msgq` | yes, shrinkexpand |
@@ -256,6 +265,176 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | `[reductiontarget]` x `nocopy`, `nocopypost` or `nocopydevice` parameters | refused P61 | charmxi (`Entry::check`, `xi-Entry.C`) rejects the `.ci` file: the reduction wrapper would read the buffer descriptors out of the reduced data, where no reducer puts them. Remedy: a plain parameter, and another entry method for zero-copy sends | `sdag`: xi-errors (`xi_errors/nocopy_reductiontarget.ci`; greps the message and `[combo P61]`) | yes |
 
 Left out on purpose: balancing through an application's own object manager (NAMD; former row "LB by object manager", M46-M48). It is NAMD's own older abstraction, and charm needs no tests for it (Kale, 2026-12-11).
+
+### 4.3 Short names
+
+One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M46-M48 are the ids of the row left out above.
+
+| Id | Short name |
+|---|---|
+| M1 | blockingAtSyncMetaLb |
+| M2 | blockingAtSyncAsync |
+| M3 | atSyncRescale |
+| M4 | atSyncRegions |
+| M5 | atSyncPostP2p |
+| M6 | atSyncCkChannel |
+| M7 | persChannelMigrate |
+| M8 | atSyncDiskCkpt |
+| M9 | atSyncMemCkpt |
+| M10 | atSyncGpuPup |
+| M11 | atSyncPeriodicLb |
+| M13 | atSyncElemInsert |
+| M14 | metaLbUnderAsync |
+| M15 | metaLbRescale |
+| M16 | metaLbRegions |
+| M17 | metaLbPostP2p |
+| M18 | metaLbCkChannel |
+| M19 | metaLbDiskCkpt |
+| M20 | metaLbMemCkpt |
+| M21 | metaLbGpuPup |
+| M22 | periodicLbMetaAsync |
+| M23 | asyncRescale |
+| M24 | asyncRegions |
+| M25 | asyncPostP2p |
+| M26 | asyncCkChannel |
+| M27 | asyncDiskCkpt |
+| M28 | asyncMemCkpt |
+| M29 | asyncGpuPup |
+| M30 | rescaleRegions |
+| M31 | rescalePostP2p |
+| M32 | rescaleCkChannel |
+| M33 | rescalePersChannel |
+| M34 | rescaleDiskCkpt |
+| M35 | rescaleMemCkpt |
+| M36 | rescaleGpuPup |
+| M37 | rescalePeriodicLb |
+| M38 | rescaleSectionReduce |
+| M39 | rescaleStaticInsert |
+| M40 | oneElemRegions |
+| M41 | oneElemPostP2p |
+| M42 | noStopRegionsPost |
+| M43 | postDeviceMigrate |
+| M44 | migrateMePostP2p |
+| M45 | postBcastMigrate |
+| M46 | objMgrMetaLb |
+| M47 | objMgrLbAsync |
+| M48 | objMgrRescale |
+| M49 | metaLbElemInsert |
+| M50 | metaLbDemandCreate |
+| M51 | metaLbMigrateMe |
+| M52 | postBcastRuntimeLb |
+| M53 | postNodeMigrate |
+| M54 | staticInsertLb |
+| M55 | rescaleNotCentralLb |
+| M56 | oneElemRescale |
+| M57 | rescaleAsyncJoin |
+| M58 | migrateMeRescale |
+| M59 | secondMigrateRequest |
+| M60 | postDeviceRuntimeLb |
+| M61 | metaLbDeviceRegions |
+| M62 | treeLbMoveNotMade |
+| M63 | hybridLbMoveNotMade |
+| M64 | stayCancelsLbMove |
+| M65 | deviceZcNoRdma |
+| M66 | deviceZcLcwBackend |
+| M67 | atSyncLoadHook |
+| M68 | migrateMeLoadHook |
+| M69 | metaLbLoadHook |
+| M70 | asyncLoadHook |
+| M71 | unstoppedLoadHook |
+| M72 | rescaleLoadHook |
+| M73 | loadHookUserLoad |
+| M74 | loadHookNotFinite |
+| M75 | loadHookLbFamilies |
+| M76 | loadHookPeriodicLb |
+| M77 | loadHookDeviceLoad |
+| M78 | loadHookDumpSim |
+| M79 | loadHookBoundArrays |
+| M80 | loadHookGroupCharge |
+| M81 | loadHookHybridLb |
+| M82 | loadHookChangesElems |
+| M83 | loadHookCommSend |
+| M84 | diffusionAsync |
+| M85 | diffusionSyncResume |
+| M86 | diffusionMetaLb |
+| M87 | diffusionMoveNotMade |
+| M88 | diffusionAvailVector |
+| M89 | distLbManualStart |
+| M90 | distLbDiskCkpt |
+| M91 | boundArrayDestroy |
+| M92 | boundDestroyMigrating |
+| M94 | msgDeviceRefused |
+| M95 | boundInsertRemoteMove |
+| M96 | boundInsertLocalMove |
+| M97 | lateMsgToMovedElem |
+| M119 | resumedEpochJoin |
+| M120 | msgGetUnanswered |
+| M121 | msgTooBig |
+| M126 | arrayDestroyRace |
+| M127 | memCkptDestroyedArray |
+| M128 | diskCkptDestroyedGroup |
+| M129 | resumeDirectMove |
+| P1 | deviceRegionLocal |
+| P2 | regionsDiskCkpt |
+| P3 | migrateMeRegions |
+| P4 | regionsTreeLbSubtree |
+| P5 | ckChannelDiskCkpt |
+| P6 | gpuPupDiskCkpt |
+| P7 | postDiskCkpt |
+| P9 | memCkptRollbackMoved |
+| P13 | rescaleOrderContext |
+| P14 | rescaleStartupOptions |
+| P15 | persChannelCkLoop |
+| P16 | ownLbPlusBalancer |
+| P17 | regionsMemCkpt |
+| P18 | rescaleReduceInFlight |
+| P19 | rescaleSectionDestroyed |
+| P20 | rescaleWaitingRound |
+| P21 | rescaleRequestVsOrder |
+| P22 | rescaleDuringExit |
+| P23 | rescaleRequestContext |
+| P24 | rescalePendingCkpt |
+| P25 | rescalePe0Leaves |
+| P26 | rescaleNotNoop |
+| P27 | deviceRegionIpc |
+| P28 | deviceRegionNetwork |
+| P29 | deviceRegionStaged |
+| P30 | deviceRegionMigrate |
+| P31 | deviceRegionOwnMemory |
+| P32 | deviceWorkAtSync |
+| P33 | deviceQdVisibility |
+| P34 | deviceRegionNoGpuBuild |
+| P35 | streamRemoteHostRegion |
+| P36 | deviceOwnerNoDevice |
+| P37 | deviceAllocUnknown |
+| P38 | regionsManagedMemory |
+| P39 | deviceRegionCuda |
+| P40 | deviceRegionVmmPool |
+| P41 | regionAllocGpuPool |
+| P42 | deviceRegionQd |
+| P43 | deviceRegionPostChannel |
+| P44 | sectionRestartRedelegate |
+| P45 | sectionStaleCookie |
+| P46 | sectionAutoDelegatePup |
+| P47 | sectionDoubleDelegate |
+| P48 | sectionBufferedMcast |
+| P49 | sectionsRescale |
+| P50 | ckptSingletonChares |
+| P51 | ckptChareDuringRestore |
+| P52 | zcBufferRegRefused |
+| P53 | regionRegRefused |
+| P56 | sdagBufferedMigrate |
+| P57 | sdagWhenNokeep |
+| P58 | sdagScopedMsgMigrate |
+| P59 | sdagSharedClosure |
+| P60 | sdagRednTargetArrays |
+| P61 | rednTargetNocopy |
+| P63 | proxyCookieReduce |
+| P64 | proxyCookieLate |
+| P65 | proxyCookieFrag |
+| P66 | proxyCookieXarray |
+| P67 | proxyCookieShared |
+| P68 | cookieKindMix |
 
 ## 5. Planned (not merged; not in the cells)
 

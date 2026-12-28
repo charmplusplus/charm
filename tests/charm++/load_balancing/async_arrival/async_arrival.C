@@ -67,17 +67,17 @@
 //            move that is not made, and the element must still be handed the
 //            step back where it lands.
 // kill with split = 0 (wait = 1): for a balancer whose PEs resume each on
-//            their own (DistributedLB without +LBSyncResume), where a source
-//            hands the step back once its moves are issued, before they are
-//            made. The window is closed right after AtSync (which opens it at
-//            the join), so an ordered move stays buffered through the source's
-//            resume. In ResumeFromSync the first element on each PE with such
-//            a move destroys itself (kill > 0) without contributing to the
-//            step; the others reopen the window in the next entry method
-//            (reopen), where under kill < 0 the first one moves itself
-//            elsewhere instead, after being handed the step back on its
+//            their own (DistributedLB or DiffusionLB with +LBNoSyncResume),
+//            where a source hands the step back once its moves are issued,
+//            before they are made. The window is closed right after AtSync
+//            (which opens it at the join), so an ordered move stays buffered
+//            through the source's resume. In ResumeFromSync the first element
+//            on each PE with such a move destroys itself (kill > 0) without
+//            contributing to the step; the others reopen the window in the next
+//            entry method (reopen), where under kill < 0 the first one moves
+//            itself elsewhere instead, after being handed the step back on its
 //            source. Under a balancer that resumes only after every arrival
-//            (CentralLB, +LBSyncResume) this hangs.
+//            (CentralLB, or default synchronized resume) this hangs.
 //
 // split = 0: each step is AtSync(wait).
 // split = 1: each step is AtSyncStart(wait); the element keeps receiving
@@ -96,6 +96,10 @@
 // inside the AtSyncStart call that completes a PE's barrier (with no balancer,
 // for one), and AtSyncWait must not resume the element a second time. Each
 // element counts the steps it entered and aborts on a second resume in one.
+// The run prints the most joins of one element on a PE that had not yet
+// resumed the step the element was last handed back on another PE; such a
+// join must wait for the PE's next resume after that one (see
+// load_balancing/resume_once for a deterministic test).
 //
 // The balancer has to move objects for the arrival paths to run, so half the
 // elements are hot and the hot half rotates by one element every step: the
@@ -169,7 +173,7 @@ public:
     if (killStep && wait != 1) CkAbort("async_arrival: kill needs wait = 1");
     if (killStep && !split && _lb_args.syncResume())
       CkAbort("async_arrival: kill with split = 0 needs PEs that resume each on their own "
-              "(no +LBSyncResume or +LBAsync)");
+              "(pass +LBNoSyncResume, without +LBAsync)");
     if (killStep < 0 && CkNumPes() < 3) CkAbort("async_arrival: kill < 0 needs at least 3 PEs");
 
     mainProxy = thisProxy;
@@ -199,13 +203,15 @@ public:
   // Driven from a reduction, so that a step boundary means "every element has
   // resumed", not "this one has".
   // r: the three counts, the most balancing steps an element's PE has
-  // resumed, and for each PE the highest index of an element there that is
-  // not alone (0 if the PE has only one element, -1 if it has none).
+  // resumed, the most arrivals and joins of one element on a PE past or
+  // behind its last resume, and for each PE the highest index of an element
+  // there that is not alone (0 if the PE has only one element, -1 if it has
+  // none).
   void stepDone(int n, int r[])
   {
     const int maxResumes = r[0], negMinResumes = r[1], maxMigrations = r[2], epoch = r[3];
-    const int olderArrivals = r[4];
-    const int* onPe = r + 5;
+    const int olderArrivals = r[4], behindJoins = r[5];
+    const int* onPe = r + 6;
     step++;
     if (maxResumes != step || -negMinResumes != step)
       CkAbort("async_arrival: after step %d elements were resumed between %d and %d times",
@@ -217,7 +223,9 @@ public:
     const bool balancer = LBManager::Object()->getNLoadBalancers() > 0 &&
                           !(_lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger());
     const bool olderWanted = balancer && _lb_args.metaLbOn() && wait != 1;
-    if (step >= num_steps && olderWanted && olderArrivals == 0 &&
+    // The extra steps only under +LBNoSyncResume: under synchronized resume
+    // such an arrival is rare.
+    if (step >= num_steps && olderWanted && olderArrivals == 0 && !_lb_args.syncResume() &&
         step < num_steps + OLDER_EXTRA_STEPS)
     {
       // The next PE with two or more elements after each balancing step.
@@ -241,6 +249,10 @@ public:
     {
       if (balancer && maxMigrations == 0)
         CkAbort("async_arrival: the balancer moved no element in %d steps", step);
+      // Informational: whether an element joined a step on a PE that had not
+      // resumed the step it was handed back last (resumed there once only).
+      CkPrintf("[TEST] most joins of one element on a PE behind its last resume: %d\n",
+               behindJoins);
       if (olderWanted)
       {
         CkPrintf("[TEST] most arrivals of one element on a PE past its last resume: %d "
@@ -317,6 +329,7 @@ class Blk : public CBase_Blk
   int countBefore = -1;    // shuffle = 3: MetaBalancer's sample count when it left
   int epochSeen = 0;       // the PE's resume epoch at this element's last resume
   int olderArrivals = 0;   // arrivals on a PE that had resumed a later step
+  int behindJoins = 0;     // joins on a PE that had not resumed epochSeen yet
   int hotPe = -1;          // past the last step: the PE whose elements are hot
 
   // Hot or cold this step. The hot half rotates by one element per step; past
@@ -429,6 +442,7 @@ public:
     else if (sample)
       AtSyncSample();
     const int w = (wait == 2) ? (thisIndex % 2 == 0) : wait;
+    if (getCkLocRec()->getLBMgr()->resumeEpoch() < epochSeen) behindJoins++;
     if (!split)
     {
       AtSync(w);
@@ -587,13 +601,14 @@ public:
     resumes++;
     LBManager* lbm = getCkLocRec()->getLBMgr();
     epochSeen = lbm->resumeEpoch();
-    std::vector<int> r(5 + CkNumPes(), -1);
+    std::vector<int> r(6 + CkNumPes(), -1);
     r[0] = resumes;
     r[1] = -resumes;
     r[2] = migrations;
     r[3] = lbm->resumeEpoch();
     r[4] = olderArrivals;
-    r[5 + CkMyPe()] = lbm->GetObjDataSz() >= 2 ? thisIndex : 0;
+    r[5] = behindJoins;
+    r[6 + CkMyPe()] = lbm->GetObjDataSz() >= 2 ? thisIndex : 0;
     contribute(r.size() * sizeof(int), r.data(), CkReduction::max_int,
                CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
     if (shuffle == 1 || shuffle == 2)
@@ -632,6 +647,7 @@ public:
     p | countBefore;
     p | epochSeen;
     p | olderArrivals;
+    p | behindJoins;
     p | hotPe;
   }
 };

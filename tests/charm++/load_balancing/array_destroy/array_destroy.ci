@@ -1,0 +1,46 @@
+mainmodule array_destroy {
+  readonly CProxy_Main mainProxy;
+  readonly int scenario;
+  readonly CkGroupID xId;
+
+  // Places every element of an array on one PE.
+  group PeMap : CkArrayMap {
+    entry PeMap(int pe);
+  };
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry void ready();
+    entry void step1Quiet();
+    entry void destroyedQuiet();
+    entry void joined();
+    entry void heldQuiet();
+    entry void arrived(int pe);
+    entry void victimGone(int pe);
+    entry void resumed(int pe, int steps);
+    entry void stepQuiet();
+  };
+
+  // held: a barrier begin receiver on every PE.
+  group Probe {
+    entry Probe();
+  };
+
+  // E: the AtSync element.
+  array [1D] Elem {
+    entry Elem();
+    entry void step();
+  };
+
+  // instep: a migratable element that does not use AtSync, whose buffered
+  // move holds the first step open on PE 1.
+  array [1D] Holder {
+    entry Holder();
+    entry void release();
+  };
+
+  // W: the array destroyed.
+  array [1D] Victim {
+    entry Victim();
+  };
+};

@@ -371,8 +371,6 @@ void CkCheckpointMgr::CountMigrations(void)
 #if CMK_LBDB_ON
   CkSyncBarrier* barrier = CkSyncBarrier::object();
   if (barrier && barrier->stepInFlight()) inStep++;
-  int i;
-  const int numGroups = CkpvAccess(_groupIDTable)->size();
   CKLOCMGR_LOOP(inStep += mgr->lbStepHolds(););
 #endif
   long long counts[3] = {CkpvAccess(peMigrations).started, CkpvAccess(peMigrations).finished,
@@ -679,7 +677,8 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
       tmpInfo[i].name = _chareTable[ent.getcIdx()]->name;
       //CkPrintf("[%d] CkPupPerPlaceData: %s group %s \n", CkMyPe(), p.typeString(), tmpInfo[i].name);
 
-      if(tmpInfo[i].MigCtor==-1) {
+      // a destroyed group is saved as not present and needs none
+      if (tmpInfo[i].present && tmpInfo[i].MigCtor == -1) {
         CkAbort("(Node)Group %s needs a migration constructor and PUP'er routine for restart.\n", tmpInfo[i].name.c_str());
       }
     }
@@ -797,8 +796,6 @@ void CkPupArrayElementsData(PUP::er &p, int notifyListeners)
 // also used by the in-memory checkpoint, which does not need __FAULT__
 #if __FAULT__ || CMK_MEM_CHECKPOINT
 int  CkCountArrayElements(){
-    int numGroups = CkpvAccess(_groupIDTable)->size();
-    int i;
     ElementCounter  counter;
     CKLOCMGR_LOOP(mgr->iterate(counter););
   int numElements = counter.getCount();
@@ -886,32 +883,8 @@ static bool checkpointOne(const char* dirname, CkCallback& cb, bool requestStatu
 
 void CkRemoveArrayElements()
 {
-  int i;
-  int numGroups = CkpvAccess(_groupIDTable)->size();
   CKLOCMGR_LOOP(mgr->flushAllRecs(););
-/*  GroupTable *gTbl = CkpvAccess(_groupTable);
-  for(i=0; i<numGroups; i++){
-    IrrGroup *obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();
-    if(obj->isLocMgr()) {
-	CkLocMgr *mgr = (CkLocMgr *)obj;
-	mgr->flushAllRecs();
-    }
-  }*/
 }
-
-/*
-void CkTestArrayElements()
-{
-  int i;
-  int numGroups = CkpvAccess(_groupIDTable)->size();
-  //CKLOCMGR_LOOP(mgr->flushAllRecs(););
-  GroupTable *gTbl = CkpvAccess(_groupTable);
-  for(i=0; i<numGroups; i++){
-    IrrGroup *obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();
-    CkPrintf("An object at [%d]: %p | isLocMgr: %d\n", i, obj, obj->isLocMgr());
-  }
-}
-*/
 
 void CkStartCheckpoint(const char* dirname, const CkCallback& cb, bool requestStatus,
                        int writersPerNode)

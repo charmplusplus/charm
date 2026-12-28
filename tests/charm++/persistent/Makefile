@@ -161,15 +161,11 @@ region_pairs.o: region_pairs.C region_pairs.decl.h
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
 ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
 MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
-# a load-balancing step that moves every element (TreeLB's RotateLB); a step
-# that can migrate an owner whose targets other objects hold is resumed on
-# every PE together without +LBSyncResume, so no object uses the owner's
-# targets before its origins have the new access
+# a load-balancing step that moves every element (TreeLB's RotateLB); every
+# load-balancing step resumes every PE together by default, so no object uses
+# an owner's targets before its origins have the new access
 STEP = +balancer RotateLB
-# tree3-cutoff.json balances within each process at every other step
-SUBTREE_MSG = at a load-balancing step that resumes each PE on its own \[combo P4\]
-ABOUT_TARGET_MSG = on its own \[combo P4\]: it made a target for another object in ckAboutToMigrate
-LATE_TARGET_MSG = on its own \[combo P4\]: .*the element made a target for another object after its AtSync
+NOSYNC_MSG = persistent regions and counters cannot be used with +LBNoSyncResume.*\[combo P62\]
 SIZE_MSG = bytes do not fit in one message under +region_messages \[combo M121\]
 REINSERT_GET_MSG = deleted, and a new element made at its index, before the get reached it (+region_messages) \[combo M120\]
 GROUP_DIRECT_MSG = does not cover it: it holds attachments of direct targets
@@ -306,11 +302,14 @@ endif
 #                             each mode ending in quiescence (#4399)
 #   region_migrate -d         a forwarded expedited message
 #   region_migrate origin_sync owner_sync, and owner_sync -anylb with
-#                             GreedyRefineCentralLB and DiffusionLB: origins
-#                             and owners migrating at RotateLB steps and at a
-#                             balancer that need not move every element
-#                             (DiffusionLB gathers the sync bit through its
-#                             process roots)
+#                             GreedyRefineCentralLB, DiffusionLB and TreeLB
+#                             (tree3-cutoff.json: subtree steps): origins and
+#                             owners migrating at RotateLB steps and at a
+#                             balancer that need not move every element; every
+#                             step resumes on all PEs together (DiffusionLB's
+#                             on its move ledger)
+#   region_migrate late_target   a target made for another object after both
+#                             called AtSync, its owner moving at the step
 #   region_contents +p4 all   which alloc regions' contents a migration carries
 #   region_holds queued -exact, inflight, halo: the three step holds;
 #                             halo -nocounter -get -deferred: a count reply
@@ -352,10 +351,11 @@ endif
 #     after it), transfers past a piece, a missing counter, use after and a
 #     second destroy, an early re-arm, .local with .done, a pup that drops or
 #     does not reopen a region, ReadyMigrate(false), an action pending at the
-#     pack, destroy and delete at arrival, a bound partner absent, a target
-#     made after the step began, a held arrival that never ends, deleted
-#     holders of targets; and the modes that must pass at a step
-#     (partly_filled, held_owner_gone, no_sync_resume).
+#     pack, destroy and delete at arrival, a bound partner absent, a held
+#     arrival that never ends, deleted holders of targets, a region and a
+#     counter-only owner under
+#     +LBNoSyncResume (P62); and the modes that must pass at a step
+#     (partly_filled, held_owner_gone).
 test-pr: all
 	$(call run, ./region_basic +p4 all )
 	$(call run, ./region_teardown +p4 all )
@@ -368,11 +368,17 @@ test-pr: all
 	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DiffusionLB )
-ifeq ($(MSGMODE),)
-	$(call expect_abort,region_migrate,owner_sync,$(SUBTREE_MSG),-anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json)
-else
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json )
-endif
+	$(call run, ./region_migrate +p2 late_target $(STEP) )
+	$(call expect_abort,region_migrate,owner_sync,CkRegion: $(NOSYNC_MSG),$(STEP) +LBNoSyncResume)
+	@TESTRUN_PROCS=1 $(call run, ./region_migrate +p2 -flip 2 $(STEP) +LBNoSyncResume ) > abort-flip.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-flip.out; echo "region_migrate -flip 2: expected a nonzero exit"; exit 1; \
+	elif ! grep "CkCounter: $(NOSYNC_MSG)" abort-flip.out > /dev/null; then \
+	  cat abort-flip.out; echo "region_migrate -flip 2: abort message missing"; exit 1; \
+	else \
+	  echo "region_migrate -flip 2 passed (exit $$rc)"; \
+	fi
 	$(call run, ./region_contents +p4 all $(STEP) )
 	$(call run, ./region_holds +p4 queued -exact $(STEP) )
 	$(call run, ./region_holds +p4 inflight -mayhold -delay 500 $(STEP) )
@@ -481,21 +487,6 @@ else
 	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_owner_absent $(STEP) )
 endif
 ifeq ($(MSGMODE),)
-	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 no_sync_resume +balancer RotateLB )
-else
-	@echo "region_errors no_sync_resume skipped under +region_messages: no step needs a resume together"
-endif
-ifeq ($(MSGMODE),)
-	$(call expect_abort,region_errors,about_target,$(ABOUT_TARGET_MSG),$(STEP))
-else
-	@echo "region_errors about_target skipped under +region_messages: no step needs a resume together"
-endif
-ifeq ($(MSGMODE),)
-	$(call expect_abort,region_errors,late_target,$(LATE_TARGET_MSG),$(STEP))
-else
-	@echo "region_errors late_target skipped under +region_messages: no step needs a resume together"
-endif
-ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,never_inserted,$(NEVER_INSERTED_MSG),$(STEP))
 else
 	@echo "region_errors never_inserted skipped under +region_messages: no count request or access update"
@@ -530,6 +521,7 @@ test-full: test-pr
 	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) +LBSyncResume )
 	$(call run, ./region_migrate +p6 origin_sync owner_sync $(STEP) )
 	$(call run, ./region_migrate +p4 -flip 2 $(STEP) )
+	$(call run, ./region_migrate +p4 late_target $(STEP) +randomized_msgq )
 	$(call run, ./region_migrate +p4 -flip 2 +balancer GreedyRefineCentralLB )
 	$(call run, ./region_migrate +p4 -flip 2 +balancer DistributedLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB +randomized_msgq )
