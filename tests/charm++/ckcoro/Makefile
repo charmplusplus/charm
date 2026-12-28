@@ -31,6 +31,8 @@ tracetest: tracetest.C tracetest.decl.h ../../../include/ckcoro.h
 # segment's event and logs a second begin for it after the inner one.
 # Exactly 4 for fan(), whose 100 tasks never wait and call nothing in the
 # runtime (a task's first run is not a resume: 804 if it were traced).
+# One note (type 28) and one bracketed note (type 29) per element, and the
+# names of the registered user event and user stat in the .sts file.
 # The files are named after the binary: tracetest.exe.sts on Windows.
 trace-test: tracetest
 	rm -rf trc
@@ -42,6 +44,15 @@ trace-test: tracetest
 	  n=$$(gzip -dcf trc/*.log* | awk -v ep="$$ep" '$$1 == 2 && $$3 == ep {n++} END {print n+0}'); \
 	  echo "tracetest: $$n begin events for $$1 (entry $$ep), expected at least $$2$${3:+, at most $$3}"; \
 	  test -n "$$ep" && test "$$n" -ge "$$2" && { test -z "$$3" || test "$$n" -le "$$3"; } || exit 1; \
+	done
+	@for c in "EVENT 911 tracetest-event" "STAT 912 tracetest-stat"; do \
+	  grep -qx "$$c" trc/*.sts || { echo "tracetest: no line '$$c' in the .sts file"; grep -E "^(EVENT|STAT) " trc/*.sts; exit 1; }; \
+	done; echo "tracetest: the user event and user stat names are in the .sts file"
+	@for c in "28 tracetest-note" "29 tracetest-bracket"; do \
+	  set -- $$c; \
+	  n=$$(gzip -dcf trc/*.log* | awk -v t="$$1" -v s="$$2" '$$1 == t && index($$0, s) {n++} END {print n+0}'); \
+	  echo "tracetest: $$n records of type $$1 with $$2, expected 4"; \
+	  test "$$n" -eq 4 || exit 1; \
 	done
 
 # Misuses of [inbox] and [coroutine] that charmxi rejects: the first line of
