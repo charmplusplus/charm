@@ -410,7 +410,7 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent = n
 bool CkPersistentStepNeedsSync();
 // The number of regions and counters not yet destroyed, of attachments
 // (targets) held and of destroys in progress, of the objects on this PE; a
-// rescale request is refused while it is not 0 on some PE.
+// step postpones a rescale request while it is not 0 on some PE.
 int CkPersistentLiveCount();
 // CkLocMgr::emigrate, after ckAboutToMigrate, before the pack: an owner's
 // Converse regions and counters end (CmiCounterMove keeps the counters'

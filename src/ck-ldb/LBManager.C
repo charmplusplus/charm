@@ -1640,6 +1640,15 @@ const char* const kRemedyAsync =
     "is pending [combo M57]";
 const char* const kRemedyReady =
     "call ReadyMigrate(true) before the step in the elements on the PEs a request drops";
+const char* const kRemedyRegions =
+    "when the request arrives (CkRescaleOnRequest), destroy them and enter the AtSync step "
+    "after their destroy callbacks";
+const char* const kRemedyChannels =
+    "when the request arrives (CkRescaleOnRequest), destroy the channels, and delete or reset "
+    "the CkChannel objects that held them, before the AtSync step";
+const char* const kRemedyHandles =
+    "when the request arrives (CkRescaleOnRequest), destroy them (CmiDestroyAllPersistent on "
+    "each PE) before the AtSync step, or run without +rescalable";
 const char* const kRemedyProgramPoint =
     "do not order rescale points with CkRescaleOrderPoint while a request is pending";
 // Reconverse's vote returns only that it postponed; its warning names the entry.
@@ -1693,6 +1702,14 @@ bool rescaleStepCause(const int* v, char* buf, size_t n, const char** remedy)
   add(v[LBManager::kRescaleBuffered],
       "%s%d moves off an unavailable PE had not left (ReadyMigrate(false), or a released "
       "migration hold's resume)", kRemedyReady);
+  add(v[LBManager::kRescaleRegions],
+      "%s%d regions, counters, targets or destroys of the persistent family are live [combo M30]",
+      kRemedyRegions);
+  add(v[LBManager::kRescaleChannels], "%s%d device channel ends (CkChannel) exist [combo M32]",
+      kRemedyChannels);
+  add(v[LBManager::kRescaleHandles],
+      "%s%d Converse persistent channel ends (CmiCreatePersistent) exist [combo M33]",
+      kRemedyHandles);
   return *remedy != nullptr;
 }
 
@@ -1844,27 +1861,12 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
            "out, and this run has none [combo M55]: link one and choose it, for example "
            "-module CommonLBs and +balancer GreedyRefineCentralLB";
   if (v == nullptr) return nullptr;
-  if (v[kRescaleRegions] > 0)
-    snprintf(buf, n, "%s, %d regions, counters, targets or destroys of the persistent family "
-             "are live in the job: a rescale (+rescalable) with regions, counters or targets "
-             "is not supported [combo M30]; destroy them (wait for their destroy callbacks) "
-             "before requesting a rescale", when, v[kRescaleRegions]);
-  else if (v[kRescaleSectionsMade] > 0)
+  if (v[kRescaleSectionsMade] > 0)
     snprintf(buf, n, "%s, the program has made sections (CkMulticast or CkDyn; %d records), "
              "whose trees name the PEs of now: a rescale that removes or adds PEs is not "
              "supported in a program with sections [combo P49]; "
              "request it before the program makes its first section, or use array broadcasts "
              "and reductions instead", when, v[kRescaleSectionsMade]);
-  else if (v[kRescaleChannels] > 0)
-    snprintf(buf, n, "%s, %d device channel ends (CkChannel) exist in the job: a rescale "
-             "(+rescalable) with device channels is not supported [combo M32]; destroy the "
-             "channels, and delete or reset the CkChannel objects that held them, before "
-             "requesting a rescale", when, v[kRescaleChannels]);
-  else if (v[kRescaleHandles] > 0)
-    snprintf(buf, n, "%s, %d Converse persistent channel ends (CmiCreatePersistent) exist in "
-             "the job: a rescale (+rescalable) with persistent channels is not supported "
-             "[combo M33]; destroy them (CmiDestroyAllPersistent on each PE) before requesting "
-             "a rescale, or run without +rescalable", when, v[kRescaleHandles]);
   else
     return nullptr;
   return buf;

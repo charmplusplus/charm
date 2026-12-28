@@ -15056,15 +15056,21 @@ with: the meta-balancer
 ``LBManager::SetLBPeriod``); a balancer that is not a ``CentralLB``,
 such as ``TreeLB`` (the default, and the balancer behind the legacy
 names ``GreedyLB``, ``GreedyRefineLB``, ``RefineLB``), ``DistributedLB``
-or the hybrid balancers, or no balancer; an in-memory checkpoint build
-(``--enable-syncft``); and while regions, counters or targets of the
-persistent family, device channels (``CkChannel``) or Converse
-persistent channels (``CmiCreatePersistent``) exist anywhere in the job.
-Regions, counters and targets must be destroyed before a rescale is
-requested; otherwise the request is refused ``[combo M30]``.
+or the hybrid balancers, or no balancer; and an in-memory checkpoint
+build (``--enable-syncft``).
 Each is checked when the request is made, as far as PE 0 can see it, and
 again at every step that carries the request, with every PE's state. A
 refused request does not replace a pending one.
+
+Regions, counters and targets ``[combo M30]``, device channels
+(``CkChannel``, ``[combo M32]``) and Converse persistent channels
+(``CmiCreatePersistent``, ``[combo M33]``) must be destroyed before the step
+that carries the request out. A step that finds one anywhere in the job
+postpones the request. A request can come from outside the program, so the
+program destroys them when it learns of the request, in the callback of
+``CkRescaleOnRequest`` or when ``CkRescaleArmed()`` is nonzero, and enters
+the next step after their destroy callbacks. It creates them again after the
+rescale.
 
 Removing PEs. A request removes the PEs whose entry in ``keep`` is zero.
 For example, on PE 0 of a run with at least two PEs, this removes the
@@ -15495,10 +15501,10 @@ Combinations with other features, in this version:
   without ``--enable-shrinkexpand`` stops the run at startup.
 - Refused by a request (above): the meta-balancer, asynchronous and
   timer-driven load balancing, balancers that are not a ``CentralLB``,
-  the in-memory checkpoint, regions, counters and targets, ``CkChannel``
-  and Converse persistent channels. The last three also postpone a
-  rescale point ordered with ``CkRescaleOrderPoint``. When PEs are
-  removed or added, also sections.
+  the in-memory checkpoint. Regions, counters and targets, ``CkChannel``
+  and Converse persistent channels postpone a request, and a rescale
+  point ordered with ``CkRescaleOrderPoint``. Also refused when PEs are
+  removed or added: sections.
 - Not yet considered, and not supported: every other feature (the
   zero-copy post API and section reductions only as far as the checks
   above go), and the meta-balancer, asynchronous and timer-driven load
