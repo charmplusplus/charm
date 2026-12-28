@@ -2928,6 +2928,14 @@ void CkChannel::pup(PUP::er& p) {
   p|landed_seq;
   p|last_put_bytes;
   p|last_direct_seq;
+  // Direct puts not credited back travel too. A put's bytes are in the
+  // receiver's buffer before its note is taken, and the reply to the new
+  // home's resolve reports the buffer as of the receiver's last take, so
+  // onResolved counts each of these puts after that take against the credit.
+  int nd = (int)direct_issued.size();
+  p|nd;
+  if (p.isUnpacking()) direct_issued.resize(nd);
+  for (int i = 0; i < nd; i++) p|direct_issued[i];
   // Announced puts not yet read travel with the element; the sources stay
   // valid until DONE, which the new home sends after reading them.
   int np = (int)pulls.size();
@@ -2960,7 +2968,11 @@ void CkChannel::pup(PUP::er& p) {
     closed_epoch = 0;   // a new token: nothing stale can reach this copy
     in_flight = 0;
     staged_outstanding = 0;   // a holder does not move with a staged put unread (it holds the element)
-    acct_seq = 0; occupant_credit_due = false; direct_issued.clear(); dones_seen.clear();
+    acct_seq = 0; occupant_credit_due = false;
+    // The DONEs seen while unresolved pair with a reply to the old token, which
+    // is dropped; the reply to this copy's new resolve comes after those reads
+    // and its taken_seq includes them.
+    dones_seen.clear();
     close_ack_due = false;
     close_ack_pe = -1;
     my_token = 0;
