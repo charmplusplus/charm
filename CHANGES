@@ -107,8 +107,11 @@ Since beta1:
   CkRescaleRequest, and a CCS handler of that name for requests from
   outside the job (#4458, #4482, #4491, #4510; reconverse #371, #376,
   #382). A request can remove PEs, and add processes started later with
-  +newcomer, which register with charm_coordinator (reconverse #368, #370).
-  Not in a program that has made sections (CkMulticast, CkDyn).
+  +newcomer, which register with charm_coordinator (+coordinator
+  host:port; reconverse #368, #370). Not in a program that has made
+  sections (CkMulticast, CkDyn). In every build the runtime now takes the
+  options +coordinator and +newcomer: a program that uses one of these
+  names for an option of its own stops at startup.
 
 - New: Windows on ARM64, the target reconverse-win-arm8 (#4554,
   reconverse #403). sshrun, a launcher for machines reached by ssh with

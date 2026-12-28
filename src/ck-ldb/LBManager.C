@@ -1056,15 +1056,15 @@ void LBManager::stepAvailVector(std::vector<char>& bitmap) const
 {
   get_avail_vector(bitmap);
   // Empty when none is pending. A step that follows a rescale carries no request.
-  static const std::vector<char> none;
-  const std::vector<char>& keep = rescale_follow_up ? none : rescale_pending.keep;
+  const std::vector<char>& keep = rescale_pending.keep;
+  if (rescale_follow_up || keep.empty()) return;
   int available = 0;
   for (int pe = 0; pe < (int)bitmap.size(); pe++)
   {
     if (pe < (int)keep.size() && !keep[pe]) bitmap[pe] = 0;
     available += bitmap[pe] != 0;
   }
-  if (available == 0 && !keep.empty())
+  if (available == 0)
     CkAbort("CkRescaleRequest: request %d drops every PE that "
             "set_avail_vector leaves available, so no PE is available at its load balancing "
             "step [combo P55]: keep one of those PEs in the request, or make another PE "

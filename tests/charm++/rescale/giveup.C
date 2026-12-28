@@ -13,6 +13,9 @@
  *             has a contribution open (start with +rescale_max_postponements 1:
  *             the request must not be refused).
  *   refused   as nostep, with a request that is refused at once.
+ *   section   the program has a section, so the step refuses the request. The
+ *             restarted run asks again to remove the last PE: carried out, or
+ *             refused if it is given -delegate and delegates the section again.
  *   second    a request without a give-up time removes the last PE; then as nostep.
  *   intime    the request can be carried out at every second iteration.
  *   replaced  a request that is refused and one that is pending, both with a
@@ -26,6 +29,7 @@
  * when it was neither carried out nor replaced. A restarted run checks the
  * Cells and goes on for a few iterations, with a step.
  */
+#include <cstring>
 #include <string>
 #include <vector>
 #include "giveup.decl.h"
@@ -42,6 +46,7 @@ class Main : public CBase_Main {
   int it = 0, last = 0;  // last: the iteration that ends a restarted run
   int seq = 0, outcome = 0, expiredSeq = 0, requests = 0, startPes = 0;
   int stepEvery = 2;  // a load balancing step at every such iteration; 0: none
+  CProxySection_Cell section;  // mode section
   bool restarted = false, waitOver = false, lastLeft = false, otherDone = false;
 
   void request(int target, const std::vector<char> &keep, double giveUp) {
@@ -61,6 +66,13 @@ class Main : public CBase_Main {
   }
   // A timer set after a request's, for at least as long, fires after it.
   void waitAfter(double s) { CcdCallFnAfter([](void *, double) { mainProxy.waited(); }, nullptr, s * 1000); }
+  // -delegate, an option of the restarted run
+  static bool delegates() {
+    char **argv = CkGetArgv();
+    for (int i = 1; argv[i] != nullptr; i++)
+      if (!strcmp(argv[i], "-delegate")) return true;
+    return false;
+  }
   bool saves() const { return mode != "intime" && mode != "replaced" && mode != "other" && mode != "held"; }
 
  public:
@@ -76,6 +88,7 @@ class Main : public CBase_Main {
     if (mode == "nostep" || mode == "refused" || mode == "other") stepEvery = 0;
     if (mode == "held") stepEvery = 1;
     cells = CProxy_Cell::ckNew(CELLS);
+    if (mode == "section") section = CProxySection_Cell::ckNew(cells, 0, CELLS - 1, 2);
     if (mode == "held") {
       CProxy_Hole holes = CProxy_Hole::ckNew();
       holes.doneInserting();
@@ -87,6 +100,7 @@ class Main : public CBase_Main {
 
   void pup(PUP::er &p) {
     p | mode; p | dir; p | it; p | startPes;
+    if (mode == "section") p | section;
     if (p.isUnpacking()) {
       restarted = true;
       last = it + 4;
@@ -138,8 +152,12 @@ class Main : public CBase_Main {
       return;
     }
     outcome = r.outcome;
+    if (mode == "section" && outcome == CK_RESCALE_REFUSED && !strstr(r.text, "[combo P49]"))
+      CkAbort("giveup: the request was not refused for the section\n");
     const bool first = mode == "second" && r.seq == 1;
-    const int expected = mode == "refused" || mode == "other" ? CK_RESCALE_REFUSED
+    const int expected = restarted && !delegates() ? CK_RESCALE_CARRIED_OUT
+                         : mode == "refused" || mode == "other" || mode == "section"
+                             ? CK_RESCALE_REFUSED
                          : first || mode == "replaced" ? CK_RESCALE_CARRIED_OUT
                          : mode == "intime" && outcome == CK_RESCALE_CARRIED_OUT
                              ? CK_RESCALE_CARRIED_OUT  // or expired, on a slow machine
@@ -169,9 +187,14 @@ class Main : public CBase_Main {
     const CmiInt8 want = (CmiInt8)it * CELLS + CELLS * (CELLS - 1) / 2;
     if (s != want)
       CkAbort("giveup: iteration %d: sum %lld, expected %lld\n", it, (long long)s, (long long)want);
-    if (restarted && it == last) {
+    if (restarted && it >= last && (mode != "section" || outcome != 0)) {
       CkPrintf("giveup: PASSED after the restart, %d PEs\n", CkNumPes());
       CkExit();
+      return;
+    }
+    if (restarted) {
+      if (it > last + 60) CkAbort("giveup: no reply after the restart\n");
+      next();
       return;
     }
     if (lastLeft) {
@@ -217,6 +240,10 @@ class Main : public CBase_Main {
   // Also called at the restart, with no status.
   void written(CkCheckpointStatusMsg *m) {
     if (restarted) {
+      if (mode == "section") {
+        if (delegates()) section.ckAutoDelegate();
+        requestLast(0);
+      }
       next();
       return;
     }

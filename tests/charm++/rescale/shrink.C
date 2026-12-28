@@ -43,6 +43,13 @@
  * count. The rescale point must be postponed, and the next step must refuse
  * the request.
  *
+ * -wasasync: before the first iteration Main turns asynchronous load balancing
+ * on and off again (CkLBSetAsync), which leaves the steps resumed on every PE
+ * together. A PE that joins must do the same.
+ *
+ * -destroygroup: a group that is not [migratable] is destroyed on every PE
+ * before the first request, which must not be refused for it.
+ *
  * -fixed: Main creates a group that refuses a change of the PEs
  * (ckRescaleRefusal); the first request must be refused with its reason.
  *
@@ -161,6 +168,7 @@ class Main : public CBase_Main {
   CProxy_Worker worker;
   bool quiet = false, chain = false, run = false, fixed = false, early = false, gotEarly = false;
   int kind = NO_SECTION, homePe = 0;
+  int asyncCalls = 0;  // -wasasync: calls of CkLBSetAsync still to make
   bool dynAsked = false;
 
   void part() {
@@ -184,6 +192,14 @@ public:
       }
       if (!strcmp(m->argv[i], "-run")) {
         run = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-wasasync")) {
+        asyncCalls = 2;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-destroygroup")) {
+        CProxy_Gone(CProxy_Gone::ckNew()).leave();
         continue;
       }
       if (!strcmp(m->argv[i], "-fixed")) {
@@ -251,6 +267,11 @@ public:
   void earlyArrived() { gotEarly = true; }
 
   void next() {
+    if (asyncCalls > 0) {
+      CkLBSetAsync(asyncCalls-- == 2);
+      CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
+      return;
+    }
     if (quiet) {
       if (waiting != 0 || latePings != numLate)
         CkAbort("shrink: %d of %d Late groups answered\n", latePings, numLate);
@@ -621,6 +642,12 @@ public:
   Fixed() {}
   Fixed(CkMigrateMessage *m) : CBase_Fixed(m) {}
   const char *ckRescaleRefusal() const override { return "it is fixed"; }
+};
+
+class Gone : public CBase_Gone {
+public:
+  Gone() {}
+  void leave() { delete this; }
 };
 
 class Late : public CBase_Late {
