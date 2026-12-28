@@ -7,7 +7,7 @@ ifeq ($(CMK_TRACE_ENABLED),1)
 TRACED = shrink_traced
 endif
 
-all: rescale lbrescale shrink giveup $(TRACED)
+all: rescale lbrescale shrink giveup badmap $(TRACED)
 
 rescale: rescale.o
 	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
@@ -34,7 +34,16 @@ shrink.o: shrink.C shrink.decl.h
 	$(CHARMC) -c $<
 
 giveup: giveup.o
-	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
+
+badmap: badmap.o
+	$(CHARMC) -language charm++ -o $@ $<
+
+badmap.decl.h badmap.def.h: badmap.ci
+	$(CHARMC) $<
+
+badmap.o: badmap.C badmap.decl.h
+	$(CHARMC) -c $<
 
 giveup.decl.h giveup.def.h: giveup.ci
 	$(CHARMC) $<
@@ -217,6 +226,20 @@ define gives_up_and_restarts
 	@rm -rf giveup.ckpt
 endef
 
+# badmap aborts at its send to an element whose home is not a PE (the second
+# message: a build with assertions).
+define badmap_aborts
+	@TESTRUN_PROCS=1 $(call run, ./badmap +p2) > badmap.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat badmap.out; echo "badmap: expected a nonzero exit"; exit 1; \
+	elif ! grep -qE "Destnode [0-9]* out of range|Assertion pe >= 0 && pe < CkNumPes" badmap.out; then \
+	  cat badmap.out; echo "badmap: abort message missing"; exit 1; \
+	else \
+	  echo "badmap aborted as expected (exit $$rc)"; \
+	fi
+	rm -f badmap.out
+endef
+
 # lbrescale in $(1) processes, one PE each, with options $(2): exits with a
 # nonzero status and prints $(3).
 define lbaborts
@@ -284,7 +307,8 @@ SHRINK_OPTS = +rescalable $(EXPAND_OPTS)
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
-test: rescale lbrescale shrink giveup $(TRACED)
+test: rescale lbrescale shrink giveup badmap $(TRACED)
+	$(call badmap_aborts)
 	$(call passes,1,-raw,rescale: 3 rescales carried out)
 	$(call passes,1,-exit,Reconverse> Rescale 1: continuing)
 	$(call passes,1,-exitthreaded,Reconverse> Rescale 1: continuing)
@@ -465,6 +489,7 @@ endif
 	$(call expands,3,2,-homed=1 -copy 1:1 :1 $(EXPAND_OPTS) +LBNoSyncResume,4)
 	$(call expands,3,3,-own -once 1:1 2:1 1:1 $(EXPAND_OPTS),3)
 	$(call expands,2,1,-dyn :1 $(EXPAND_OPTS),3)
+	$(call expands,2,1,-destroygroup 1:1 $(EXPAND_OPTS),2)
 	$(call expands,1,3,:3 1$(COMMA)2$(COMMA)3 $(EXPAND_OPTS),1)
 	$(call expands,4,2,1$(COMMA)2:2 $(EXPAND_OPTS),4)
 	$(call expands,2,2,:2 +balancer GreedyCentralLB,4)
@@ -504,7 +529,8 @@ endif
 	$(call refused,1,+rescalable +randomized_msgq -raw,cannot be combined with +randomized_msgq: drop one of the two options)
 	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: this run was not started with ConverseInitRescalable (Charm++: +rescalable): start the program with +rescalable)
 else
-test: rescale lbrescale shrink giveup
+test: rescale lbrescale shrink giveup badmap
+	$(call badmap_aborts)
 	$(call refused,1,+rescalable -raw,+rescalable: this Charm++ was built without --enable-shrinkexpand: build it with --enable-shrinkexpand)
 	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
 	$(call lbpasses,1,+balancer GreedyRefineCentralLB -refuse,lbrescale: request 1 refused: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
@@ -518,4 +544,5 @@ clean:
 	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out \
 	  shrink shrink.o shrink.decl.h shrink.def.h shrink.out \
 	  shrink_traced shrink_traced.* \
+	  badmap badmap.o badmap.decl.h badmap.def.h badmap.out \
 	  giveup giveup.o giveup.decl.h giveup.def.h giveup.out giveup.ckpt

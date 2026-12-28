@@ -1121,8 +1121,8 @@ void LBManager::stepAvailVector(std::vector<char>& bitmap) const
 {
   get_avail_vector(bitmap);
   // Empty when none is pending. A step that follows a rescale carries no request.
-  static const std::vector<char> none;
-  const std::vector<char>& keep = rescale_follow_up ? none : rescale_pending.keep;
+  const std::vector<char>& keep = rescale_pending.keep;
+  if (rescale_follow_up || keep.empty()) return;
   int available = 0;
   for (int pe = 0; pe < (int)bitmap.size(); pe++)
   {

@@ -814,10 +814,10 @@ public:
   {
     if (compressor)
     {
-      // After a shrink a map may still name a PE that has left; every PE wraps it
+      // After a rescale a map may still name a PE that has left; every PE wraps it
       // to the same one.
       int pe = map->homePe(mapHandle, idx);
-      if (pe >= CkNumPes()) pe %= CkNumPes();
+      if (pe >= CkNumPes() && _ckRescaleMoved()) pe %= CkNumPes();
       return CMK_RANK_0(pe);
     }
     return hashedHomePe(ck::objid::indexHashKey(idx));

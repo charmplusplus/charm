@@ -92,6 +92,9 @@
  * -stale: as -section, and after the first rescale a member contributes with a
  * cookie of a section that has no member on its PE, which must abort.
  *
+ * -destroygroup: a group that is not [migratable] is destroyed on every PE
+ * before the first request, which must not be refused for it.
+ *
  * -fixed: Main creates a group that refuses a change of the PEs
  * (ckRescaleRefusal); the first request must be refused with its reason.
  *
@@ -247,6 +250,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-run")) {
         run = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-destroygroup")) {
+        CProxy_Gone(CProxy_Gone::ckNew()).leave();
         continue;
       }
       if (!strcmp(m->argv[i], "-fixed")) {
@@ -868,6 +875,12 @@ public:
   Fixed() {}
   Fixed(CkMigrateMessage *m) : CBase_Fixed(m) {}
   const char *ckRescaleRefusal() const override { return "it is fixed"; }
+};
+
+class Gone : public CBase_Gone {
+public:
+  Gone() {}
+  void leave() { delete this; }
 };
 
 class Late : public CBase_Late {
