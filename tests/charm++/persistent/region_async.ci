@@ -6,6 +6,7 @@ mainmodule region_async {
   readonly int nRounds;
   readonly int every;
   readonly int lbAsync;
+  readonly int noStop;
   readonly int prio;
   readonly int delKind;
 

@@ -12348,6 +12348,13 @@ At its ``AtSync`` the program promises:
   its PE, call ``setMigratable(false)``, which the balancer respects, or
   destroy its regions and counters before ``AtSync``.
 
+An element that keeps computing after its ``AtSync`` (quinoa's ``-n``
+option, for one) keeps these promises too: it uses no targets until its
+``ResumeFromSync``, and nothing checks this. To keep using them through the
+step, run with ``+region_messages`` ("Message Mode" below), under which such
+an element is supported for the targets that go by messages
+(feature-combination cell M42 noStopRegionsPost).
+
 A destroy in progress aborts the migration, with a message naming the
 element. A group or chare that holds the owner's targets does not call
 ``AtSync`` and keeps running between the owner's ``AtSync`` and
@@ -12580,7 +12587,8 @@ the transport does:
   owner, and puts, signals and gets on their way follow it. No access update
   is sent, and the step rules above for owners whose targets other objects
   hold (``ReadyMigrate(false)`` between ``AtSync`` and ``ResumeFromSync``, no
-  destroy before ``ResumeFromSync``) do not apply to such an owner, except that it destroys nothing before its arrival at the
+  destroy and no use of its targets before ``ResumeFromSync``) do not apply
+  to such an owner, except that it destroys nothing before its arrival at the
   new PE completes (in its ``pup``, or in an ``[inline]`` or ``[local]``
   call while its ``pup_buffer`` data is still being fetched), at a step or
   outside one (that aborts): destroy before the migration, or from

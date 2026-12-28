@@ -1385,7 +1385,9 @@ Under `+region_messages` (`g_messages`, read in `CkPersistentInit`) the
 transfers of some targets are Charm++ messages instead of Converse
 transfers, so that their owners and origins may migrate at any time
 (feature-combination cells P3, M24, M40; design 10.4, a mode chosen per
-run). The choice is static, made from the owner's kind alone on both sides
+run), and an element may keep using its targets after its `AtSync` (M42:
+`region_async -nostop`). Regions and counters still abort under
+`+LBNoSyncResume` (P62): no program needs the flag with them. The choice is static, made from the owner's kind alone on both sides
 (`msgKind`: at the origin from the target's owner, at the owner from its
 record, `msgOwner`): a target goes by messages when its owner is an array
 element. Under the option an array element owns no region of device memory:

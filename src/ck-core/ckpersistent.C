@@ -294,7 +294,8 @@ CkPersistentObj* runningRecord(const char* call) {
     char b[96];
     CkAbort("%s: persistent regions and counters cannot be used with +LBNoSyncResume (owner %s) "
             "[combo P62]: an owner's migration requires every PE to resume together so origins "
-            "receive the updated access before ResumeFromSync; drop +LBNoSyncResume\n",
+            "receive the updated access before ResumeFromSync (also refused under +region_messages, where "
+            "no access is updated: no program needs the flag); drop +LBNoSyncResume\n",
             call, describe(id, b, sizeof(b)));
   }
 #endif

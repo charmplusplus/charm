@@ -119,9 +119,11 @@
  * time (migrateMe, ckMigrate, +LBAsync, AtSync by one element); the
  * migration waits while a counter action is pending or queued, a get waits
  * for its reply, or (outside a step) a destroy is in progress. The step rules
- * above for owners whose targets other objects hold do not apply to them,
- * except the destroy in its unpacking pup (Q36: refused until its arrival
- * completes, at a step or outside one).
+ * above for owners whose targets other objects hold (ReadyMigrate(false) in
+ * the step, no destroy and no use of their targets before ResumeFromSync) do
+ * not apply to them, except the destroy in its unpacking pup (Q36: refused
+ * until its arrival completes, at a step or outside one); +LBNoSyncResume
+ * still aborts.
  * An origin's targets travel with it and attach again at their first use; the
  * counts of its transfers travel too, so the owners' destroys wait for the
  * transfers it made before it left. A copy in its state of a target whose
