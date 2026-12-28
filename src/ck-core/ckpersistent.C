@@ -195,8 +195,10 @@ const char* describe(const CkObjId& o, char* buf, size_t n) {
 /****************************** records ******************************/
 
 // Whether a record or a handle's object, made on PE pe of this process, is this
-// PE's. A rescale can change the number of a process with one PE.
-inline bool ofThisPe(int pe) { return pe == CkMyPe() || CkMyNodeSize() == 1; }
+// PE's. After a rescale the number can be an older one of the process's one PE.
+inline bool ofThisPe(int pe) {
+  return pe == CkMyPe() || (_ckRescaleMoved() && CkMyNodeSize() == 1);
+}
 
 void putByInc(CkPersistentObj* po) {
   if (!pe().byInc.emplace(po->self.inc, po).second)

@@ -1818,7 +1818,7 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
     if ((why = CkGroupRescaleRefusal(&name)) != nullptr)
     {
       snprintf(buf, n, "the request changes the PEs, and the group or nodegroup %s does not "
-               "support that: %s [combo P26]", name, why);
+               "support that: %s%s", name, why, strstr(why, "[combo ") ? "" : " [combo P26]");
       return buf;
     }
 #if CMK_TRACE_ENABLED  // _traces is null in a build without tracing

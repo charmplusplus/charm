@@ -92,6 +92,12 @@ struct CkLocEntry {
 PUPbytes(CkLocEntry);
 
 bool _ckRescaleMoved();  // ckrescale.h
+// The PE a map names. After a rescale that changed the PEs a map may still name
+// one that has left; every PE wraps it to the same one.
+inline int _ckRescaleWrapPe(int pe)
+{
+  return pe >= CkNumPes() && _ckRescaleMoved() ? pe % CkNumPes() : pe;
+}
 #include "cklocnode.h"
 #include "CkLocation.decl.h"
 
@@ -812,11 +818,7 @@ public:
   {
     if (compressor)
     {
-      // After a rescale a map may still name a PE that has left; every PE wraps it
-      // to the same one.
-      int pe = map->homePe(mapHandle, idx);
-      if (pe >= CkNumPes() && _ckRescaleMoved()) pe %= CkNumPes();
-      return CMK_RANK_0(pe);
+      return CMK_RANK_0(_ckRescaleWrapPe(map->homePe(mapHandle, idx)));
     }
     return hashedHomePe(ck::objid::indexHashKey(idx));
   }
@@ -828,9 +830,7 @@ public:
   }
   int procNum(const CkArrayIndex& idx) const
   {
-    int pe = map->procNum(mapHandle, idx);
-    if (pe >= CkNumPes() && _ckRescaleMoved()) pe %= CkNumPes();
-    return CMK_RANK_0(pe);
+    return CMK_RANK_0(_ckRescaleWrapPe(map->procNum(mapHandle, idx)));
   }
   bool isHome(const CkArrayIndex& idx) const { return homePe(idx) == CkMyPe(); }
   int whichPe(const CmiUInt8 id) const { return cache->getPe(id); }

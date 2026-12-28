@@ -54,6 +54,8 @@
  * -destroygroup: a group that is not [migratable] is destroyed on every PE
  * before the first request, which must not be refused for it.
  *
+ * -livegroup: a group that is not [migratable] exists, so a request that adds
+ * PEs must be refused.
  * -fixed: Main creates a group that refuses a change of the PEs
  * (ckRescaleRefusal); the first request must be refused with its reason.
  *
@@ -107,6 +109,7 @@
 static const int EXTRAS = 4;  // per PE and round
 static const int DEMANDS = 24;
 static const int PROPS = 4;
+static const int KEPTS = 16;
 static const int MORE_LATES = 3;
 static const int TWINS = 7;
 static const int SLOTS = 40;  // indices of Slots
@@ -171,7 +174,8 @@ class Main : public CBase_Main {
   double printed = -1;     // when -run printed last
   int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1;
   CProxy_Worker worker;
-  bool quiet = false, chain = false, run = false, fixed = false, early = false, gotEarly = false;
+  CkGroupID keptMap;
+  bool quiet = false, chain = false, run = false, fixed = false, live = false, early = false, gotEarly = false;
   int kind = NO_SECTION, homePe = 0;
   int asyncCalls = 0;  // -wasasync: calls of CkLBSetAsync still to make
   bool dynAsked = false;
@@ -210,6 +214,11 @@ public:
       }
       if (!strcmp(m->argv[i], "-objloads")) {
         objLoads = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-livegroup")) {
+        live = true;
+        CProxy_Gone::ckNew();
         continue;
       }
       if (!strcmp(m->argv[i], "-fixed")) {
@@ -262,6 +271,7 @@ public:
     demands = CProxy_Demand::ckNew(DEMANDS);
     if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
     if (fixed) CProxy_Fixed::ckNew();
+    keptMap = CProxy_KeptMap::ckNew();
     if (objLoads) {
       CkArrayOptions mapped(1);
       mapped.setMap(CProxy_LoadsMap::ckNew());
@@ -314,7 +324,7 @@ public:
     }
     if (carried == lists.size() && after++ == 4) {
       quiet = true;
-      waiting = 2;
+      waiting = 3;
       slots.count();
       extras.count();
       // Every PE has made one in each round it was there for.
@@ -325,6 +335,9 @@ public:
       CkArrayOptions opts(PROPS * CkNumPes());
       opts.setMap(CProxy_PropMap::ckNew());
       CProxy_Prop::ckNew(opts);
+      CkArrayOptions kept(KEPTS);
+      kept.setMap(keptMap);
+      CProxy_Kept::ckNew(kept);
       CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
       return;
     }
@@ -481,6 +494,10 @@ public:
     if (++numDemands > DEMANDS) CkAbort("shrink: a Demand that exists was created again\n");
   }
   void propMade() { numProps++; }
+  void keptCount(int n) {
+    if (n != KEPTS) CkAbort("shrink: %d Kepts, expected %d\n", n, KEPTS);
+    waiting--;
+  }
   void workerAnswered(int pe) {
     if (pe != workerPe) CkAbort("shrink: the Worker is on PE %d, expected %d\n", pe, workerPe);
     part();
@@ -508,9 +525,10 @@ public:
         CkAbort("shrink: the request was not refused for the chare\n");
       return refused();
     }
-    if (fixed || (kind != NO_SECTION && (!leave.empty() || lists[carried].join > 0))) {
+    if (fixed || live || (kind != NO_SECTION && (!leave.empty() || lists[carried].join > 0))) {
       if (r.outcome != CK_RESCALE_REFUSED ||
-          !strstr(r.text, fixed ? "Fixed does not support that: it is fixed" : "[combo P49]"))
+          !strstr(r.text, live ? "Gone cannot be created there [combo P26]"
+                          : fixed ? "Fixed does not support that: it is fixed" : "[combo P49]"))
         CkAbort("shrink: the request was not refused for the section or the group\n");
       if (kind == LATE_SECTION && r.postponements != 1)
         CkAbort("shrink: %d postponements, expected 1\n", r.postponements);
@@ -622,6 +640,26 @@ public:
   void rescaleReset() override {
     if (CkMyPe() == 1) LBManager::Object()->collectObjLoads();
   }
+};
+
+// Keeps the number of PEs at its creation, so it can name one that has left.
+class KeptMap : public CBase_KeptMap {
+  int pes = CkNumPes();
+public:
+  KeptMap() {}
+  KeptMap(CkMigrateMessage *m) : CBase_KeptMap(m) {}
+  int procNum(int, const CkArrayIndex &idx) override { return idx.data()[0] % pes; }
+  void pup(PUP::er &p) override { p | pes; }
+};
+
+class Kept : public CBase_Kept {
+public:
+  Kept() {
+    int one = 1;
+    contribute(sizeof(int), &one, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, keptCount), mainProxy));
+  }
+  Kept(CkMigrateMessage *) {}
 };
 
 class Mapped : public CBase_Mapped {

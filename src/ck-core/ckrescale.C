@@ -379,6 +379,9 @@ void CkRescaleResume() {
 #endif
     CkSingletonRescaleReset();
     g_waitingDone.rescaleRenumber();
+  } else {
+    if (CkMyPe() == 0 && g_ordered) finishOrder(CK_RESCALE_CARRIED_OUT);
+    return;
   }
   CkReductionRescaleReset();
   g_notices = 1;

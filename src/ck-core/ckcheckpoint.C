@@ -198,7 +198,7 @@ static FILE* openCheckpointFile(const char *dirname, const char *basename,
 class CkCheckpointWriteMgr : public CBase_CkCheckpointWriteMgr
 {
 private:
-  const int firstPE = CkNodeFirst(CkMyNode());
+  static int firstPE() { return CkNodeFirst(CkMyNode()); }  // a rescale can change it
   const int nodeSize = CkMyNodeSize();
   int numWriters = CkMyNodeSize();
   int numComplete = 0;
@@ -248,7 +248,7 @@ public:
     // The writes wait until no array element is inside a migration message or
     // has a migrateMe request queued, since no PE would write it. This node's
     // PEs count first once it has the request, so Write comes after it.
-    for (int pe = firstPE; pe < firstPE + nodeSize; pe++)
+    for (int pe = firstPE(); pe < firstPE() + nodeSize; pe++)
       CProxy_CkCheckpointMgr(_sysChkptMgr)[pe].CountMigrations();
   }
 
@@ -316,7 +316,7 @@ public:
 
   void Write()
   {
-    for (index = firstPE; index < firstPE + numWriters; index++)
+    for (index = firstPE(); index < firstPE() + numWriters; index++)
       CProxy_CkCheckpointMgr(_sysChkptMgr)[index].Checkpoint(dirname.c_str(), cb, requestStatus);
   }
 
@@ -325,7 +325,7 @@ public:
     numComplete++;
 
     // If there's another PE to kick off, do so
-    if (index < firstPE + nodeSize)
+    if (index < firstPE() + nodeSize)
     {
       CProxy_CkCheckpointMgr(_sysChkptMgr)[index].Checkpoint(dirname.c_str(), cb, requestStatus);
       index++;

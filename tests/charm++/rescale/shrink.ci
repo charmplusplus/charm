@@ -37,6 +37,7 @@ mainmodule shrink {
     entry void workerAnswered(int pe);
     entry void demandMade();
     entry void propMade();
+    entry [reductiontarget] void keptCount(int n);
   };
   array [1D] Cell {
     entry Cell(bool twin);
@@ -75,6 +76,12 @@ mainmodule shrink {
   };
   group [migratable] LoadsMap : CkArrayMap {
     entry LoadsMap();
+  };
+  group [migratable] KeptMap : CkArrayMap {
+    entry KeptMap();
+  };
+  array [1D] Kept {
+    entry Kept();
   };
   array [1D] Mapped {
     entry Mapped();
