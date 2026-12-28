@@ -122,7 +122,8 @@ endef
 # region_device_migrate: $(1) a name, $(2) the environment for testrun
 # (TESTRUN_PROCS=N or nothing), $(3) the arguments. The run fails on a nonzero
 # exit, and also when the sender reports an acknowledgement id it does not
-# know: each device transfer's id must come back exactly once.
+# know: each device transfer's id must come back exactly once. A run that
+# prints "region_device_migrate: skipped:" passes.
 define migrate_run
 	@$(2) $(call run, ./region_device_migrate $(3) ) > migrate-$(1).out 2>&1; rc=$$?; \
 	cat migrate-$(1).out; \
@@ -130,6 +131,8 @@ define migrate_run
 	  echo "region_device_migrate $(1): exit $$rc"; exit 1; \
 	elif grep "ack for unknown id" migrate-$(1).out > /dev/null; then \
 	  echo "region_device_migrate $(1): an ack id came back twice or unknown"; exit 1; \
+	elif grep "region_device_migrate: skipped:" migrate-$(1).out > /dev/null; then \
+	  echo "region_device_migrate $(1) skipped"; \
 	else \
 	  echo "region_device_migrate $(1) passed"; \
 	fi
