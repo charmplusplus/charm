@@ -32,7 +32,8 @@ tracetest: tracetest.C tracetest.decl.h ../../../include/ckcoro.h
 # Exactly 4 for fan(), whose 100 tasks never wait and call nothing in the
 # runtime (a task's first run is not a resume: 804 if it were traced).
 # One note (type 28) and one bracketed note (type 29) per element, and the
-# names of the registered user event and user stat in the .sts file.
+# names of the registered user event and user stat in the .sts file (whose
+# lines end in CR LF on Windows).
 # The files are named after the binary: tracetest.exe.sts on Windows.
 trace-test: tracetest
 	rm -rf trc
@@ -46,7 +47,7 @@ trace-test: tracetest
 	  test -n "$$ep" && test "$$n" -ge "$$2" && { test -z "$$3" || test "$$n" -le "$$3"; } || exit 1; \
 	done
 	@for c in "EVENT 911 tracetest-event" "STAT 912 tracetest-stat"; do \
-	  grep -qx "$$c" trc/*.sts || { echo "tracetest: no line '$$c' in the .sts file"; grep -E "^(EVENT|STAT) " trc/*.sts; exit 1; }; \
+	  cat trc/*.sts | tr -d '\r' | grep -qx "$$c" || { echo "tracetest: no line '$$c' in the .sts file"; grep -E "^(EVENT|STAT) " trc/*.sts; exit 1; }; \
 	done; echo "tracetest: the user event and user stat names are in the .sts file"
 	@for c in "28 tracetest-note" "29 tracetest-bracket"; do \
 	  set -- $$c; \
