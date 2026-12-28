@@ -2888,7 +2888,10 @@ void CkChannel::onCredit(uint64_t seq, uint64_t epoch_) {
   if (uncredited > 0) uncredited--;
   creditedPut(seq);
   if (staged_outstanding > 0) return;   // the queued put follows the staged ones (onStagedDone)
-  if (!pending.valid) return;
+  // As in pollShmCredit, onResolved and onStagedDone: a credit can arrive
+  // after a later put's DONE has already debited the count (the two control
+  // messages are not ordered), and the buffer then still holds that put.
+  if (!pending.valid || credits <= 0) return;
   Pending p = pending;
   pending.valid = false;
   credits--;
