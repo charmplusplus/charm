@@ -23,7 +23,7 @@ module TreeLevel {
     // support array of custom structs in messages
     int src_groups[];
     int dest_groups[];
-    int loads[];
+    CmiInt8 loads[];
   };
 
   message TokenListMsg {
