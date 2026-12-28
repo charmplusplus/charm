@@ -15078,6 +15078,8 @@ or the hybrid balancers, or no balancer; an in-memory checkpoint build
 (``--enable-syncft``); and while regions, counters or targets of the
 persistent family, device channels (``CkChannel``) or Converse
 persistent channels (``CmiCreatePersistent``) exist anywhere in the job.
+Regions, counters and targets must be destroyed before a rescale is
+requested; otherwise the request is refused ``[combo M30]``.
 Each is checked when the request is made, as far as PE 0 can see it, and
 again at every step that carries the request, with every PE's state. A
 refused request does not replace a pending one.
