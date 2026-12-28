@@ -42,7 +42,7 @@ Since beta1:
   renamed CMK_LIBCHARM_SHARED (#4248). CK_PE_ALL and CK_PE_ALL_BUT_ME
   are removed (#4502). set_avail_vector is called on PE 0 only (#4449).
   The restart-based shrink/expand code is removed (#4419). The unused
-  macro CK_RUNTIME_API and its class SystemLoad are removed.
+  macro CK_RUNTIME_API and its class SystemLoad are removed (#4728).
 
 - Incompatible: a run that asks for CPU binding (+setcpuaffinity,
   +pemap) on a build without hwloc aborts at startup instead of running
@@ -1705,7 +1705,8 @@ Removed:
 
 - The macro CK_RUNTIME_API and its class SystemLoad (LBManager.h),
   which nothing used. Since 2021 its constructor no longer recorded the
-  running element, and its destructor read an uninitialized pointer.
+  running element, and its destructor read an uninitialized pointer
+  (#4728).
 
 Known gaps in the beta:
 
