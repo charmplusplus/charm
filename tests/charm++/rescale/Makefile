@@ -170,6 +170,9 @@ DELAY_OPTS = -delaymsg +ckreduction_test_delay_one
 HOLD_WARNING = Warning: the migration of Holder(0) to PE 0 has waited [0-9]* s for 1 migration hold (zero-copy post transfers to entry Holder::recv); it proceeds when they are released. Pause zero-copy messages
 ALL_DONE = rescale: 3 rescales carried out
 LB = +rescalable +balancer GreedyRefineCentralLB
+LB_ZC = +rescalable +balancer RescaleNextPeLB -zcpup
+LB_ZC_WARN = Reconverse> Warning: rescale 1 postponed: migrations and post messages
+LB_ZC_DONE = 3 carried out, 1 postponements, .*all checks passed
 LB_PASSED = all checks passed
 LB_DEFAULT = 3 carried out, 0 postponements
 LB_WITHHOLD = 3 carried out, 3 postponements
@@ -254,6 +257,8 @@ ifneq ($(RUN_PROCS),)
 	$(call lbpasses,2,$(LB) -orderretry,$(LB_PASSED),$(LB_ORDERRETRY))
 	$(call lbpasses,2,$(LB) -oneatsync,$(LB_PASSED),$(LB_DEFAULT))
 	$(call lbpasses,3,$(LB) -oneatsync,$(LB_PASSED),$(LB_DEFAULT))
+	$(call lbpasses,2,$(LB_ZC),$(LB_ZC_WARN),$(LB_ZC_DONE))
+	$(call lbpasses,3,$(LB_ZC),$(LB_ZC_WARN),$(LB_ZC_DONE))
 	$(call lbpasses,2,$(LB) +LBNoBackground -asyncjoin,$(LB_PASSED),$(LB_ASYNC))
 	$(call lbpasses,3,$(LB) +LBNoBackground -asyncjoin,$(LB_PASSED),$(LB_ASYNC))
 	$(call lbpasses,3,$(LB) -withhold +LBPeerDecision +LBScatterThreshold 1 +LBForceBatches 2 +LBCentPE 1,$(LB_PASSED),$(LB_WITHHOLD))

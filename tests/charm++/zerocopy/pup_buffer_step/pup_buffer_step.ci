@@ -1,0 +1,63 @@
+mainmodule pup_buffer_step {
+  extern module CentralLB;
+  extern module DistBaseLB;
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Probe probe;
+  readonly int mode;
+  readonly int srcPe;
+  readonly int dstPe;
+
+  initnode void registerNextPeLB(void);
+
+  // CentralLB that moves every element to the next PE (RotateLB is a TreeLB
+  // strategy, and TreeLB refuses AtSync(0) arrivals).
+  group [migratable] NextPeLB : CentralLB {
+    entry void NextPeLB(const CkLBOptions&);
+  };
+
+  // DistBaseLB that moves every element to the next PE (dist: the move ledger).
+  group [migratable] NextPeDistLB : DistBaseLB {
+    entry void NextPeDistLB(const CkLBOptions&);
+  };
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry void created();
+    entry [reductiontarget] void parked();
+    entry void arriving(int pe, bool gets, CmiUInt8 id);
+    entry void parkedSeen(int pe, int n);
+    entry void heldQuiet();
+    entry void boundJoined();
+    entry void boundArrived();
+    entry void boundStepped();
+    entry void boundRelease();
+    entry void boundDone();
+    entry void resumedEl(int tag, int pe);
+    entry void stepHeld();
+    entry void resumed(int pe);
+    entry void resumeQuiet();
+    entry void quiet();
+  };
+
+  group Probe {
+    entry Probe();
+    entry void park();
+    entry void release();
+    entry void startLB();
+    entry void stopLB();
+    entry void checkParked();
+    entry void releaseParked();
+    entry void checkResumeParked(CkArrayID aid, CkArrayID bid, bool bound);
+    entry void migrateInline(CkArrayID aid, int toPe, bool direct, CmiUInt8 id);
+    entry void releaseAfterMigrateMe(CkArrayID aid, CmiUInt8 id);
+  };
+
+  array [1D] A {
+    entry A(int tag);
+    entry void move(int pe);
+    entry void joinTwice();
+    entry void syncOnce();
+    entry void syncAsync();
+    entry [inline] void moveNow(int pe, bool direct);
+  };
+};

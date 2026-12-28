@@ -4047,7 +4047,11 @@ calls ``ckAboutToMigrate``; on arriving, it tells the listeners that the
 element arrived, then calls ``ckJustMigrated``, and then delivers the
 broadcasts the element missed while migrating. ``ckJustMigrated`` may
 contribute to a reduction or migrate the element again, and the
-broadcasts the element missed find it set up.
+broadcasts the element missed find it set up. An element whose ``pup``
+uses ``pup_buffer`` and that migrated from another process at a
+load-balancing step migrates again only after that step's
+``ResumeFromSync``, which, if the step resumed while the data was
+arriving, comes after ``ckJustMigrated`` (see ``pup_buffer``).
 
 Migration constructors, then, are normally empty- all the unpacking and
 allocation of the data items is done in the element’s pup routine.
@@ -7945,7 +7949,15 @@ element bound to it may be migrating, whether by load balancing or
 already in use. The element must exist before the migration starts, or be
 inserted after the migration has completed (at quiescence, for example).
 Sending the insertion before the migration starts is not enough, because it may
-be handled later. The program aborts if the two meet.
+be handled later. The program aborts if the two meet. When the element bound
+to it migrated from another process with ``pup_buffer`` data, the migration
+completes only after its arrival's work: an insertion on that PE from the
+element's ``ckJustMigrated``, or from a ``ResumeFromSync`` that waited for the
+data, is made at once and aborts too. Insert from a message handled later (one
+the element sends itself, for example), or at quiescence. A ``[createhere]`` or
+``[createhome]`` message that creates the bound element on that PE in that time
+aborts the same way: create the element first, or send such a message only after
+the migration has completed.
 
 Bound arrays are often useful if A[i] and B[i] perform different aspects
 of the same computation, and thus will run most efficiently if they lie
@@ -9408,7 +9420,67 @@ allocate the array themselves when unpacking (with ``malloc``, or with
 ``allocate``), and the runtime system may fill it with a zero-copy get from
 another process. A custom ``allocate`` should return memory aligned to 64
 bytes: some networks write into a misaligned destination several times more
-slowly.
+slowly. The element's ``ckJustMigrated`` runs once the gets have
+completed, and messages and broadcasts sent to the element wait for them
+too. Calls that reach the element directly do not wait, and may run before
+its data has arrived: an ``[inline]`` or ``[local]`` entry method, a call
+through ``ckLocal()``, an inline callback, and TRAM's local delivery. A
+load-balancing step's ``ResumeFromSync`` that reaches the element in that
+time is called once the data has landed, after ``ckJustMigrated``.
+
+The gets belong to the runtime system, so the program cannot wait for them.
+Three rules apply to an element whose ``pup`` uses ``pup_buffer`` while it
+migrates to a PE of another process. The runtime system checks each where
+the element arrives, and a breach aborts with a message that names the
+remedy and ``[combo M124]``:
+
+- **Deleting the element.** Delete it (``ckDestroy()``), or an element of a
+  bound array at the same index, by a message (``proxy[i].ckDestroy()``,
+  which waits for the data), or from its ``ckJustMigrated``. Deleting it
+  by a direct call before then aborts. ``ckDestroyLater`` called by such a
+  call aborts the same way if its message runs before the data has landed:
+  that message is not one of the element's messages, which wait.
+- **Destroying its array.** Do not destroy the whole array
+  (``CProxy_CkArray(a.ckGetArrayID()).ckDestroy()``) while any of its
+  elements may be migrating to another process: destroy it after the step's
+  ``ResumeFromSync`` (for example from the callback of a reduction
+  contributed in ``ResumeFromSync``), or at quiescence. The step's
+  ``ResumeFromSync`` waits for the data only of elements that use
+  ``AtSync``, or are bound to one that does; if the elements do not, destroy
+  the array at quiescence. A destroy that
+  reaches the element's new PE after the element has been unpacked there and
+  before its arrival is complete aborts there. One that reaches the new PE
+  before the element's migration message is not detected, and the element's
+  migration does not complete. A destroy that ``CkExit`` handles there (for
+  example one sent just before calling ``CkExit()``) is skipped, since the
+  program is exiting.
+- **Migrating it again.** Migrate it again only once its data has arrived
+  (from its ``ckJustMigrated`` on) and, if it migrated at a load-balancing
+  step, after that step's ``ResumeFromSync``. Balance with blocking
+  ``AtSync()`` steps, and migrate the element by a message (``migrateMe``,
+  which waits for the data), under the rules for mixing ``migrateMe`` with
+  load balancing (:numref:`lbarray`): a reduction after ``ResumeFromSync``
+  before any element migrates. Periodic load
+  balancing (``+LBPeriod``, ``LBManager::SetLBPeriod``), steps joined ahead
+  with ``AtSync(0)`` or ``AtSyncStart(0)`` while the element is ready to
+  migrate, a ``ckMigrate`` by a direct call, and a ``ckMigrate`` from
+  ``ckJustMigrated`` while the step's ``ResumeFromSync`` is still to come
+  can order the migration too early, and it then aborts; for periodic and
+  joined-ahead steps that depends on whether the order lands before the
+  data. Under such load balancing, pup the data by value (``PUParray``).
+  Whether a ``ckMigrate`` from ``ckJustMigrated`` is made or aborts depends
+  on whether the data lands before the step resumes the element's new PE;
+  do not rely on either. This protection assumes that the element, or an
+  element bound to it, uses ``AtSync``: only then does a step's resume wait
+  for the data. An element that does not use ``AtSync``, and whose ``pup``
+  uses ``pup_buffer``, must not be migrated by load balancing while its data
+  may still be arriving: pup its data by value.
+
+A rescale point counts such a migration as in progress until its data has
+landed (``migrations and post messages``), so a rescale request at a step
+that migrates these elements between processes can be postponed. (A zero-copy
+post transfer is the program's own; destroying the whole array while one is
+in flight aborts.)
 
 NULL object pointer
 ^^^^^^^^^^^^^^^^^^^
@@ -12168,7 +12240,10 @@ or after a reduction that decides to stop.
   reaches its PE, the owners' destroys and arrivals stop waiting for the
   array's elements once the destruction reaches the owner's PE, and the
   elements that own regions and counters destroy them in their destructors
-  as any deleted owner does. An array whose elements hold no targets of
+  as any deleted owner does. An array whose elements use ``pup_buffer``
+  has a rule of its own (see ``pup_buffer``): the destruction aborts if it
+  reaches an element still arriving from another process, so destroy it
+  after the step's ``ResumeFromSync`` or at quiescence. An array whose elements hold no targets of
   other objects' regions or counters may be destroyed while owners are
   between their ``AtSync`` and ``ResumeFromSync``. The runtime system checks
   one case only: it aborts, naming the element and the owner, when the array
@@ -15167,8 +15242,9 @@ parentheses):
   a device channel operation, or region and counter work at a load
   balancing step (``migration holds``);
 - a migration: a ``migrateMe`` request, an element on its way to its new
-  PE, a migration that waits for holds, or a zero-copy post message
-  waiting for its buffer (``migrations and post messages``);
+  PE (until its ``pup_buffer`` data has landed there), a migration that
+  waits for holds, or a zero-copy post message waiting for its buffer
+  (``migrations and post messages``);
 - regions, counters or targets of the persistent family, device channels
   (``CkChannel``) or Converse persistent channels that exist
   (``regions and channels``). A rescale point ordered with
