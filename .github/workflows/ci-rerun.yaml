@@ -5,23 +5,37 @@ name: ci-rerun
 # fails. When every failed job of a run's first attempt is of that kind, this
 # starts those jobs again, once. A run that a newer push cancelled is left
 # alone (its conclusion is "cancelled", not "failure").
+#
+# A run that has been superseded is also left alone: if reconverse-ci has a
+# later run for the same event, branch and head repository, a rerun of the
+# earlier one would join the same concurrency group and cancel the later one
+# (for a pull request, the run of its current head).
+#
+# Run by hand (workflow_dispatch) with a run id, it prints what it would do
+# for that run and reruns nothing.
 
 on:
   workflow_run:
     workflows: [reconverse-ci]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: id of a reconverse-ci run; prints the decision, reruns nothing
+        required: true
 
 permissions:
   actions: write
 
 jobs:
   rerun:
-    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1 }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1) }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      RUN: ${{ github.event.workflow_run.id }}
+      RUN: ${{ github.event.workflow_run.id || inputs.run }}
+      DRY: ${{ github.event_name == 'workflow_dispatch' }}
     steps:
       - name: rerun the jobs that got no runner
         run: |
@@ -33,6 +47,25 @@ jobs:
           if [ ! -s failed.tsv ]; then echo "no failed job"; exit 0; fi
           if awk -F'\t' '$2 > 0 { found = 1 } END { exit !found }' failed.tsv; then
             echo "a failed job ran steps: a real failure, not rerun"
+            exit 0
+          fi
+          # Later runs of the same workflow for the same event, branch and
+          # head repository. The list is newest first, so 50 entries are
+          # enough to see any run later than this one.
+          gh api "repos/$REPO/actions/runs/$RUN" > run.json
+          wf=$(jq -r .workflow_id run.json)
+          gh api -X GET "repos/$REPO/actions/workflows/$wf/runs" \
+            -f event="$(jq -r .event run.json)" -f branch="$(jq -r .head_branch run.json)" -F per_page=50 > runs.json
+          later=$(jq -r --slurpfile r run.json '.workflow_runs[]
+            | select(.run_number > $r[0].run_number and .head_repository.full_name == $r[0].head_repository.full_name)
+            | "\(.id) \(.head_sha[0:10])"' runs.json | head -1)
+          if [ -n "$later" ]; then
+            echo "superseded: not rerun (later run $later; this run is for $(jq -r '.head_sha[0:10]' run.json))"
+            exit 0
+          fi
+          if [ "$DRY" = true ]; then
+            echo "every failed job ran no step: would rerun them (dry)"
+            echo "(the event trigger also requires conclusion failure on attempt 1; this run: $(jq -r '"\(.conclusion), attempt \(.run_attempt)"' run.json))"
             exit 0
           fi
           echo "every failed job ran no step: rerunning them"
