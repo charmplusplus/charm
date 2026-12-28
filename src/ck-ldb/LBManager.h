@@ -410,6 +410,7 @@ class LBManager : public CBase_LBManager
     std::vector<char> keep;  // empty: every PE stays
     int postponements = 0;
     bool givesUp = false;  // the request has a give-up time
+    bool expired = false;  // ... which passed in its rescale point
     bool drops() const { return std::count(keep.begin(), keep.end(), 0) > 0; }
   };
   RescaleRequest rescale_pending, rescale_in_point;
@@ -521,6 +522,7 @@ class LBManager : public CBase_LBManager
   {
     int values[kRescaleValues];
     int leftPe;  // this PE if kRescaleLeft is nonzero, else INT_MAX
+    int singletonPe;  // the highest PE with a singleton chare, or the id of one; -1: none
     char left[160];
   };
   // At the end of a step that carries a request: CkSectionsSend, if it removes PEs.

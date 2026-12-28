@@ -103,6 +103,7 @@ static CkReductionMsg* rescaleStepReduce(int n, CkReductionMsg** msgs)
   {
     const auto& d = *(const LBManager::RescaleStepData*)msgs[i]->getData();
     for (int k = 0; k < LBManager::kRescaleValues; k++) r.values[k] += d.values[k];
+    r.singletonPe = std::max(r.singletonPe, d.singletonPe);
     if (d.leftPe < r.leftPe)
     {
       r.leftPe = d.leftPe;

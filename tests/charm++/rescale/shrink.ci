@@ -10,6 +10,7 @@ mainmodule shrink {
   readonly CProxy_Slot slots;
   readonly int numCells;
   readonly bool startup;
+  readonly bool loops;
   readonly bool setClientOften;
   readonly bool cross;
   readonly bool copies;

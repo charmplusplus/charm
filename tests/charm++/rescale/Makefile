@@ -22,10 +22,10 @@ lbrescale.o: lbrescale.C lbrescale.decl.h
 	$(CHARMC) -c $<
 
 shrink: shrink.o
-	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast -module CkLoop
 
 shrink_traced: shrink.o
-	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast -tracemode projections
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast -module CkLoop -tracemode projections
 
 shrink.decl.h shrink.def.h: shrink.ci
 	$(CHARMC) $<
@@ -303,7 +303,7 @@ LB_EMPTIED = lbrescale: PE 2 was empty after step 0, which carried out its reque
 LB_EMPTIED_AT = lbrescale: PE 2 was empty after step $(1), which carried out its request
 LB_READYLATE = Warning: rescale request 1 postponed at LB step 0 (1 of 10): 7 moves off an unavailable PE had not left (ReadyMigrate(false)
 # The P54 refusal at step $(1), $(2) elements in all, naming Cell(8) on PE 2.
-lb_pinned = $(LB_REFUSED)at step $(1), an element or singleton chare is on a PE that is unavailable at the step ($(2) in all): Cell(8) of array [0-9]* on PE 2, which is not migratable \[combo P54\]
+lb_pinned = $(LB_REFUSED)at step $(1), an element is on a PE that is unavailable at the step ($(2) in all): Cell(8) of array [0-9]* on PE 2, which is not migratable \[combo P54\]
 COMMA := ,
 EXPAND_OPTS = +balancer GreedyRefineCentralLB
 SHRINK_OPTS = +rescalable $(EXPAND_OPTS)
@@ -484,7 +484,10 @@ ifneq ($(TRACED),)
 endif
 	$(call shrinks,3,-fixed 1 $(SHRINK_OPTS),3)
 	$(call shrinkaborts,3,2 $(SHRINK_OPTS) +LBCentPE 2,request 1: the request removes PE 2$(COMMA) where the central balancer runs (+LBCentPE) \[combo P26\])
-	$(call shrinks,4,-chare=3 1 $(SHRINK_OPTS),3)
+	$(call shrinks,4,-chare=3 1 $(SHRINK_OPTS),4)
+	$(call shrinks,4,-chare=1 3 $(SHRINK_OPTS),3)
+	$(call shrinks,4,-ckloop 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,1 $(SHRINK_OPTS) +balancer GreedyCentralLB,2)
 	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
 	$(call shrinks,6,1$(COMMA)2 1 $(SHRINK_OPTS),3)
 	$(call shrinks,4,1$(COMMA)2$(COMMA)3 $(SHRINK_OPTS),1)
@@ -514,6 +517,7 @@ endif
 	$(call expands,4,2,1$(COMMA)2:2 $(EXPAND_OPTS),4)
 	$(call expands,2,2,:2 +balancer GreedyCentralLB,4)
 	$(call expands,2,2,:1 :1 $(EXPAND_OPTS) +balancer GreedyCentralLB,4)
+	$(call expands,2,1,-ckloop :1 $(EXPAND_OPTS),3)
 	$(call expands,2,2,-next :2 1 $(EXPAND_OPTS),3)
 	$(call expands,4,2,-startup :2 $(EXPAND_OPTS),6)
 endif

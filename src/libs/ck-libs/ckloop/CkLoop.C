@@ -6,6 +6,7 @@
 
 #if !USE_CONVERSE_NOTIFICATION
 #include "qd.h"
+#include "ckrescale.h"
 #endif
 
 #if CMK_NODE_QUEUE_AVAILABLE
@@ -154,6 +155,9 @@ void FuncCkLoop::init(int mode_, int numThreads_) {
   traceRegisterUserEvent("ckloop finish signal",CKLOOP_FINISH_SIGNAL_EVENTID);
 
   mode = mode_;
+  // The caller runs every chunk of a one-PE process. A helper is a singleton chare,
+  // with which a rescale that removes PEs is refused.
+  if (mode == CKLOOP_USECHARM && CkMyNodeSize() == 1 && CkRescalable()) mode = CKLOOP_NOOP;
   loop_info_inited_lock = CmiCreateLock();
 
   CmiAssert(globalCkLoop==NULL);
@@ -182,6 +186,10 @@ void FuncCkLoop::init(int mode_, int numThreads_) {
       pthdLoop = new CurLoopInfo(FuncCkLoop::MAX_CHUNKS);
       mainHelper = this;
       createPThreads();
+  } else {
+      helperPtr = NULL;
+      numHelpers = CkMyNodeSize();
+      schedPolicy = CKLOOP_LIST;
   }
 }
 
@@ -493,6 +501,7 @@ CkPrintf("ptr %d\n", (long) notifyMsg->ptr);
 }
 
 void FuncCkLoop::destroyHelpers() {
+  if (helperPtr == NULL) return;
   int pe = CmiMyRank()+1;
   for (int i = 0; i < numHelpers; i++) {
     if (pe >= CmiMyNodeSize()) pe -= CmiMyNodeSize();

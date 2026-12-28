@@ -1818,6 +1818,7 @@ void LBManager::rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer,
                         : 0;
   v[kRescaleBuffered] = (int)buffered;
   d->leftPe = v[kRescaleLeft] > 0 ? CkMyPe() : INT_MAX;
+  d->singletonPe = CkLocalSingletons() > 0 ? CkMyPe() : -1;
 }
 
 // The reason a request is refused, or nullptr: from what PE 0 knows by itself,
@@ -2006,8 +2007,7 @@ void LBManager::RescaleAnnounced(int seq, std::vector<char> keep)
 void LBManager::rescaleGiveUp(int seq)
 {
   if (rescale_in_point.seq == seq)
-    // Look again after the rescale point, which carries it out or postpones it.
-    CcdCallFnAfter(rescaleGiveUpFn, (void*)(intptr_t)seq, 10);
+    rescale_in_point.expired = true;  // rescalePointDone looks
   else if (rescale_pending.seq == seq)
   {
     RescaleRequest r = std::move(rescale_pending);
@@ -2115,12 +2115,27 @@ bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* 
     *finished = r.seq;
     rescaleRefused(r);
     rescaleReply(r.reply, CK_RESCALE_REFUSED, r.seq, step, r.postponements,
-                 "%s, an element or singleton chare is on a PE that is unavailable at the step "
+                 "%s, an element is on a PE that is unavailable at the step "
                  "(%d in all): %s "
                  "[combo P54]: the PEs that a request drops must be "
                  "empty after the step; make those elements migratable (setMigratable) and "
                  "balance with +balancer GreedyRefineCentralLB, or keep their PEs",
                  when, v[kRescaleLeft], d.left);
+    return false;
+  }
+  const auto& keep = rescale_pending.keep;
+  const int firstLeaving = std::find(keep.begin(), keep.end(), 0) - keep.begin();
+  if (rescale_pending.drops() && d.singletonPe >= firstLeaving)
+  {
+    RescaleRequest r = std::move(rescale_pending);
+    rescale_pending = RescaleRequest();
+    *finished = r.seq;
+    rescaleRefused(r);
+    rescaleReply(r.reply, CK_RESCALE_REFUSED, r.seq, step, r.postponements,
+                 "%s, PE %d has a singleton chare, or the id of one, and the request removes that "
+                 "PE or changes its number (PE %d is the first that it removes) [combo P73]: create "
+                 "singleton chares on PE 0 or below the PEs that are removed, or use an array",
+                 when, d.singletonPe, firstLeaving);
     return false;
   }
   rescale_in_point = std::move(rescale_pending);
@@ -2226,9 +2241,13 @@ int LBManager::rescalePointDone(int outcome, int step)
                  "postponed at step %d and superseded by request %d", step, rescale_pending.seq);
     return 0;
   }
+  const int expired = r.expired ? r.seq : 0;
   rescale_pending = std::move(r);
-  return rescalePostpone(step, "the check at the rescale point (the \"Reconverse> Warning\" "
-                         "line printed before this one names the open entry)", kRemedyVote);
+  const int finished =
+      rescalePostpone(step, "the check at the rescale point (the \"Reconverse> Warning\" "
+                      "line printed before this one names the open entry)", kRemedyVote);
+  if (expired != 0) rescaleGiveUp(expired);
+  return finished;
 }
 
 int CkRescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply,
