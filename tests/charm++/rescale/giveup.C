@@ -13,6 +13,8 @@
  *             has a contribution open (start with +rescale_max_postponements 1:
  *             the request must not be refused).
  *   refused   as nostep, with a request that is refused at once.
+ *   step      the step refuses the request: the program has a section of a group.
+ *             The restarted run has none, and removes its last PE.
  *   second    a request without a give-up time removes the last PE; then as nostep.
  *   intime    the request can be carried out at every second iteration.
  *   replaced  a request that is refused and one that is pending, both with a
@@ -26,8 +28,10 @@
  * when it was neither carried out nor replaced. A restarted run checks the
  * Cells and goes on for a few iterations, with a step.
  */
+#include <cstring>
 #include <string>
 #include <vector>
+#include "ckmulticast.h"
 #include "giveup.decl.h"
 
 /*readonly*/ CProxy_Main mainProxy;
@@ -42,6 +46,7 @@ class Main : public CBase_Main {
   int it = 0, last = 0;  // last: the iteration that ends a restarted run
   int seq = 0, outcome = 0, expiredSeq = 0, requests = 0, startPes = 0;
   int stepEvery = 2;  // a load balancing step at every such iteration; 0: none
+  CProxySection_Member section;  // mode step
   bool restarted = false, waitOver = false, lastLeft = false, otherDone = false;
 
   void request(int target, const std::vector<char> &keep, double giveUp) {
@@ -76,6 +81,13 @@ class Main : public CBase_Main {
     if (mode == "nostep" || mode == "refused" || mode == "other") stepEvery = 0;
     if (mode == "held") stepEvery = 1;
     cells = CProxy_Cell::ckNew(CELLS);
+    if (mode == "step") {
+      std::vector<int> pes(CkNumPes());
+      for (int pe = 0; pe < CkNumPes(); pe++) pes[pe] = pe;
+      const CkGroupID members = CProxy_Member::ckNew();
+      section = CProxySection_Member(members, pes.data(), CkNumPes());
+      section.ckSectionDelegate(CProxy_CkMulticastMgr(CProxy_CkMulticastMgr::ckNew()).ckLocalBranch());
+    }
     if (mode == "held") {
       CProxy_Hole holes = CProxy_Hole::ckNew();
       holes.doneInserting();
@@ -138,8 +150,12 @@ class Main : public CBase_Main {
       return;
     }
     outcome = r.outcome;
+    if (mode == "step" && !restarted &&
+        (outcome != CK_RESCALE_REFUSED || !strstr(r.text, "[combo P49]")))
+      CkAbort("giveup: the request was not refused for the section\n");
     const bool first = mode == "second" && r.seq == 1;
-    const int expected = mode == "refused" || mode == "other" ? CK_RESCALE_REFUSED
+    const int expected = restarted ? CK_RESCALE_CARRIED_OUT
+                         : mode == "refused" || mode == "other" || mode == "step" ? CK_RESCALE_REFUSED
                          : first || mode == "replaced" ? CK_RESCALE_CARRIED_OUT
                          : mode == "intime" && outcome == CK_RESCALE_CARRIED_OUT
                              ? CK_RESCALE_CARRIED_OUT  // or expired, on a slow machine
@@ -169,9 +185,15 @@ class Main : public CBase_Main {
     const CmiInt8 want = (CmiInt8)it * CELLS + CELLS * (CELLS - 1) / 2;
     if (s != want)
       CkAbort("giveup: iteration %d: sum %lld, expected %lld\n", it, (long long)s, (long long)want);
-    if (restarted && it == last) {
+    if (restarted && it >= last && (mode != "step" || outcome != 0)) {
+      if (mode == "step" && CkNumPes() != startPes - 1) CkAbort("giveup: %d PEs\n", CkNumPes());
       CkPrintf("giveup: PASSED after the restart, %d PEs\n", CkNumPes());
       CkExit();
+      return;
+    }
+    if (restarted) {
+      if (it > last + 60) CkAbort("giveup: no reply after the restart\n");
+      next();
       return;
     }
     if (lastLeft) {
@@ -217,6 +239,7 @@ class Main : public CBase_Main {
   // Also called at the restart, with no status.
   void written(CkCheckpointStatusMsg *m) {
     if (restarted) {
+      if (mode == "step") requestLast(0);
       next();
       return;
     }
@@ -251,6 +274,12 @@ class Cell : public CBase_Cell {
   void ResumeFromSync() {
     if (!withhold || thisIndex == 0) give();
   }
+};
+
+class Member : public CBase_Member {
+ public:
+  Member() {}
+  Member(CkMigrateMessage *m) : CBase_Member(m) {}
 };
 
 class Hole : public CBase_Hole {

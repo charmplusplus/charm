@@ -416,6 +416,11 @@ ifneq ($(TESTRUN_PROCS),2)
 	$(call gives_up_and_restarts,3,nostep,3,2)
 	$(call gives_up_and_restarts,3,postponed +rescale_max_postponements 1,3,2)
 	$(call gives_up_and_restarts,3,second,2,1)
+	@# refused at the step; the restarted run, in as many processes, removes a PE
+	@rm -rf giveup.ckpt
+	$(call gives_up,3,step giveup.ckpt,giveup: checkpoint written$(COMMA) 3 PEs)
+	$(call gives_up,3,+restart giveup.ckpt,giveup: PASSED after the restart$(COMMA) 2 PEs)
+	@rm -rf giveup.ckpt
 	$(call gives_up,3,intime,giveup: PASSED)
 	$(call gives_up,3,replaced,giveup: PASSED$(COMMA) 3 requests$(COMMA) 2 PEs)
 	$(call gives_up,3,other,giveup: PASSED$(COMMA) 2 requests$(COMMA) 2 PEs)

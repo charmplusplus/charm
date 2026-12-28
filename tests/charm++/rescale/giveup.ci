@@ -1,4 +1,5 @@
 mainmodule giveup {
+  extern module CkMulticast;
   readonly CProxy_Main mainProxy;
   readonly CProxy_Cell cells;
   readonly bool withhold;
@@ -15,6 +16,9 @@ mainmodule giveup {
   array [1D] Cell {
     entry Cell();
     entry void step(int it, bool balance);
+  };
+  group [migratable] Member {
+    entry Member();
   };
   array [1D] Hole {
     entry Hole();
