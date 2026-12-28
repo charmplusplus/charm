@@ -1569,10 +1569,10 @@ and `release_in_pup` in both modes, and `destroy_in_pup_migrateme`, a
 (it owns no device region, M94 msgDeviceRefused). `CkPersistentBeforeMigrate` refuses a migration outside a
 blocking step only for a record with direct attachments (`handles`) or one
 that owns live regions or counters and is not a `msgOwner`; the refusal
-names its cell (`asyncCell`, from the destination PE and the arrays that
-did not join: P3 when the balancer did not order the move or ordered it to
-another PE, M24 under `+LBAsync` or `AtSync(0)`, M40 when an element or a
-bound element did not join the step) and, without the option, names it as the remedy
+names the three cells it covers, `[combo P3/M24/M40]` (P3: `migrateMe` or
+`ckMigrate`; M24: `+LBAsync`, `AtSync(0)` or `AtSyncStart(0)`; M40: the
+element did not join the step; a bound element that did not join has its own
+abort, `[combo M40]`, which names it) and, without the option, names it as the remedy
 (`msgRemedy`; under the option it says that direct attachments are not covered). `CkPersistentPack` lets such a record be packed outside a
 step (`packsAsync` counts it). `hasOtherOrigins` and `askedOrigins` skip a
 `msgOwner`'s records, and `sendUpdates` pairs its regions with their

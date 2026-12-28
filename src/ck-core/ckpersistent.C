@@ -3531,25 +3531,6 @@ int CkPersistentLiveCount() {
 
 namespace {
 
-// Which migration to toPe outside a blocking step this is, as a cell id of
-// the feature matrix (doc/internals/feature-combinations.md): one the
-// balancer did not order, or to another PE than the one it ordered
-// (migrateMe, ckMigrate: P3), an asynchronous step (+LBAsync, AtSync(0),
-// AtSyncStart(0): M24), or a step the element or a bound element did not
-// join (AtSync by one element, nAbsent > 0: M40).
-const char* asyncCell(CkLocRec* rec, int toPe, int nAbsent) {
-#if CMK_LBDB_ON
-  if (!rec->isLBOrderedMigrate() || rec->lbOrderedTo != toPe) return "P3";
-  if (_lb_args.lbAsync() || rec->lbOrderedAsync) return "M24";
-  return nAbsent > 0 ? "M40" : "M24";
-#else
-  (void)rec;
-  (void)toPe;
-  (void)nAbsent;
-  return "P3";
-#endif
-}
-
 // The remedy +region_messages offers a record that a migration outside a
 // step refuses, or why it does not: under the option an array element owns
 // no device region (M94), so only direct attachments are refused.
@@ -3572,7 +3553,7 @@ const char* msgRemedy() {
 // transfers, actions and rounds in progress (Step holds); emigrate defers the
 // migration while the element has holds and calls this again when the last is
 // released.
-void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* absent, int nAbsent) {
+void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, int nAbsent) {
   for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
     if (po->handles == 0 && (po->live == 0 || msgOwner(po))) continue;
     char b[96], o[96];
@@ -3597,10 +3578,10 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* 
     if (!atSync)
       CkAbort("Migration of %s, which owns %d regions or counters not yet destroyed and holds %d attachments: "
               "such an element migrates only at a load-balancing step it joined with AtSync() (not AtSync(0), "
-              "AtSyncStart(0) or +LBAsync) [combo %s]. For migrateMe, ckMigrate or an asynchronous step, destroy "
-              "them first (wait for the destroy callbacks of its regions and counters and of those whose targets "
-              "it holds), and set them up again after the migration.%s\n",
-              describe(po->self, b, sizeof(b)), po->live, po->handles, asyncCell(rec, toPe, nAbsent), msgRemedy());
+              "AtSyncStart(0) or +LBAsync) [combo P3/M24/M40]. For migrateMe, ckMigrate or an asynchronous step, "
+              "destroy them first (wait for the destroy callbacks of its regions and counters and of those whose "
+              "targets it holds), and set them up again after the migration.%s\n",
+              describe(po->self, b, sizeof(b)), po->live, po->handles, msgRemedy());
   }
   if (!atSync && !g_messages) return;
   // At the step, transfers, actions and rounds in progress, and an owner's
@@ -3633,9 +3614,11 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* 
 // counter goes), and its entries travel with it unattached
 // (CkPersistentPupElement). True when the arrival must wait for its origins'
 // acknowledgements before the balancer counts it.
-bool CkPersistentPack(CkLocRec* rec, bool atSync, int toPe, int nAbsent) {
+bool CkPersistentPack(CkLocRec* rec, bool atSync) {
   bool hold = false;
-  const char* cell = atSync ? "M4" : asyncCell(rec, toPe, nAbsent);
+  // outside a step: migrateMe or ckMigrate (P3), an asynchronous step (M24),
+  // a step the element or a bound element did not join (M40)
+  const char* cell = atSync ? "M4" : "P3/M24/M40";
   for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
     char b[96];
     if (!atSync && (po->handles > 0 || (po->live > 0 && !msgOwner(po))))

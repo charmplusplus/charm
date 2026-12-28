@@ -159,8 +159,8 @@ region_pairs.o: region_pairs.C region_pairs.decl.h
 	$(CHARMC) -c region_pairs.C
 
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
-ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
-MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
+ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate.*\[combo P3/M24/M40\]
+MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync().*\[combo P3/M24/M40\]
 # a load-balancing step that moves every element (TreeLB's RotateLB); every
 # load-balancing step resumes every PE together by default, so no object uses
 # an owner's targets before its origins have the new access
@@ -196,7 +196,7 @@ PUP_ARRIVING_MSG = $(MSG_PUP_ARRIVING_MSG)
 endif
 READY_OFF_MSG = ReadyMigrate(false) called by an element of array [0-9]* element (0) between its AtSync and its ResumeFromSync
 NOT_READY_MSG = and ResumeFromSync) and before its new access came
-BOUND_ABSENT_MSG = bound to it, did not join the step with a blocking AtSync
+BOUND_ABSENT_MSG = bound to it, did not join the step with a blocking AtSync.*\[combo M40\]
 DELETE_ARRIVING_MSG = an owner is not deleted between its arrival at the step and its ResumeFromSync
 DEFERRED_NEVER_MSG = destroy(s) of regions or counters of array [0-9]* element (0), whose array was destroyed, have waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 

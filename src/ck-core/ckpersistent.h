@@ -426,10 +426,10 @@ void CkPersistentInit(char** argv);
 // an origin with no attachment, at any time. At such a step, or for such a
 // migration outside one, raises a migration hold of rec while the element has
 // transfers, actions, rounds, gets or (outside a step) a destroy in progress
-// (emigrate then defers the migration). toPe: the destination, which names
-// the refusal's cell. absent: the arrays whose element of rec did not join the
-// step with a blocking AtSync, when that is why atSync is false.
-void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* absent = nullptr, int nAbsent = 0);
+// (emigrate then defers the migration). absent: the arrays whose element of
+// rec did not join the step with a blocking AtSync, when that is why atSync is
+// false.
+void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent = nullptr, int nAbsent = 0);
 // The number of regions and counters not yet destroyed, of attachments
 // (targets) held and of destroys in progress, of the objects on this PE; a
 // rescale request is refused while it is not 0 on some PE.
@@ -438,11 +438,10 @@ int CkPersistentLiveCount();
 // Converse regions and counters end (CmiCounterMove keeps the counters'
 // state for the pack), the element's attachments are detached; aborts for an
 // owner with a destroy in progress, and for a transfer, round or action that
-// began in ckAboutToMigrate, after CkPersistentBeforeMigrate's hold. toPe and
-// nAbsent as for CkPersistentBeforeMigrate (the cell an abort names). True when the arrival is to be
+// began in ckAboutToMigrate, after CkPersistentBeforeMigrate's hold. True when the arrival is to be
 // reported to the balancer only once the owner's origins have acknowledged
 // their access updates (CkLocRec::arrivalReportHeld).
-bool CkPersistentPack(CkLocRec* rec, bool atSync, int toPe, int nAbsent);
+bool CkPersistentPack(CkLocRec* rec, bool atSync);
 // CkLocMgr::immigrate, after the element's pup, before ckJustMigrated: an
 // owner's regions and counters are all here (and regions of user memory
 // reopened), or it aborts; its origin objects get their access updates, and
