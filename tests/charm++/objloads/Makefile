@@ -26,13 +26,21 @@ client: client.C
 	$(CHARMC) -seq -o client client.C -lccs-client
 
 # 4 arrays x 8 elements, running 12 s; the client connects after 3 s.
+# The client runs here. Under a launcher (a site run inside a batch
+# allocation) the server may be on another node, so the client then uses the
+# address the server prints ("ccs: Server IP = ...").
 test: all
-	$(call run, ./objloads ++server ++server-port 12345 +p2 8 12) & pid=$$!; \
-	sleep 3; ./client localhost 12345 32; status=$$?; wait $$pid; exit $$status
+	$(call run, ./objloads ++server ++server-port 12345 +p2 8 12) > server.out 2>&1 & pid=$$!; \
+	sleep 3; host=localhost; \
+	if [ -n "$$TESTRUN_LAUNCHER" ]; then \
+	  h=$$(sed -n 's/.*Server IP = \([0-9.][0-9.]*\),.*/\1/p' server.out | head -1); \
+	  [ -n "$$h" ] && host=$$h; \
+	fi; \
+	./client $$host 12345 32; status=$$?; wait $$pid; cat server.out; exit $$status
 endif
 
 # SMP builds run `make smptest` after `test`; nothing extra to run here.
 smptest: all
 
 clean:
-	rm -f *.decl.h *.def.h *.o objloads client charmrun *.log *.sts *.util.sts
+	rm -f *.decl.h *.def.h *.o objloads client charmrun *.log *.sts *.util.sts server.out
