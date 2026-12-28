@@ -3958,7 +3958,12 @@ The detailed APIs of these two methods are described as follows:
 	     (:numref:`dynamic_insertion`). Insertions and/or deletions may begin again after
 	     load balancing is complete (i.e. ``ResumeFromSync()`` is called for
 	     an object on the given PE for insertions or for the object in
-	     question for deletions). From ``ResumeFromSync()``, insert only
+	     question for deletions). Inside its ``ResumeFromSync()``, delete
+	     an element with a message, ``thisProxy[thisIndex].ckDestroy()`` or
+	     ``ckDestroyLater()``: an element migrated or destroyed directly
+	     while its own ``ResumeFromSync()`` runs (``ckMigrate()``,
+	     ``ckDestroy()``) aborts naming ``[combo M129]``; move it from a
+	     later entry method. From ``ResumeFromSync()``, insert only
 	     onto the element's own PE, which has resumed the step, or onto
 	     another PE after the program's own synchronization, such as a
 	     reduction after ``ResumeFromSync()``: another PE may still be in
@@ -4160,12 +4165,14 @@ Below are the descriptions about the compiler and runtime options:
        used Charm++ built-in load balancers. This set includes the
        following commonly used load balancers: *TreeLB (usable with
        Greedy, GreedyRefine, RefineA, RefineB, Dummy, Random, and
-       Rotate), DistributedLB and DiffusionLB*.
+       Rotate), GreedyCentralLB, GreedyRefineCentralLB,
+       GreedyRefineCentralGPULB, MetisLB, RecBipartLB, DistributedLB
+       and DiffusionLB*.
 
    - | *-module EveryLB*
      | links a special module EveryLB which includes all Charm++ load
-       balancers built by default. This set includes everything
-       specified in CommonLBs plus *MetisLB and RecBipartLB*.
+       balancers built by default: at present the same set as
+       CommonLBs.
 
    - | *-balancer MetisLB*
      | links the given load balancer *and activates* it for use at
@@ -4332,10 +4339,15 @@ Below are the descriptions about the compiler and runtime options:
       | This option turns off load balancing instrumentation of both CPU
         and communication usage at startup time.
 
-   -  | *+LBCommOff*
-      | This option turns off load balancing instrumentation of
-        communication at startup time. The instrument of CPU usage is
-        left on.
+   -  | *+LBCommOn*
+      | This option turns on the recording of communication between
+        objects, which costs a little on every send to an array element.
+        It is off by default. The balancers that use the communication
+        graph turn it on themselves: MetisLB, RecBipartLB and, with
+        several processes, DiffusionLB; so do *+LBDump* and
+        *+MetaLBModelDir*. Give this option for a balancer of your own
+        that reads the graph and does not call ``LBTurnCommOn()`` in its
+        constructors.
 
 .. _seedlb:
 
@@ -10137,6 +10149,15 @@ the programmer should write a PUP routine for the mainchares and
 declare them as ``[migratable]`` in the .ci file, just as in the case
 of group and nodegroup.
 
+A group that is not ``[migratable]`` and was deleted on every PE before
+the checkpoint is skipped, and the restart does not create it. CkIO
+deletes such a group of its own when a read session is closed
+(``Ck::IO::closeReadSession``), and the session's callback may arrive
+before every PE has deleted it: start a checkpoint after a closed read
+session at quiescence, or a PE that still has the group aborts with
+``(Node)Group ... needs a migration constructor and PUP'er routine for
+restart``. CkIO files must also be closed before a checkpoint.
+
 Variables marked as readonly are automatically checkpointed and
 restored by the runtime system, so user PUP routines do not need to
 explicitly handle them.
@@ -10402,10 +10423,17 @@ Preconditions:
   with elements). Creating an array bound to an existing one
   (``CkArrayOptions::bindTo``) with elements counts as insertion, even
   though its elements join the location records of the existing array's
-  elements. The runtime counts both and aborts a rollback after
+  elements. Destroying a whole array with elements
+  (``CProxy_CkArray(a.ckGetArrayID()).ckDestroy()``) counts as deletion,
+  also when another array bound to it keeps its elements' location
+  records. The runtime counts both and aborts a rollback after
   either with the message ``CharmFT> rollback refused: N array elements
   inserted on PE p since the last in-memory checkpoint`` or ``... deleted
-  on PE p ...``.
+  on PE p ...``. An array destroyed before the checkpoint is supported
+  when it is destroyed on every PE before the checkpoint starts (start
+  the checkpoint at quiescence after ``ckDestroy``, for example); a PE
+  that writes its elements into the checkpoint before it destroys them
+  refuses the rollback as above.
 - The program must have stopped its own message traffic. The rollback
   starts only when the runtime detects quiescence (see
   :numref:`sec:qd`), so a program that keeps sending messages delays it
@@ -12440,8 +12468,10 @@ it is when they ask.
   hold such targets is not destroyed there.
   A destroy or deletion that another object asks for (by a message to the
   owner) while the owner is between its arrival and its ``ResumeFromSync``
-  must be deferred by the owner: for example, set a flag in the entry method
-  and call ``destroy`` or ``ckDestroy`` in ``ResumeFromSync``.
+  must be deferred by the owner: for example, set a flag in the entry method,
+  then call ``destroy`` in ``ResumeFromSync``, or send the owner's deletion
+  from there as a message, ``thisProxy[thisIndex].ckDestroy()`` (a direct
+  ``ckDestroy`` inside ``ResumeFromSync`` aborts, ``[combo M129]``).
   In ``ckAboutToMigrate`` a ``destroy``, a transfer still in flight when the
   element is packed, or a transfer that completes a round, aborts the
   migration: the load-balancing step has checked for work in progress before

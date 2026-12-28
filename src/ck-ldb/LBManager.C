@@ -197,6 +197,10 @@ LBMgrInit::LBMgrInit(CkArgMsg* m)
     }
   }
 
+  // After the balancers: the ones that use the communication graph turn it on.
+  if (_lb_args.traceComm() == 0 && !quietModeRequested)
+    CkPrintf("CharmLB> Load balancing instrumentation for communication is off.\n");
+
   // +LBEvacuateOnly: only GreedyRefineCentralLB reads it.
   if (_lb_args.evacuateOnly())
   {
@@ -540,6 +544,10 @@ void _loadbalancerInit()
   // turn instrumentation of communication on at startup
   _lb_args.traceComm() = CmiGetArgFlagDesc(
     argv, "+LBCommOn", "Turn load balancer instrumentation of communication on");
+  // Two users of the communication data besides the balancers: MetaBalancer's
+  // model takes features from it, and +LBDump writes it for any balancer to read.
+  if ((_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr) || _lb_dump_activated)
+    _lb_args.traceComm() = true;
 
   // +LBCommOff is deprecated as instrumentation of communication is off by default
   bool lbcommOff = CmiGetArgFlagDesc(
@@ -741,9 +749,6 @@ void LBManager::init(void)
     CcsRegisterHandler("LBObjLoads", (CmiHandler)LBObjLoadsCcsHandler);
     rescaleCcsInit();
   }
-
-  if (CkMyPe()==0 && _lb_args.traceComm() == 0 && !quietModeRequested)
-      CkPrintf("CharmLB> Load balancing instrumentation for communication is off.\n");
 
   if (_lb_args.lbperiod() > 0.0)
   {

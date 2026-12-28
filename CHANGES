@@ -209,14 +209,34 @@ Since beta1:
   (an array with no bound arrays left), destroyed on a PE during a
   load-balancing step there or before its doneInserting() reached the
   PE, no longer leaves that PE's AtSync barrier off, which hung every
-  later step (test: load_balancing/array_destroy).
+  later step (test: load_balancing/array_destroy). Under a balancer
+  that holds no registration through a step (TreeLB, HybridBaseLB), a
+  PE that lost its last such registration during a step, by that
+  destruction or by an array created bound to its arrays, fires the
+  next step after its resume when that step's kick reached it, or an
+  element joined it there, during the step; before, it never fired
+  it, and the step hung (test: load_balancing/resume_recheck). An
+  element migrated or destroyed directly while its own ResumeFromSync
+  runs (ckMigrate, ckEmigrate, ckDestroy, or Charm.jl's migrate and
+  Charm.finish in Charm.resume) aborts with a message that names
+  thisProxy[thisIndex].ckDestroy() and ckDestroyLater(), messages, as
+  the way to delete it there; before, the barrier's resume of the PE's
+  other elements could read freed memory and crash (test:
+  load_balancing/resume_direct_move).
 
 - Fixed, checkpoint: PEs that write later keep the directory name
   (#4324); a disk checkpoint waits for a zero-copy migration's gets
   (#4351); a message to a mainchare or singleton chare that a restart
   did not restore aborts with a message (#4475); a restart no longer
   crashes when a mainchare's migration constructor creates a singleton
-  chare, as ChaNGa's does (#4593).
+  chare, as ChaNGa's does (#4593). With the syncft build option, an
+  in-memory checkpoint or rollback after a whole array was destroyed no
+  longer crashes, and a rollback after a bound array was destroyed whole
+  is refused as a deletion, as other deletions are (it crashed); each
+  refusal of a rollback names its remedy, a new in-memory checkpoint
+  after the change. A disk checkpoint after a group without a migration
+  constructor was deleted on every PE, as CkIO deletes one when a read
+  session is closed, no longer aborts.
 
 - Fixed, arrays and groups: reductions after out-of-order inactive
   messages and after insertion (#4476, #4479); a multicast tree freed
