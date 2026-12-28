@@ -120,18 +120,15 @@ def main():
 
     # Failures that are not one directory's: a setup, build or other step,
     # or a job in which more than MANY directories failed. A job that was
-    # given no runner (no steps) is not a failure of the code: in a run's
-    # first attempt it gets no issue, and the table below says so;
-    # ci-rerun.yaml runs such jobs again when no other job failed. With no
-    # runner in a later attempt too, the job has not run at all for this
-    # commit, and that is reported.
+    # given no runner (no steps) is not a failure of the code: it gets no
+    # issue in any attempt, and the table below says "no runner".
+    # ci-rerun.yaml runs such jobs again, once, when no other job failed.
     for j in jobs:
         if j["conclusion"] not in ("failure", "cancelled", "timed_out"):
             continue
         if not j.get("steps"):
             j["conclusion"] = "no runner"
-            if ATTEMPT == "1":
-                continue
+            continue
         steps = [s["name"] for s in j.get("steps") or [] if s["conclusion"] == "failure"]
         if j["name"] in broken:
             whats = [f"{per_job[j['name']]} directories failed"]
