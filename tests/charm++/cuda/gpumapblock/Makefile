@@ -51,6 +51,15 @@ dpp = $(if $(GPUS),-dpp $$(( ($(1)) < 1 ? 1 : (($(1)) > $(2) ? $(2) : ($(1))) ))
 RUN2 = TESTRUN_PROCS=2
 RUN1 = TESTRUN_PROCS=1
 PASS = grep -q "gpumapblock PASS"
+# A run of two processes under +gpushm: with two or more devices per process it
+# must stop at startup with the [combo M130] refusal, with one it must pass.
+# $(1) is the arguments, $(2) and $(3) the devices per process and their cap as
+# for dpp. With GPUS= the shape is unknown and either outcome is accepted.
+shmrow = $(RUN2) $(call run, ./$(TARGET) $(1) $(call dpp,$(2),$(3)) ) > $@.out 2>&1; rc=$$?; cat $@.out; \
+  d=$(if $(GPUS),$$(( ($(2)) < 1 ? 1 : (($(2)) > $(3) ? $(3) : ($(2))) )),0); \
+  if [ $$d -ge 2 ] || { [ $$d = 0 ] && [ $$rc != 0 ]; }; then \
+    test $$rc != 0 && grep -q "combo M130" $@.out; \
+  else test $$rc = 0 && $(PASS) $@.out; fi
 
 TESTS = test-block test-block-shm test-rr test-rr-shm test-block-shm-6 test-rr-shm-6 \
         test-nopeer test-1proc test-1proc-shm
@@ -58,28 +67,26 @@ test: all $(TESTS)
 .PHONY: test $(TESTS)
 
 # Two processes of 4 PEs. Without +gpushm each representative checks peer
-# access; with it, the slices, and IPC sends between every pair of PEs of the
-# two processes.
+# access. With +gpushm and one device per process, the slices and IPC sends
+# between every pair of PEs of the two processes; with two or more, the
+# [combo M130] refusal.
 test-block: all
 	$(RUN2) $(call run, ./$(TARGET) +p8 +gpumap block $(call dpp,$(GPUS)/2,4) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
 	$(PASS) $@.out
 test-block-shm: all
-	$(RUN2) $(call run, ./$(TARGET) +p8 +gpumap block +gpushm -shm $(call dpp,$(GPUS)/2,4) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
-	$(PASS) $@.out
+	$(call shmrow,+p8 +gpumap block +gpushm -shm,$(GPUS)/2,4)
 test-rr: all
 	$(RUN2) $(call run, ./$(TARGET) +p8 +gpumap roundrobin -rr $(call dpp,$(GPUS)/2,4) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
 	$(PASS) $@.out
 test-rr-shm: all
-	$(RUN2) $(call run, ./$(TARGET) +p8 +gpumap roundrobin +gpushm -rr -shm $(call dpp,$(GPUS)/2,4) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
-	$(PASS) $@.out
+	$(call shmrow,+p8 +gpumap roundrobin +gpushm -rr -shm,$(GPUS)/2,4)
 
-# Two processes of 3 PEs: with two devices per process, runs of 2 and 1 PEs.
+# Two processes of 3 PEs: with two devices per process, runs of 2 and 1 PEs,
+# which +gpushm refuses [combo M130].
 test-block-shm-6: all
-	$(RUN2) $(call run, ./$(TARGET) +p6 +gpumap block +gpushm -shm $(call dpp,$(GPUS)/2,3) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
-	$(PASS) $@.out
+	$(call shmrow,+p6 +gpumap block +gpushm -shm,$(GPUS)/2,3)
 test-rr-shm-6: all
-	$(RUN2) $(call run, ./$(TARGET) +p6 +gpumap roundrobin +gpushm -rr -shm $(call dpp,$(GPUS)/2,3) ) > $@.out 2>&1; rc=$$?; cat $@.out; test $$rc = 0
-	$(PASS) $@.out
+	$(call shmrow,+p6 +gpumap roundrobin +gpushm -rr -shm,$(GPUS)/2,3)
 
 # No peer access at startup: each of the representatives' enables must succeed.
 test-nopeer: all

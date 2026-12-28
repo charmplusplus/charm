@@ -743,15 +743,9 @@ void CkRdmaDeviceIssueRgets(envelope *env, Chare *recvObj, int numops, void **ar
             dest.cnt, hapiMemcpyDeviceToDevice, postStructs[i].hapi_stream));
 
       // 3. Record the IPC event the sender polls to decide when the block in
-      //    its device comm buffer (and the event pair) can be released. The
-      //    event belongs to the device this process's rank 0 opened it on;
-      //    where the record on this stream fails, finish the copy here
-      //    instead, and the sender's query of the event then reports complete.
-      if (hapiEventRecord(device_info.dst_event_pool[source.event_idx],
-            postStructs[i].hapi_stream) != hapiSuccess) {
-        (void)hapiGetLastError();
-        hapiCheck(hapiStreamSynchronize(postStructs[i].hapi_stream));
-      }
+      //    its device comm buffer (and the event pair) can be released
+      hapiCheck(hapiEventRecord(device_info.dst_event_pool[source.event_idx],
+            postStructs[i].hapi_stream));
 #endif
 
       // 4. Tell the sender, through shared memory, that step 3 has been issued
@@ -809,6 +803,7 @@ static int findFreeIpcEvent(DeviceManager* dm, const size_t comm_offset, int cpv
     csv_gpu_manager.device_count * CmiMyNodeRankLocal() + cpv_my_device_id;
   hapi_ipc_device_info& my_device_info =
     csv_gpu_manager.hapi_ipc_device_infos[my_device_index];
+  CmiEnforce(pool_start + pool_size <= (int)my_device_info.event_pool_flags.size());
 
   for (int i = pool_start; i < pool_start + pool_size; i++) {
     int& event_flag = my_device_info.event_pool_flags[i];

@@ -2238,6 +2238,14 @@ static void shmSetup() {
 
   hapiRequireEvenHosts("+gpushm");
 
+  const int procs_per_host = CmiNumNodes() / CmiNumPhysicalNodes();
+  if (hapi_map::gpushmMultiDevice(csv_gpu_manager.device_count, procs_per_host)) {
+    CmiAbort("HAPI> +gpushm with %d devices per process on a host that runs %d processes "
+             "[combo M130]: run one process per device on each host (as many processes per "
+             "host as devices, each process seeing all of them), or leave out +gpushm",
+             csv_gpu_manager.device_count, procs_per_host);
+  }
+
   // The processes on this host, in node order
   csv_gpu_manager.shm_host_nodes.clear();
   for (int n = 0; n < CmiNumNodes(); n++) {
@@ -2323,8 +2331,8 @@ static void shmOpen() {
   if (csv_gpu_manager.shm_file < 0) {
     CmiAbort("HAPI> +gpushm: process %d cannot open the segment /dev/shm/%s that this host's "
              "first process should have created (%s); the processes of this host computed "
-             "different names, from SLURM_JOB_ID=%s SLURM_STEP_ID=%s PMIX_NAMESPACE=%s "
-             "LCT_PMI_FILE_DIR=%s here", CmiMyNode(), csv_gpu_manager.shm_name.c_str(),
+             "different names, or another launch with the same name removed it; names come "
+             "from SLURM_JOB_ID=%s SLURM_STEP_ID=%s PMIX_NAMESPACE=%s LCT_PMI_FILE_DIR=%s here", CmiMyNode(), csv_gpu_manager.shm_name.c_str(),
              strerror(errno), env("SLURM_JOB_ID"), env("SLURM_STEP_ID"), env("PMIX_NAMESPACE"),
              env("LCT_PMI_FILE_DIR"));
   }
@@ -3411,6 +3419,7 @@ void hapiReclaimCommBlocks(DeviceManager* dm, bool all_pes) {
   const int slice = gm.hapi_ipc_event_pool_size_pe;
   const int begin = all_pes ? 0 : hapiIpcEventSlot() * slice;
   const int end = all_pes ? (int)info.event_pool_flags.size() : begin + slice;
+  CmiEnforce(end <= (int)info.event_pool_flags.size());
   hapi_ipc_event_shared* shared = (hapi_ipc_event_shared*)((char*)gm.shm_ptr
       + gm.shm_chunk_size * device_index + sizeof(hapiIpcMemHandle_t));
   for (int i = begin; i < end; i++) {

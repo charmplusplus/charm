@@ -11538,6 +11538,14 @@ of processes on its host do so. The same applies when a process sees another's
 GPU but that process's handles fail to open in it: buffers from that process
 reach it by RDMA.
 
+When a host runs two or more processes, ``+gpushm`` needs one device per
+process: a process that drives two or more devices (for example each of two
+processes of four PEs on a host with four GPUs) aborts at startup
+(``[combo M130]``). Run as many processes per host as devices, each seeing
+all of them (Slurm's ``--gpus-per-node``, not ``--gpus-per-task``), or leave
+out ``+gpushm``. A single process on a host may drive several devices under
+``+gpushm``.
+
 ``+gpushm`` is opt-in and its absence is silent: without the flag,
 same-node transfers go through the network interface like any other, and
 nothing says so. It is also not uniformly faster. Measured against the

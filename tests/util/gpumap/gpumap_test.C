@@ -193,6 +193,19 @@ static void testUnevenHosts() {
   CHECK(bad == 0);
 }
 
+// The expected-abort test of [combo M130], through the predicate the refusal
+// calls with devicesPerProcess's result and the host's process count.
+static void testGpushmMultiDevice() {
+  CHECK(gpushmMultiDevice(devicesPerProcess(4, 2, 4), 2));   // 2 x 4 PEs on 4 devices: 2 each
+  CHECK(gpushmMultiDevice(devicesPerProcess(8, 2, 8), 2));   // 2 processes on 8 devices: 4 each
+  CHECK(gpushmMultiDevice(devicesPerProcess(4, 2, 3), 2));   // 2 x 3 PEs on 4 devices
+  CHECK(!gpushmMultiDevice(devicesPerProcess(4, 4, 4), 4));  // one process per device
+  CHECK(!gpushmMultiDevice(devicesPerProcess(4, 1, 8), 1));  // one process drives every device
+  CHECK(!gpushmMultiDevice(devicesPerProcess(1, 2, 4), 2));  // one device seen per process
+  CHECK(!gpushmMultiDevice(devicesPerProcess(2, 4, 4), 4));  // processes share devices
+  CHECK(!gpushmMultiDevice(devicesPerProcess(4, 2, 1), 2));  // one PE per process
+}
+
 static void testSegmentNames() {
   CHECK(shmSegmentName(3, "123", "4", nullptr, nullptr) == "charm-hapi-host3-123-4");
   CHECK(shmSegmentName(3, "123", nullptr, nullptr, nullptr) == "charm-hapi-host3-123");
@@ -331,6 +344,7 @@ int main() {
   testRoundRobin();
   testSlots();
   testUnevenHosts();
+  testGpushmMultiDevice();
   testSegmentNames();
   sweepBlockDevices();
   sweepBlockReps();

@@ -46,6 +46,13 @@ inline bool outsideProcsPerHost(int localRank, int numProcesses, int numHosts) {
   return localRank >= numProcesses / numHosts;
 }
 
+// Whether +gpushm is refused [combo M130]: a process drives two or more
+// devices (devicesPerProcess) and its host runs two or more processes. One
+// process per host, or one device per process, is accepted.
+inline bool gpushmMultiDevice(int devices, int procsPerHost) {
+  return devices >= 2 && procsPerHost >= 2;
+}
+
 // +gpumap block: the device (0 .. devices-1, among the process's devices) of
 // the PE of rank `rank`. Each device gets a run of consecutive ranks; the runs
 // differ in length by at most one.

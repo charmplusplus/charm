@@ -205,8 +205,8 @@ struct GPUManager {
   size_t device_pool_chunk_bytes;
   size_t device_pool_reserve_bytes;
 
-  // CUDA IPC handles opened for processes on the same node
-  // Vector size is equal to the number of devices on the physical node
+  // CUDA IPC handles opened for processes on the same node, one entry per
+  // device of each process on the host (device_count * processes on the host)
   std::vector<hapi_ipc_device_info> hapi_ipc_device_infos;
 
   // The processes on this host, by node number in ascending order; a
