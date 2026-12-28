@@ -219,8 +219,8 @@ owner's credits, DONEs and resolutions reach the copy in any order.
 
 `DeviceChannelResolved` carries `free` (the buffer is not busy) and
 `taken_seq`: the last of this sender's puts in the buffer at the reply (taken
-by `event()`, or read and not yet taken, or landed before the pack, from the
-closing ack). In `onResolved` the copy computes, with `acct_seq = taken_seq`:
+by `event()`, or holding the buffer untaken: read by `onPulled` or named by a
+closing ack, `landed_seq`, zero-byte puts included). In `onResolved` the copy computes, with `acct_seq = taken_seq`:
 
 - 1 if `free`, else 0, and `occupant_credit_due = !free` (the first credit of
   this resolution frees the put held at the reply);
@@ -472,8 +472,9 @@ stops being the owner. The application's pup then carries the object.
 `CkChannel::pup` carries the endpoint, callbacks, id, generation, epoch, the
 current sender's identity, `destroyed`, the taken event (`last`, `have_last`,
 so a release after the migration finds it), the sequence numbers,
-`landed_unseen`, the announces not yet read (`pulls`) and the resolves not yet
-answered (`waiting`). On unpack the object is neither owner nor resolved and
+`landed_unseen`, the direct puts not yet credited (`direct_issued`), the
+announces not yet read (`pulls`) and the resolves not yet answered
+(`waiting`). On unpack the object is neither owner nor resolved and
 holds no token, slot, view or staged put.
 
 At the new home:
@@ -501,9 +502,14 @@ At the new home:
 put's source is done: `onSrcDone` for a direct or pulled put, the DONE of a
 staged put. So a sending element does not migrate with a put in flight or
 unread. Its copy travels by pup and arrives unresolved with no token; the next
-put or `attach` resolves. Credits and closings still addressed to the old
-token find nobody on the old PE: a credit is dropped and counted, a closing is
-acknowledged by the handler.
+put or `attach` resolves. The copy keeps `direct_issued`: a direct put's source
+is done once its bytes are in the receiver's buffer, so the element may migrate
+before the receiver takes the put, and the reply's `taken_seq` (as of the
+receiver's last take) does not count that put. `onResolved` counts it against
+the credit (the list above); without it the copy would be granted the buffer
+and its next put written over the one not yet taken. Credits and closings
+still addressed to the old token find nobody on the old PE: a credit is
+dropped and counted, a closing is acknowledged by the handler.
 
 ### Copies and `takeOver`
 
@@ -713,7 +719,14 @@ stream, from a source a 10 ms kernel on another stream writes, so every copy
 must wait for that kernel; with `-S` the puts name that stream instead; `make
 test-batch`, part of `make test`, runs both and checks every PE's `CHAN-STATS`
 line: no batched copy without a stream, and, built with CUDA 12.8 or later,
-batched copies with `-S`; one host only), and five
+batched copies with `-S`; one host only), four scripted modes in which
+element 0 keeps a put's note without taking it, as a receiver whose SDAG waits
+for the tag does, and every step waits for a reply or for quiescence: `-H` (the
+sender migrates, `-m N` times, with direct put 2 untaken; put 3 must wait for
+put 2's release), `-B` (as `-H`, then the receiver migrates and its closing is
+acknowledged blind), `-Z` (put 2 has zero bytes and the receiver migrates before
+taking it; puts 3 and 4 must complete) and `-Y` (`-Z`, then the sender
+migrates), and five
 expected aborts: `-x` (a second sender), `-e` (a put after the destroy), `-c`
 (a put through the original of a copied channel), `-n` (a nodegroup puts from
 PE 0, then from PE 1) and `-o` (a nodegroup puts from PE 0, then PE 1 assigns

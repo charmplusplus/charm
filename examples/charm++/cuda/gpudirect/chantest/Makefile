@@ -72,6 +72,12 @@ test: all test-abort test-batch
 	$(call run, ./$(TARGET) +p2 -q)
 	$(call run, ./$(TARGET) +p2 -r)
 	$(call run, ./$(TARGET) +p2 -a -i 30 -d 8 -u 200)
+	$(call run, ./$(TARGET) +p2 -H)
+	$(call run, ./$(TARGET) +p2 -H -m 2)
+	$(call run, ./$(TARGET) +p2 -Z)
+	$(call run, ./$(TARGET) +p2 -Z -m 2)
+	$(call run, ./$(TARGET) +p2 -Y)
+	$(call run, ./$(TARGET) +p2 -B)
 
 # The modes that must abort, each with its message (grep -E).
 ABORT_n = CkChannel::put \(CkPut\): channel [0-9a-f]+'s sending copy is bound to PE 0, where its first put or attach ran, but is used on PE 1

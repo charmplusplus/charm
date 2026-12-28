@@ -55,12 +55,28 @@
 // separated by quiescence, so every credit has arrived and every put goes into
 // its step's batch. -b runs alone, on one host.
 //
+// -H and -Z are scripted: element 1 sends, element 0 receives, and the main
+// chare orders every step by a reply or by quiescence, so each run takes the
+// same path. Element 0 keeps put 2's note without taking it (event() not
+// called), as a receiver whose SDAG waits for the note's tag does. With -H the
+// sender then migrates (-m N: N times) and puts 3: put 3 must wait for put 2's
+// release, so at quiescence its source must not be done, and element 0 must
+// find put 2's bytes when it takes it. With -Z put 2 has zero bytes and the
+// receiver migrates instead (-m N times) before taking it; put 3 goes staged.
+// -Y is -Z with the sender migrating once more after the receiver. -B is -H
+// with the receiver migrating after the sender: its closing reaches the PE the
+// sender left and is acknowledged there for it (a blind acknowledgement), and
+// put 3 must still wait for put 2's release. In every
+// mode put 3 must be complete at the quiescence after put 2's release, and
+// put 4 at the next: the buffer is free. No timer decides anything.
+//
 // Run with 2 PEs: +p2 in one process (copies on the device), or two processes
 // on one host (copies through the IPC mapping), or two hosts (the receiver
 // reads with RDMA).
 #include <atomic>
 #include <cstring>
 #include <vector>
+#include "pup_stl.h"
 #include "chantest.decl.h"
 #include "hapi.h"
 
@@ -87,6 +103,12 @@
 /* readonly */ CProxy_Kick kick_proxy;
 /* readonly */ int batch_puts;
 /* readonly */ bool batch_on_stream;
+/* readonly */ int script_mode;
+/* readonly */ int script_moves;
+
+// -H, -Z, -Y: what each element reports to the main chare.
+enum ScriptEvent { EV_SENT = 1, EV_TAKEN = 2, EV_HELD = 3, EV_MIGRATED = 4 };
+static const int kHeldTag = 2;   // the put element 0 keeps without taking it
 
 // -d: the fillers of this process stop resending once told.
 static std::atomic<int> fill_stop{0};
@@ -152,6 +174,8 @@ class Main : public CBase_Main {
   bool lb_test;
   double start_time;
   char pass_line[256];
+  // -H, -Z, -Y: the script's phase and what the elements reported.
+  int s_phase = 0, s_sent = 0, s_taken = 0, s_held = 0, s_moves = 0, s_moves_started = 0;
 
 public:
   Main(CkArgMsg* m) {
@@ -173,8 +197,10 @@ public:
     ng_assign = false;
     batch_puts = 0;
     batch_on_stream = false;
+    script_mode = 0;
+    script_moves = 1;
     int c;
-    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:nob:S")) != -1) {
+    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:nob:SHZYBm:")) != -1) {
       switch (c) {
         case 's': block_size = atoi(optarg); break;
         case 'i': n_iters = atoi(optarg); break;
@@ -193,8 +219,13 @@ public:
         case 'o': ng_sender = true; ng_assign = true; break;
         case 'b': batch_puts = atoi(optarg); break;
         case 'S': batch_on_stream = true; break;
+        case 'H': script_mode = 'H'; break;
+        case 'Z': script_mode = 'Z'; break;
+        case 'Y': script_mode = 'Y'; break;
+        case 'B': script_mode = 'B'; break;
+        case 'm': script_moves = atoi(optarg); break;
         default: CkAbort("usage: chantest [-s block] [-i iters] [-l] [-p lb_period] [-a] [-q] [-w secs] [-x] [-r] [-e] [-c] "
-                         "[-d fillers] [-u us] [-n] [-o] [-b puts [-S]]");
+                         "[-d fillers] [-u us] [-n] [-o] [-b puts [-S]] [-H | -Z | -Y | -B [-m moves]]");
       }
     }
     delete m;
@@ -207,6 +238,17 @@ public:
       CkAbort("chantest: -n and -o run alone");
     if (ng_sender && CkNumNodes() != 1) CkAbort("chantest: -n and -o need both PEs in one process (+p2)");
     if (batch_on_stream && batch_puts == 0) CkAbort("chantest: -S goes with -b");
+    if (script_mode != 0) {
+      if (lb_test || qd_steps || hold_secs > 0 || two_senders || attach_first || put_after_destroy || copy_sender ||
+          fillers > 0 || ng_sender || batch_puts != 0)
+        CkAbort("chantest: -H, -Z, -Y and -B run alone (with -s and -m)");
+      if (script_moves < 1) CkAbort("chantest: -m takes 1 or more migrations");
+      if (script_mode == 'B') script_moves = 1;
+      CkPrintf("[chantest] -%c: element 0 keeps put %d's note untaken while the %s migrates %d time(s)%s\n",
+               script_mode, kHeldTag,
+               (script_mode == 'H' || script_mode == 'B') ? "sender (element 1)" : "receiver (element 0)",
+               script_moves, script_mode == 'Y' ? ", then the sender once" : script_mode == 'B' ? ", then the receiver once" : "");
+    }
     if (batch_puts != 0) {
       if (batch_puts < 2) CkAbort("chantest: -b takes 2 or more puts per step");
       if (lb_test || qd_steps || hold_secs > 0 || two_senders || put_after_destroy || copy_sender || fillers > 0 ||
@@ -253,6 +295,7 @@ public:
   }
 
   void ready() {
+    if (script_mode) { scriptAdvance(); return; }
     if (async_moves) elem_proxy.runAsync();
     else if (batch_puts) CkStartQD(CkCallback(CkIndex_Main::quietThenStep(), thisProxy));   // attaches answered
     else startStep();
@@ -283,7 +326,9 @@ public:
   void detached(int sum) {
     const int told = sum % 100, held = sum / 100;
     if (held != 0) CkAbort("[chantest] FAIL: after both destroys, %d sender copies still hold a resolution\n", held);
-    if (!async_moves && told != 2) CkAbort("[chantest] FAIL: after both destroys, %d of 2 senders were told\n", told);
+    // -H, -Z, -Y: element 0 never puts, so its copy of element 1's channel was never attached.
+    if (!async_moves && !script_mode && told != 2)
+      CkAbort("[chantest] FAIL: after both destroys, %d of 2 senders were told\n", told);
     CkPrintf("[chantest] both channels destroyed; no sender holds a resolution; %d of 2 senders told\n", told);
     if (put_after_destroy) { elem_proxy[0].putAfterDestroy(); return; }
     if (copy_sender) { elem_proxy[0].putOnOriginal(); return; }
@@ -324,6 +369,97 @@ public:
     migrations += migrated;
     startStep();
   }
+
+  // -H, -Z, -Y, -B. Phases: 1 put 1 (taken and released); 2 put 2 (element 0 keeps
+  // its note); 3 the migrations; 4 put 3, then quiescence; 5 element 0 takes
+  // put 2, then quiescence; 6 put 4, then quiescence.
+  void scriptEvent(int kind, int value) {
+    if (kind == EV_SENT) s_sent = value;
+    else if (kind == EV_TAKEN) s_taken = value;
+    else if (kind == EV_HELD) s_held = value;
+    else if (kind == EV_MIGRATED) s_moves++;
+    scriptAdvance();
+  }
+  // The element making migration i (1-based): -H the sender; -Z the receiver;
+  // -Y the receiver script_moves times, then the sender; -B the sender, then the receiver.
+  int scriptMovesWanted() const { return script_moves + ((script_mode == 'Y' || script_mode == 'B') ? 1 : 0); }
+  CProxyElement_Elem scriptMover(int i) {
+    if (script_mode == 'H') return elem_proxy[1];
+    if (script_mode == 'B') return elem_proxy[i == 1 ? 1 : 0];
+    return elem_proxy[i > script_moves ? 1 : 0];
+  }
+  void scriptAdvance() {
+    const int full = (int)(sizeof(double) * block_size);
+    switch (s_phase) {
+      case 0:
+        s_phase = 1;
+        elem_proxy[1].scriptPut(1, full);
+        return;
+      case 1:
+        if (s_sent < 1 || s_taken < 1) return;
+        s_phase = 2;
+        elem_proxy[1].scriptPut(kHeldTag, (script_mode == 'Z' || script_mode == 'Y') ? 0 : full);   // -Z, -Y: zero bytes
+        return;
+      case 2:
+        if (s_sent < 2 || s_held != kHeldTag) return;
+        s_phase = 3;
+        s_moves_started = 1;
+        scriptMover(1).scriptMigrate();
+        return;
+      case 3:
+        if (s_moves < s_moves_started) return;   // the last migration has not landed
+        if (s_moves_started < scriptMovesWanted()) {
+          s_moves_started++;
+          scriptMover(s_moves_started).scriptMigrate();
+          return;
+        }
+        s_phase = 4;
+        elem_proxy[1].scriptPut(3, full);
+        CkStartQD(CkCallback(CkIndex_Main::scriptQuiet(), thisProxy));
+        return;
+      default:
+        return;
+    }
+  }
+  void scriptQuiet() {
+    if (s_phase == 4) {
+      // Nothing is in flight. -H, -B, -Y: put 3 waits for put 2's credit, so its
+      // source is not done (-H and -B check it; put 2 has bytes there). -Z:
+      // put 3 went staged (the receiver's closing closed the sender) and waits
+      // for the buffer.
+      if ((script_mode == 'H' || script_mode == 'B') && s_sent >= 3)
+        CkAbort("[chantest] FAIL: -%c: put 3's source is done while put 2 is in element 0's buffer, not taken: the "
+                "migrated sender was credited for an occupied buffer\n", script_mode);
+      s_phase = 5;
+      elem_proxy[0].scriptTakeHeld();
+      CkStartQD(CkCallback(CkIndex_Main::scriptQuiet(), thisProxy));
+      return;
+    }
+    if (s_phase == 5) {
+      if (s_sent < 3 || s_taken < 3)
+        CkAbort("[chantest] FAIL: -%c: quiescence with put 3 not complete after put 2's release (source-dones %d, "
+                "taken %d): the sender waits for a credit while the receiver's buffer is free\n", script_mode, s_sent,
+                s_taken);
+      s_phase = 6;
+      elem_proxy[1].scriptPut(4, (int)(sizeof(double) * block_size));
+      CkStartQD(CkCallback(CkIndex_Main::scriptQuiet(), thisProxy));
+      return;
+    }
+    if (s_phase == 6) {
+      if (s_sent < 4 || s_taken < 4)
+        CkAbort("[chantest] FAIL: -%c: quiescence with put 4 not complete (source-dones %d, taken %d): the sender "
+                "waits for a credit while the receiver's buffer is free\n", script_mode, s_sent, s_taken);
+      snprintf(pass_line, sizeof(pass_line),
+               "[chantest] PASS: -%c: put %d kept untaken across %d migration(s) of the %s%s; puts 1-4 verified, %.3f s",
+               script_mode, kHeldTag, script_moves, (script_mode == 'H' || script_mode == 'B') ? "sender" : "receiver",
+               script_mode == 'Y' ? " and 1 of the sender" : script_mode == 'B' ? " and 1 of the receiver" : "",
+               CkWallTimer() - start_time);
+      finish();
+      return;
+    }
+    CkAbort("[chantest] FAIL: -%c: quiescence in phase %d (source-dones %d, taken %d, held %d, migrations %d)\n",
+            script_mode, s_phase, s_sent, s_taken, s_held, s_moves);
+  }
 };
 
 class Elem : public CBase_Elem {
@@ -345,6 +481,10 @@ class Elem : public CBase_Elem {
   // -a: puts issued, source-dones seen, puts received, moves made
   int n_put = 0, n_done = 0, n_recv = 0, moves = 0;
   bool finished = false;
+  // -H, -Z, -Y: the bytes of the note kept untaken (travels with element 0), and
+  // whether it was kept and taken already.
+  std::vector<char> held_note;
+  bool holding = false, held_taken = false;
 
 public:
   Elem() {
@@ -359,6 +499,7 @@ public:
     p|peer;
     p|home_pe;
     p|n_put; p|n_done; p|n_recv; p|moves; p|finished;
+    p|held_note; p|holding; p|held_taken;
     p|container;   // allocates the buffers on unpack
     p|my_ch;
     p|peer_ch;
@@ -493,6 +634,7 @@ public:
   }
 
   void arrived(CkDataMsg* m) {
+    if (script_mode) { scriptArrived(m); return; }
     const CkChannelEvent* e = my_ch.event(m);
     delete m;
     if (e == NULL) return;   // an attach or an announce, handled by the runtime
@@ -554,6 +696,65 @@ public:
                CkCallback(CkReductionTarget(Main, iterDone), main_proxy));
   }
 
+  // -H, -Z, -Y: element 1's puts.
+  void scriptPut(int tag, int bytes) {
+    container.fill(valueOf(tag, thisIndex));
+    CkPut(peer_ch, container.d_local_data, (size_t)bytes,
+          CkPutOpts().stream(container.stream).done(CkCallback(CkIndex_Elem::sent(), thisProxy[thisIndex])).tag(tag));
+  }
+  void scriptMigrate() { migrateMe(1 - CkMyPe()); }
+  // -H, -Z, -Y: element 0's notes. Put kHeldTag's is kept, not taken; any other
+  // note is taken, checked and released. A note arriving while one is kept
+  // means its put was written over the kept one's bytes.
+  void scriptArrived(CkDataMsg* m) {
+    CkChannelEvent raw;
+    memset(&raw, 0, sizeof(raw));
+    if (m->getLength() >= (int)sizeof(raw)) memcpy(&raw, m->getData(), sizeof(raw));
+    if (raw.kind != CkChannelEvent::DATA) {   // an attach or an announce, handled by the runtime
+      my_ch.event(m);
+      delete m;
+      return;
+    }
+    if (holding) {
+      int bad = -1; double got = 0.0;
+      const bool intact = container.verify(valueOf(kHeldTag, peer), bad, got);
+      CkAbort("[chantest] FAIL: -%c: element 0 received put %llu's note while put %d, not taken, was in its buffer "
+              "(the buffer now %s: index %d holds %.1f, put %d wrote %.1f)\n", script_mode,
+              (unsigned long long)raw.seq, kHeldTag, intact ? "still holds put 2" : "was written over", bad, got,
+              kHeldTag, valueOf(kHeldTag, peer));
+    }
+    if ((int)raw.tag == kHeldTag && !held_taken) {
+      held_note.assign((const char*)m->getData(), (const char*)m->getData() + m->getLength());
+      holding = true;
+      delete m;
+      main_proxy.scriptEvent(EV_HELD, kHeldTag);
+      return;
+    }
+    scriptTake(m);
+  }
+  void scriptTakeHeld() {
+    if (!holding) CkAbort("[chantest] FAIL: -%c: element 0 holds no note to take\n", script_mode);
+    CkDataMsg* m = CkDataMsg::buildNew((int)held_note.size(), held_note.data());
+    held_note.clear();
+    holding = false;
+    held_taken = true;
+    scriptTake(m);
+  }
+  void scriptTake(CkDataMsg* m) {
+    const CkChannelEvent* e = my_ch.event(m);
+    delete m;
+    if (e == NULL) CkAbort("[chantest] FAIL: -%c: a data note gave no event\n", script_mode);
+    const int tag = (int)e->tag;
+    if (e->bytes > 0) {
+      int bad = -1; double got = 0.0;
+      if (!container.verify(valueOf(tag, peer), bad, got))
+        CkAbort("[chantest] FAIL: -%c: element 0 on PE %d: put %d (%zu bytes) wrong at index %d: expected %.1f, got %.1f\n",
+                script_mode, CkMyPe(), tag, e->bytes, bad, valueOf(tag, peer), got);
+    }
+    my_ch.release();
+    main_proxy.scriptEvent(EV_TAKEN, tag);
+  }
+
   // Swap with the peer's PE. Nothing after the call: the element may already be
   // packed when it returns, or the move is deferred until its channels' senders
   // have acknowledged the closing.
@@ -569,6 +770,7 @@ public:
   // The source of the previous put is done: the next put may refill it.
   void sent() {
     n_done++;
+    if (script_mode) { main_proxy.scriptEvent(EV_SENT, n_done); return; }
     if (n_put < n_iters) putNext();
     else checkDone();
   }
@@ -583,6 +785,7 @@ public:
     ArrayElement::ckJustMigrated();
     int migrated = (home_pe != CkMyPe()) ? 1 : 0;
     home_pe = CkMyPe();
+    if (script_mode) { main_proxy.scriptEvent(EV_MIGRATED, thisIndex); return; }
     if (async_moves) { moves += migrated; return; }
     contribute(sizeof(int), &migrated, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, lbDone), main_proxy));

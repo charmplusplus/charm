@@ -115,6 +115,15 @@ puts go through a staging buffer) 25 times in each of four layouts, with
 The `-N 1` keeps the first three layouts on one node when all four run in one
 two-node allocation; without it, Slurm places the two tasks on different nodes.
 
+Also in the one-process layout, run `chantest -a +pe 2 +randomized_msgq` 100
+times, each with its own `+randomized_seed <N>` (record the seeds): the random
+order reaches interleavings of migrations, closings and resolves that the
+plain order seldom does. Before the fix of a migrated sender's untaken direct
+put, 3 of 100 such runs failed with `wrong at index` (put 4's buffer holding a
+later put's data). In the first two layouts also run `chantest +pe 2` with
+`-H`, `-B`, `-Z` and `-Y` three times each: these order every step and reach
+the untaken-put cases without the random order.
+
 Every run must print `[chantest] PASS`. Record how many runs read a staged put
 (the `staged put read` count of the `CHAN-STATS` lines); in the third layout
 the reads of staged puts are RDMA reads of a buffer registered on request. The
