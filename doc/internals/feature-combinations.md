@@ -84,7 +84,7 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | | regions | regions device | post p2p | post bcast | post node | post device | CkChannel | pers. channels | disk ckpt | mem ckpt | GPU pup | timer LB | ins. static | ins. element | ins. demand | rescale | load hook |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | **P: AtSync, all stop** | supported M4 | supported P30, P31 | supported M5 | rule-unchecked M45 | not cons., unchecked M53 | supported M43 | supported M6 | rule-unchecked M7 | supported M8 | supported M9 | supported M10 | refused M11 | supported M54 | rule-unchecked M13 | | supported M3 | supported M67 |
-| **P: migrateMe** | refused P3 | refused P3 | supported M44 | rule-unchecked M45 | not cons., unchecked M53 | supported M43 | | rule-unchecked M7 | | | | | supported M54 | | | supported M58 | not cons., unchecked M68 |
+| **P: migrateMe** | refused P3 | refused P3 | supported M44 | rule-unchecked M45 | not cons., unchecked M53 | supported M43 | supported M132 | rule-unchecked M7 | | | | | supported M54 | | | supported M58 | not cons., unchecked M68 |
 | **R: MetaLB picks the step** | supported M16 | not cons., unchecked M61 | supported M17 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M60 | not cons., unchecked M18 | rule-unchecked M7 | not cons., unchecked M19 | supported M20 | not cons., unchecked M21 | not cons., unchecked M22 | supported M54 | supported M49 | not cons., unchecked M50 | refused M15 | supported M69 |
 | **R: +LBAsync** | refused M24 | refused M24 | supported M25 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M60 | supported M26 | rule-unchecked M7 | supported M27 | not cons., unchecked M28 | supported M29 | not cons., unchecked M22 | supported M54 | | | refused M23 | supported M70 |
 | **R: AtSync by 1 element** | refused M40 | refused M40 | rule-unchecked M41 | | | | | | | | | | | | | rule-warned M56 | not cons., unchecked M71 |
@@ -154,6 +154,7 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | M35 | Refused at the request in a build with `CMK_MEM_CHECKPOINT` (`--enable-syncft`). A point ordered with `CkRescaleOrderPoint` is not checked: not considered, unchecked. | none: needs a syncft build with `--enable-shrinkexpand`, which no CI job makes | no |
 | M37 | Refused at the request (PE 0's `+LBPeriod`) and at the step (every PE's bit: `SetLBPeriod` is per process). A point ordered with `CkRescaleOrderPoint` is not checked: not considered, unchecked. | `rescale`: lbrescale `-refuse +LBPeriod 100` (the per-PE bit has no test) | shrinkexpand |
 | M39 | Arrays inserted at startup, unevenly, keep their state across a no-op rescale. Insertion from an element or on demand around a rescale: not considered. | `rescale`: rescale `-raw`; lbrescale (3 + 2p Cells on PE p, none on the last) | shrinkexpand |
+| M132 | A sending element migrates with `migrateMe` while its puts are in flight or not yet taken, and a receiving element while puts arrive: `put()` holds the sender's migration (`noteMigrationHold`) until the put's source is done (`onSrcDone`, or the DONE of a staged put), and a read holds the receiver's; the closing, `reopen` and the sender's re-resolve rebuild the rest, and a migrated sender keeps its direct puts not yet credited (`direct_issued`) ([ckchannel.md](ckchannel.md)). | examples/charm++/cuda/gpudirect/chantest `-a`, `-l`, `-H`, `-B`, `-Z`, `-Y`, `-K`; release-testing run 6 | no (GPU) |
 
 ### 4.2 Other pairs
 
@@ -367,6 +368,7 @@ One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M4
 | M127 | memCkptDestroyedArray |
 | M128 | diskCkptDestroyedGroup |
 | M129 | resumeDirectMove |
+| M132 | migrateMeCkChannel |
 | P1 | deviceRegionLocal |
 | P2 | regionsDiskCkpt |
 | P3 | migrateMeRegions |
