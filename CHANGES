@@ -41,7 +41,8 @@ Since beta1:
   (#4312). The charm4py 1.x Ext API is removed and CMK_CHARM4PY is
   renamed CMK_LIBCHARM_SHARED (#4248). CK_PE_ALL and CK_PE_ALL_BUT_ME
   are removed (#4502). set_avail_vector is called on PE 0 only (#4449).
-  The restart-based shrink/expand code is removed (#4419).
+  The restart-based shrink/expand code is removed (#4419). The unused
+  macro CK_RUNTIME_API and its class SystemLoad are removed.
 
 - Incompatible: a run that asks for CPU binding (+setcpuaffinity,
   +pemap) on a build without hwloc aborts at startup instead of running
@@ -1701,6 +1702,10 @@ Removed:
   element proxy with a negative index now aborts; to reach every
   branch, call the entry method on the group (nodegroup) proxy
   (#4502). CK_PE_ANY remains, as the default PE of chare creation.
+
+- The macro CK_RUNTIME_API and its class SystemLoad (LBManager.h),
+  which nothing used. Since 2021 its constructor no longer recorded the
+  running element, and its destructor read an uninitialized pointer.
 
 Known gaps in the beta:
 
