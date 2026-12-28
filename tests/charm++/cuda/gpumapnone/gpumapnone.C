@@ -103,6 +103,8 @@ class DeviceSelect : public CBase_DeviceSelect {
   DeviceSelect() : devices(0), device(0), round(0), errors(0), switched(0), hostIn(NULL), hostOut(NULL), dev(NULL) {
     hapiCheck(hapiGetDeviceCount(&devices));
     CkEnforce(devices > 0);
+    // No mapping, so no PE represents a device
+    if (hapiIsDeviceRep()) CkAbort("gpumapnone: hapiIsDeviceRep() is true under +gpumap none");
     device = (CmiMyNode() + deviceShift) % devices;
     hapiCheck(hapiSetDevice(device));
   }
