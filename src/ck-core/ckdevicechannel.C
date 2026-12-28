@@ -1901,7 +1901,9 @@ void CkChannel::replyResolve(int pe, uint64_t token, int mgr, CmiUInt8 elem) {
   // untaken (read by onPulled, or named by a closing ack), zero bytes
   // included. The sender counts only puts after this one as still on their way.
   m->taken_seq = taken_seq;
-  CkAssert(!(busy && !have_last) || landed_seq > taken_seq);
+  if (busy && !have_last && landed_seq <= taken_seq)
+    CkAbort("CkChannel %llx: the buffer is held by a put not yet taken, but its sequence number %llu is not after the last taken, %llu\n",
+            (unsigned long long)channel_id, (unsigned long long)landed_seq, (unsigned long long)taken_seq);
   if (busy && !have_last && landed_seq > m->taken_seq) m->taken_seq = landed_seq;
   m->desc_bytes = (int)n;
   m->dst_pe = pe;
