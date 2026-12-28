@@ -1491,37 +1491,38 @@ a direct in-process put's does. A get's completes in `handleGetReply`.
 Neither needs an acknowledgement from the owner.
 
 **Counts** (hazard 1 of the survey). Each origin entry counts its message
-transfers in `staged` (puts, signals and gets), apart from `issued`; both go
-into the detach reply (`CkTargetCount::staged`), travel with the origin
-(`CkPersistentPupElement`) and go into the count reply of an origin deleted
-with its array. The owner keeps a balance per origin object and target
-(`msgBal`, keyed as the origin records, `CkOriginRec`): each message applied
-adds one (a get counts where its key does), each report subtracts its count
-(`applyCounts`, which now takes the reporting origin). The part of a balance
-below zero is owed: `stagedOwed` of the counter, or of the region for an
-uncounted target (`stagedBalance`). `msgBal` travels with the owner
-(`pupOwnerSection`), `stagedOwed` with its counter or region
-(`pupCounterFields`, `CkRegion::pup`); a destroyed region's or counter's
-balances go with it (`dropBalances`, which takes what a negative one owed
-back out of a counter that still lives), and a report that comes after them
-is not balanced (`balanceLive` in `applyCounts`; ids are never reused): an
-origin deleted with its array reports unasked (`countsUnasked`), possibly
-after its region's destroy, and would otherwise leave a separate counter
-owing those messages for ever (test `region_msgdestroy late_report`).
+transfers in `staged` (puts, signals and gets), apart from `issued`; both
+travel with the origin (`CkPersistentPupElement`), and `staged` is reported
+only in a detach reply (`CkTargetCount::staged`). The owner keeps a balance
+per origin object and target (`msgBal`, keyed as the origin records,
+`CkOriginRec`): each message applied adds one (a get counts where its key
+does), each detach reply subtracts its count (`handleReply`). The part of a
+balance below zero is owed: `stagedOwed` of the counter, or of the region for
+an uncounted target (`stagedBalance`). A detach reply is applied only while
+its destroy is in progress, and a destroyed region's or counter's balances go
+with it (`dropBalances`, which takes what a negative one owed back out of a
+counter that still lives), so nothing is owed outside a destroy. A destroy in
+progress aborts a migration at a step and delays one outside a step, so
+`stagedOwed` is 0 at every pack (`pupCounterFields` and `CkRegion::pup`
+check it) and only `msgBal` travels with the owner (`pupOwnerSection`).
 `counterLanded` and `regionLanded`
 need nothing owed, or the owner deleted (`stagedDone`: its record has lost
 its location record, and the messages to it are dropped). The balance is per
 origin so that a destroy waits for exactly the messages of the origins it
-detached: messages applied from an origin no destroy asked, or whose report
-was lost, cannot make up for another origin's still in flight. A report is
-lost when an origin deleted with its array sends it (`CkPersistentElementDeleted`)
-to its entry's `ownerPe` and `epoch`, which no access update refreshes in
-message mode, after the owner has migrated (`handleCountReply` drops it);
-that origin's messages are then waited for by no destroy, which is right:
-the array may be destroyed only after its transfers have completed, which in
-message mode means after their `.local` or `.done` fired, so messages of it
-still in flight are dropped at the owner, wherever it has migrated
-(`dataLate`).
+detached: messages applied from an origin no destroy asked cannot make up
+for another origin's still in flight (test `region_msgdestroy lost_count`).
+An origin deleted with its array reports none of its messages
+(`CkPersistentElementDeleted` sends a count reply for direct transfers,
+`issued`, only), and a destroy stops waiting for the array's elements
+(`sendDetaches` skips one whose array is gone on the owner's PE,
+`CkPersistentArrayGone` ends a teardown's wait for them). So no destroy
+waits for that origin's messages, which is right: the array may be destroyed
+only after its transfers have completed, which in message mode means after
+their `.local` or `.done` fired, so its messages still in flight are applied
+if they come before the region's Converse destroy begins and dropped at the
+owner, wherever it has migrated, if they come later (`dataLate`; tests `region_msgdestroy
+origin_deleted`, and `origin_deleted_migrated`, where the owner migrates
+between the origin's deletion and the destroy).
 A message applied here
 adds its contribution to the counter's `expected` (`handleOwnerData`), since
 `CmiCounterLanded` counts the contribution `CmiCounterContribute` made; both

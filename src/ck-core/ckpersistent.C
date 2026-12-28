@@ -803,21 +803,10 @@ OriginSet sendDetaches(CkPersistentObj* po, uint64_t token, int ownerPe, Match m
   return sent;
 }
 
-// The counts origin `from` reports, by counter or, for puts without a
-// counter, by region; a destroy waits on them. Its messages are owed per
-// origin and target (stagedBalance), while the target's region (or counter,
-// without a region) exists: a destroyed one's balances were dropped, and ids
-// are never reused, so a report that comes later (an origin deleted with its
-// array) owes nothing.
-bool balanceLive(const CkPersistentObj* po, const CkTargetKey& k) {
-  return k.regionId != CkTarget::kNone ? po->regions.count(k.regionId) > 0 : po->counters.count(k.counterId) > 0;
-}
-
-void applyCounts(CkPersistentObj* po, const CkObjId& from, const CkTargetCount* c, int n) {
+// The counts origins report, by counter or, for puts without a counter, by
+// region; a destroy waits on them.
+void applyCounts(CkPersistentObj* po, const CkTargetCount* c, int n) {
   for (int i = 0; i < n; i++) {
-    if (c[i].staged > 0 && balanceLive(po, c[i].key))
-      stagedBalance(po, CkOriginRec{from, c[i].key.regionId, c[i].key.piece, c[i].key.counterId},
-                    -(int64_t)c[i].staged);
     if (c[i].key.counterId != CkTarget::kNone) {
       auto it = po->counters.find(c[i].key.counterId);
       if (it == po->counters.end()) continue;
@@ -1139,11 +1128,18 @@ void checkNotArriving(const CkPersistentObj* po, const char* call) {
 }
 
 // A reply that answers no waiting destroy (the origin's array was destroyed on
-// this PE meanwhile, CkPersistentArrayGone) is dropped.
+// this PE meanwhile, CkPersistentArrayGone) is dropped. The origin's messages
+// (staged) are owed per origin and target (stagedBalance); only a detach reply
+// reports them, so the region or counter of each key is still here.
 void handleReply(const CtlHdr* h, const CkTargetCount* counts) {
   auto it = pe().teardowns.find(h->token);
   if (it == pe().teardowns.end() || it->second.waiting.erase(h->dest) == 0) return;
-  applyCounts(it->second.owner, h->dest, counts, h->n);
+  CkPersistentObj* po = it->second.owner;
+  for (int i = 0; i < h->n; i++)
+    if (counts[i].staged > 0)
+      stagedBalance(po, CkOriginRec{h->dest, counts[i].key.regionId, counts[i].key.piece, counts[i].key.counterId},
+                    -(int64_t)counts[i].staged);
+  applyCounts(po, counts, h->n);
   if (it->second.waiting.empty()) finishTeardown(h->token);
 }
 
@@ -1319,7 +1315,7 @@ void handleCountRequest(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey*
   }
   if (self) {  // the owner's own transfers have landed (one process)
     if (!handles.empty()) CmiDetachTargets(handles.data(), (int)handles.size(), nullptr, nullptr);
-    applyCounts(po, po->self, c.counts.data(), (int)c.counts.size());
+    applyCounts(po, c.counts.data(), (int)c.counts.size());
     pe().counts.countsReported++;
     return;
   }
@@ -2388,7 +2384,7 @@ void pupCounterFields(PUP::er& p, CkCounterImpl* c) {
   p | c->armedN;
   p | c->rearms;
   p | c->ownedByRegion;
-  p | c->stagedOwed;  // Message mode: it travels with the owner
+  CkEnforce(!p.isPacking() || c->stagedOwed == 0);  // Message mode: owed only while a destroy is in progress
   int hasPrio = c->prio != nullptr;
   p | hasPrio;
   if (hasPrio) {
@@ -2789,7 +2785,7 @@ void CkRegion::pup(PUP::er& p) {
     p | r->counterIds;
     p | r->skipDeadContents;
     p | r->uncountedTargets;
-    p | r->stagedOwed;  // Message mode: it travels with the owner
+    CkEnforce(!p.isPacking() || r->stagedOwed == 0);  // Message mode: owed only while a destroy is in progress
     int own = r->own != nullptr;
     p | own;
     if (own && p.isUnpacking()) r->own = new CkCounterImpl();
@@ -3373,11 +3369,8 @@ void handleCountReply(const CtlHdr* h, const CkTargetCount* counts) {
   auto it = pe().byInc.find(h->ownerInc);
   if (it == pe().byInc.end() || it->second->epoch != (uint32_t)h->token) return;
   CkPersistentObj* po = it->second;
-  applyCounts(po, h->dest, counts, h->n);
-  if (po->countsWaiting.erase(h->dest) == 0) {
-    pe().counts.countsUnasked++;
-    return;
-  }
+  applyCounts(po, counts, h->n);
+  if (po->countsWaiting.erase(h->dest) == 0) return;
   pe().counts.countsReported++;
   if (po->countsWaiting.empty()) countsIn(po);
 }
@@ -3790,13 +3783,15 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
       continue;
     }
     Owed& o = others.emplace(e.key.ownerInc, Owed{e.ownerPe, e.epoch, 0, {}}).first->second;
-    o.issued += e.issued + e.staged;
+    o.issued += e.issued;
     it = endEntry(po, it, handles, o.counts);
   }
-  applyCounts(po, po->self, mine.data(), (int)mine.size());
-  // transfers not yet reported go to their owners, which apply them as a count
-  // reply while their epoch is the entries' (a later destroy or step waits
-  // for them); none is waited for
+  applyCounts(po, mine.data(), (int)mine.size());
+  // direct transfers not yet reported go to their owners, which apply them as
+  // a count reply while their epoch is the entries' (a later destroy or step
+  // waits for them); none is waited for. Its messages (staged) are not
+  // reported: an owner's destroy stops waiting for this array's elements, and
+  // their messages that come after it are dropped (dataLate)
   for (const auto& kv : others)
     if (kv.second.issued > 0 && kv.second.pe >= 0)
       sendCounts(OpCountReply, kv.second.pe, kv.second.epoch, kv.first, po->self, kv.second.counts);

@@ -328,12 +328,13 @@ endif
 #   region_basic, region_migrate, region_bound bound_absent with
 #                             +region_messages: message mode in the PR tier
 #   region_msgdestroy         +region_messages: a counter and its region
-#                             destroyed in either order, and a destroy after
-#                             an origin's report was lost, with messages in
-#                             flight; a counter destroyed after an origin's
-#                             unrequested report outlived its region; with
-#                             two processes, an origin array destroyed with
-#                             its messages in flight while the owner migrates
+#                             destroyed in either order, and a destroy with
+#                             messages in flight after an origin's array was
+#                             destroyed; a destroy after an origin deleted
+#                             with its messages in flight, before and after
+#                             the owner migrates; with two processes, an
+#                             origin array destroyed with its messages in
+#                             flight while the owner migrates
 #   region_sdag priority, region_async -reinsert with +region_messages:
 #                             puts at their action's priority, a put to a
 #                             re-inserted owner; the refusals of M120 (a get
@@ -409,7 +410,8 @@ ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 counter_first_migrated -fifo +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origins_gone_migrated -fifo +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count -fifo +region_messages )
-	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 late_report -fifo +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 origin_deleted -fifo +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origin_deleted_migrated -fifo +region_messages )
 	$(call run, ./region_sdag +p4 priority $(MSGOPT) )
 	$(call run, ./region_async +p2 -reinsert +region_messages )
 	$(call expect_abort,region_async,-delete-get,deleted before the get reached it (+region_messages) \[combo M120\],+region_messages)
@@ -588,7 +590,8 @@ ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 counter_first_migrated +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origins_gone_migrated +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages +randomized_msgq )
-	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 late_report +region_messages +randomized_msgq )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 origin_deleted +region_messages +randomized_msgq )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origin_deleted_migrated +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -delete-origin-get +region_messages )
 	$(call expect_abort,region_errors,msg_too_big,$(SIZE_MSG),+region_messages)
 	$(call expect_abort,region_errors,msg_too_big_get,$(SIZE_MSG),+region_messages)

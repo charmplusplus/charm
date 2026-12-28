@@ -12645,9 +12645,9 @@ The tests are ``region_async`` in ``tests/charm++/persistent`` (owners and
 origins migrating in the middle of rounds, under ``migrateMe`` and
 ``+LBAsync``, a deleted owner, and a get's reply to a deleted origin),
 ``region_msgdestroy`` there (destroys with messages in flight, before and
-after a migration of the owner, after an origin's late count report, and
-an origin's whole array destroyed with its messages in flight while the
-owner migrates to another process),
+after a migration of the owner, after an origin was deleted with its
+messages in flight, and an origin's whole array destroyed with its
+messages in flight while the owner migrates to another process),
 and ``make test-messages`` there, which runs every
 line of ``make test`` again under ``+region_messages``.
 

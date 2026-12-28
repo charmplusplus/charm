@@ -56,26 +56,20 @@ mainmodule region_msgdestroy {
     entry void go();
   };
 
-  // late_report: LOwner[0] (PE 0) owns the region and counter, LOrigin[1]
-  // (PE 1) puts.
-  array [1D] LOwner {
-    entry LOwner(CkArrayID a);
-    entry void fired(CkDataMsg *m);
+  // origin_deleted, origin_deleted_migrated: DOwner[0] (PE 0, then PE 2 in
+  // the second) owns the region and counter; GOrigin[1] (PE 1) puts.
+  array [1D] DOwner {
+    entry DOwner(CkArrayID a);
     entry void tear();
-    entry void regionDone();
-    entry void counterDestroy();
-    entry void counterDone();
-  };
-
-  array [1D] LOrigin {
-    entry LOrigin();
-    entry void take(CkTarget t);
+    entry void fired(CkDataMsg *m);
+    entry void destroyed();
   };
 
   // array_gone_migrated, detach_gone_migrated, teardown_gone_migrated:
   // GOwner[0] (PE 0) owns regions R1 (its target for GOrigin[1], PE 1) and
   // R2, and migrates to the last PE (another process); in the other two
-  // modes through PE 2.
+  // modes through PE 2. GOrigin[1] is also the origin of origin_deleted and
+  // origin_deleted_migrated.
   array [1D] GOwner {
     entry GOwner(CkArrayID a);
     entry void tear();

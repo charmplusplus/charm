@@ -123,8 +123,9 @@ struct CkCounterImpl {
                                  // their completions, and its destroy and migration wait for them
   uint32_t queued = 0;           // QueuedActions of its rounds not yet handled; its owner's
                                  // migration aborts while one is
-  // +region_messages (Message mode): messages its origins reported and not yet
-  // applied here (CkPersistentObj::msgBal), which travel with the owner
+  // +region_messages (Message mode): messages its origins reported in detach
+  // replies and not yet applied here (CkPersistentObj::msgBal); 0 at every pack,
+  // which a destroy in progress refuses or delays
   int64_t stagedOwed = 0;
   CkCallback destroyCb;
   CkPersistentObj* obj = nullptr;
@@ -240,7 +241,7 @@ struct CkPersistentObj {
   // owner side
   std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;
   // +region_messages (Message mode): per origin object and target, the messages
-  // applied here minus those the origin reported (detach or count reply); a
+  // applied here minus those the origin reported (in its detach replies); a
   // negative balance is owed by the counter, or the region for a target
   // without one (stagedOwed). Kept apart per origin, so that messages of an
   // origin no destroy asked cannot make up for another's. Travels with the owner.
@@ -302,8 +303,6 @@ struct CkPersistentMigrationCounts {
   uint64_t packsAsync;        // owner: records packed by a migration outside a load-balancing step
   uint64_t msgToDestroying;   // owner: puts and signals applied through a region to a counter whose
                               // Converse destroy had begun (not contributed)
-  uint64_t countsUnasked;     // owner: count replies that answered no request (an origin deleted with
-                              // its array)
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 // For tests: whether +region_messages is on (Message mode).
