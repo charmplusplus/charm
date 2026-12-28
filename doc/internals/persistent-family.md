@@ -1386,7 +1386,11 @@ transfers of some targets are Charm++ messages instead of Converse
 transfers, so that their owners and origins may migrate at any time
 (feature-combination cells P3, M24, M40; design 10.4, a mode chosen per
 run), and an element may keep using its targets after its `AtSync` (M42:
-`region_async -nostop`). Regions and counters still abort under
+`region_async -nostop`). Nothing protects an element whose `[threaded]` entry method is
+suspended (for example in a get's `.done` with `CkCallbackResumeThread`): its
+thread does not migrate, and the manual's rule (Kale's decision Q252) forbids
+its migration until the entry method returns. The Gets hold ends in
+`handleGetReply` before `.done` resumes such a thread. Regions and counters still abort under
 `+LBNoSyncResume` (P62): no program needs the flag with them. The choice is static, made from the owner's kind alone on both sides
 (`msgKind`: at the origin from the target's owner, at the owner from its
 record, `msgOwner`): a target goes by messages when its owner is an array
@@ -1686,6 +1690,8 @@ stage.
 | a destroy waiting for reported transfers to land (`landWaitPoll`) | counted by the destroy's own 1 | |
 | transfers and rounds | by Converse through `CmiRegionSetQdHook(qdHook)`, installed in `CkPersistentInit` before any contribution | the same |
 | a round's action message | Charm++'s own accounting of the send, inline or queued | the same |
+| a put, signal or get request under `+region_messages` (`sendData`, an array message to the owner element) | Charm++'s own count of the array message, for each hop | the same, as it arrives (`_processArrayEltMsg`) |
+| a get's reply under `+region_messages` (`sendDataConverse`) | 1 at the send | 1 in `dataHandler` |
 
 `qdHook` turns Converse's counts into `QdState::create` and `process` calls on
 the PE thread where Converse reports them (see the Converse chapter's section

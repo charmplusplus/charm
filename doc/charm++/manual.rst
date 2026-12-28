@@ -12584,7 +12584,14 @@ the transport does:
   for the migration (it is called in ``ckJustMigrated``, for example), the
   migration is held for ever; a warning after 5 s names the counter and the
   region it waits for. A partly filled round travels with the
-  owner, and puts, signals and gets on their way follow it. No access update
+  owner, and puts, signals and gets on their way follow it. The thread of a
+  ``[threaded]`` entry method does not migrate with its element, so an
+  element whose threaded entry method is suspended (waiting for a get's
+  ``.done`` with ``CkCallbackResumeThread``, a future or a sync call) must
+  not migrate until that entry method returns; nothing checks this. Give
+  ``.done`` a callback to an entry method instead, or keep the element on its
+  PE (``setMigratable(false)``, and no ``migrateMe`` or ``ckMigrate``) while
+  the thread waits. No access update
   is sent, and the step rules above for owners whose targets other objects
   hold (``ReadyMigrate(false)`` between ``AtSync`` and ``ResumeFromSync``, no
   destroy and no use of its targets before ``ResumeFromSync``) do not apply
