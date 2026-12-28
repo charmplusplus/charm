@@ -11539,7 +11539,7 @@ GPU but that process's handles fail to open in it: buffers from that process
 reach it by RDMA.
 
 When a host runs two or more processes, ``+gpushm`` needs one device per
-process: a process that drives two or more devices (for example each of two
+process, with CUDA and with HIP: a process that drives two or more devices (for example each of two
 processes of four PEs on a host with four GPUs) aborts at startup
 (``[combo M130]``). Run as many processes per host as devices, each seeing
 all of them (Slurm's ``--gpus-per-node``, not ``--gpus-per-task``), or leave

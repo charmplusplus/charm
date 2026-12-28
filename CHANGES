@@ -239,11 +239,9 @@ Since beta1:
   many distinct devices (with 2 processes on a host with 4 GPUs, each
   drove one), and each device of a process has one representative PE
   (the first device had them all, so the others got no +gpushm
-  communication buffer). Under +gpushm, a PE's IPC event slots are its
-  own slice of its device's pool when its process drives two or more
-  devices (they lay past the end of the pool), and each device's
-  representative enables peer access to the other devices of its
-  process, not to devices numbered by their local index. +gpushm aborts
+  communication buffer). Each device's representative enables peer
+  access to the other devices of its process, not to devices numbered
+  by their local index. +gpushm aborts
   when a process drives two or more devices on a host that runs two or
   more processes [combo M130] (a receiver on its second device could
   not record the sender's IPC event); run one process per device, or
