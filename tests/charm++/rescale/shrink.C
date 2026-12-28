@@ -60,8 +60,10 @@
  * (ckRescaleRefusal); the first request must be refused with its reason.
  *
  * -chare=<pe>: Main creates a singleton chare there and calls it in every
- * iteration. A request that drops the PE must be refused; after any other the
- * chare must still answer.
+ * iteration. A request that drops the PE or one below it must be refused; after
+ * any other the chare must still answer.
+ *
+ * -ckloop: every Cell runs loops with CkLoop, which must not make a rescale be refused.
  *
  * The Cells report equal loads (setObjTime) and everything else none, so the
  * placement in a step that takes PEs in depends on no measured time. When a
@@ -85,6 +87,7 @@
  */
 #include "ckmulticast.h"
 #include "ckdyn.h"
+#include "CkLoopAPI.h"
 #include "LBManager.h"
 #include "shrink.decl.h"
 #include <algorithm>
@@ -103,6 +106,7 @@
 /* readonly */ CProxy_Slot slots;
 /* readonly */ int numCells;
 /* readonly */ bool startup;
+/* readonly */ bool loops;
 /* readonly */ CkGroupID mcastId;
 /* readonly */ CProxySection_Cell sectionProxy;
 
@@ -118,6 +122,19 @@ static CmiInt8 valueAfter(int index, int it) {
   CmiInt8 v = index + 1;
   for (int k = 0; k <= it; k++) v = (3 * v + k + index) % 1000003;
   return v;
+}
+
+static void addRange(int first, int last, void *result, int, void *) {
+  int s = 0;
+  for (int i = first; i <= last; i++) s += i;
+  *(int *)result = s;
+}
+
+static void checkLoops() {
+  int sum = 0, hybrid = 0;
+  CkLoop_Parallelize(addRange, 0, nullptr, 8, 0, 99, 1, &sum, CKLOOP_INT_SUM);
+  CkLoop_ParallelizeHybrid(0.5, addRange, 0, nullptr, 8, 0, 99, 1, &hybrid, CKLOOP_INT_SUM);
+  if (sum != 4950 || hybrid != 4950) CkAbort("shrink: CkLoop sums %d and %d, expected 4950\n", sum, hybrid);
 }
 
 static int ceilLog2(int n) {
@@ -214,6 +231,11 @@ public:
       }
       if (!strcmp(m->argv[i], "-objloads")) {
         objLoads = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-ckloop")) {
+        loops = true;
+        CkLoop_Init();
         continue;
       }
       if (!strcmp(m->argv[i], "-livegroup")) {
@@ -520,8 +542,8 @@ public:
     delete m;
     CkPrintf("shrink: request %d: %s\n", r.seq, r.text);
     const std::vector<int> &leave = lists.at(carried).leave;
-    if (std::find(leave.begin(), leave.end(), workerPe) != leave.end()) {
-      if (r.outcome != CK_RESCALE_REFUSED || !strstr(r.text, "singleton chare"))
+    if (workerPe >= 0 && !leave.empty() && workerPe >= *std::min_element(leave.begin(), leave.end())) {
+      if (r.outcome != CK_RESCALE_REFUSED || !strstr(r.text, "[combo P73]"))
         CkAbort("shrink: the request was not refused for the chare\n");
       return refused();
     }
@@ -584,6 +606,7 @@ public:
   void pup(PUP::er &p) { p | v; p | got; p | it; p | gotIt; p | cookie; p | twin; }
 
   void step(int i, bool) {
+    if (loops) checkLoops();
     if (i != it + 1) CkAbort("shrink: Cell %d: step %d after %d\n", thisIndex, i, it);
     it = i;
     v = (3 * v + i + thisIndex) % 1000003;

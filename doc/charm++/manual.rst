@@ -15189,13 +15189,11 @@ run of one process, refuses the request.
   ``CkRescaleOnRequest`` runs.
 - Stored PE numbers are out of date after the change (not checked). This
   covers a PE number in the program's data; a proxy or a callback to one
-  branch of a group (``groupProxy[pe]``); and a proxy or a callback to a
-  chare that is not an array element, on a PE whose number changed or
-  that left, since it holds the PE's number; a future (``CkFuture``) or a
+  branch of a group (``groupProxy[pe]``); a future (``CkFuture``) or a
   semaphore (``CkSemaID``); a ``CkNcpyBuffer``, which must be made again;
-  and a callback of that kind registered as a CCS handler. An old number can now be that of another PE (when PE 1 of 4
-  leaves, 2 is the PE that was 3), and the message goes there without an
-  error.
+  and a callback to a group's branch registered as a CCS handler. An old
+  number can now be that of another PE (when PE 1 of 4 leaves, 2 is the PE
+  that was 3), and the message goes there without an error.
 - What a removed process does. ``charm_main`` returns in it, so its
   ``main`` returns 0 and the process exits while the others go on.
   Charm++'s own exit sequence does not run in it.
@@ -15207,10 +15205,13 @@ run of one process, refuses the request.
   unavailable with ``set_avail_vector``. The elements that the step moved
   are not moved back. If ``set_avail_vector`` leaves only PEs that the
   request removes, the run aborts at the step.
-- Chares that are not array elements cannot move. The request is refused
-  at the step while one is on a PE that it removes, or while one exists
-  that was created from there with an id (``CProxy_X::ckNew`` that returns
-  a proxy).
+- Chares that are not array elements cannot move, and their proxies hold a PE
+  number. The request is refused at the step (``[combo P73]``) while one is on
+  a PE that it removes or whose number it changes, or was created from there
+  with an id (``CProxy_X::ckNew`` that returns a proxy). Chares on PE 0, and on
+  PEs below the first one that is removed, are not affected. CkLoop makes no
+  such chares in a rescalable run: its loops run on the calling PE, as one
+  chunk.
 - Sections. A request that removes or adds PEs is refused once the program
   has made a section: an array section, also one over several arrays, a
   group section delegated to ``CkMulticastMgr``, or a section made by a
@@ -15271,7 +15272,8 @@ the machines that are left:
 - The callback is sent also for a request that was refused, at its give-up
   time and not before, so that a corrected request can still be made. A newer
   request that is accepted takes the place of an older one: if it has no
-  ``giveUpAfter``, no callback is sent.
+  ``giveUpAfter``, no callback is sent, so a request with a give-up time that
+  is superseded by one without never expires.
 - A rescale point in progress at the give-up time is finished first. If it
   carries the request out, no callback is sent.
 - The runtime does not end the program. A program without this callback, or
@@ -15327,6 +15329,8 @@ processes that wait. A request whose target is the number of PEs kept plus
   that costs speed only. With ``+setcpuaffinity`` alone a new process runs
   unbound, and the operating system places it. It ignores
   ``++server`` and ``++server-port``, with a warning: the CCS server is on PE 0.
+- With more than one ``+balancer`` option, a new PE starts at the balancer
+  that the others use at that time.
 - What the program registered while it ran is missing on a new PE unless a
   group's ``pup`` registers it again: callbacks of ``CkRescaleOnRequest`` and
   CCS handlers. Converse handlers must not be registered in a mainchare
@@ -15464,7 +15468,7 @@ found:
 - a quiescence detection in progress (``quiescence detection``);
 - a section made after the step's own check (``sections``);
 - an array element on a PE that is to leave, for example one that arrived
-  after the step's migrations (``elements on leaving PEs``);
+  after the step's migrations (``elements on leaving PEs, or chares on PEs that leave or change number``);
 - a message in one of reconverse's scheduler queues, such as a program's
   own Converse message (``scheduler queues hold messages``).
 
@@ -15595,7 +15599,8 @@ Combinations with other features, in this version:
   the in-memory checkpoint. Regions, counters and targets, ``CkChannel``
   and Converse persistent channels postpone a request, and a rescale
   point ordered with ``CkRescaleOrderPoint``. Also refused when PEs are
-  removed or added: sections.
+  removed or added: sections, a singleton chare whose PE leaves or changes
+  its number.
 - Not yet considered, and not supported: every other feature (the
   zero-copy post API and section reductions only as far as the checks
   above go), and the meta-balancer, asynchronous and timer-driven load

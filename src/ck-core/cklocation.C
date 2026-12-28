@@ -2909,11 +2909,7 @@ long CkLocalElements(char* b, size_t n, long* buffered)
     if (obj && obj->isLocMgr()) ((CkLocMgr*)obj)->iterate(namer);
   }
   *buffered = namer.buffered;
-  const long singletons = CkLocalSingletons();
-  if (singletons > 0 && namer.count == 0 && n > 0)
-    snprintf(b, n, "a singleton chare, or the id of one, of PE %d (a singleton chare "
-             "cannot move)", CkMyPe());
-  return namer.count + singletons;
+  return namer.count;
 }
 
 static void holdPoll(void*, double);

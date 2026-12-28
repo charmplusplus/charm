@@ -229,7 +229,6 @@ class Chare {
     CkLocRec *myRec;
   public:
     bool ckInitialized;
-    void ckRescaleRenumber() { thishandle.onPE = CkMyPe(); }
 #if CMK_ERROR_CHECKING
     int magic;
 #endif

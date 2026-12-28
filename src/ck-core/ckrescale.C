@@ -57,6 +57,7 @@ struct RescaleStateMsg {
 // The rescale point being reached changes the set of PEs (every process).
 bool g_changes = false;
 bool g_leaves = false;  // ... and removes this one
+bool g_renumbers = false;  // ... and gives this one another number
 bool g_joining = false;    // _ckRescaleJoining
 
 int g_oldNode = 0, g_oldCount = 0;       // set at each point
@@ -108,7 +109,7 @@ const char *const kCheckNames[] = {"reduction rounds", "reduction messages",
                                    "entry method messages",
                                    "quiescence detection",
                                    "sections",
-                                   "elements on leaving PEs",
+                                   "elements on leaving PEs, or chares on PEs that leave or change number",
                                    "held array messages"};
 const int kCheckEntries = sizeof(kCheckKinds) / sizeof(kCheckKinds[0]);
 
@@ -139,6 +140,7 @@ void pointCheck(long *v) {
   char what[128];
   long buffered = 0;
   v[12] = g_leaves ? CkLocalElements(what, sizeof(what), &buffered) : 0;
+  if (g_leaves || g_renumbers) v[12] += CkLocalSingletons();
   // For elements not found yet: lost with this PE, or with the element's old home.
   v[13] = g_changes ? CkArrayHeldMessages() : 0;
 }
@@ -251,6 +253,7 @@ void _ckRescalePointHandler(void *msg) {
   const int left = std::count(keep.begin(), keep.end(), 0);
   g_changes = left > 0 || joining > 0;
   g_leaves = left > 0 && !keep[CmiMyNode()];
+  g_renumbers = left > 0 && !g_leaves && std::count(keep.begin(), keep.begin() + CmiMyNode(), 0) > 0;
   g_oldNode = CmiMyNode();
   g_oldCount = CmiNumNodes();
   CmiRescaleRequest(left > 0 ? keep.data() : nullptr, CmiNumNodes(),
@@ -259,7 +262,7 @@ void _ckRescalePointHandler(void *msg) {
   CmiSetRescalePending(1);
   if (ConverseCleanup() == CMI_RESCALE_POSTPONED) {
     CmiSetRescalePending(0);
-    g_changes = g_leaves = false;
+    g_changes = g_leaves = g_renumbers = false;
     if (CkMyPe() == 0) finishOrder(CK_RESCALE_POSTPONED);
   }
 }
@@ -355,7 +358,7 @@ void _ckRescaleStateHandler(void *msg) {
 }
 
 void CkRescaleResume() {
-  g_changes = g_leaves = false;
+  g_changes = g_leaves = g_renumbers = false;
   const bool joined = CmiRescaleFirstPass() == CmiRescalePass();
   if (CmiRescaleMembershipChanged()) {
     if (g_startNode < 0 && !joined) {
@@ -377,7 +380,6 @@ void CkRescaleResume() {
 #if CMK_LBDB_ON
     LBManager::Object()->rescaleReset();
 #endif
-    CkSingletonRescaleReset();
     g_waitingDone.rescaleRenumber();
   } else {
     if (CkMyPe() == 0 && g_ordered) finishOrder(CK_RESCALE_CARRIED_OUT);

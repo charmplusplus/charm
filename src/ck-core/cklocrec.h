@@ -36,7 +36,6 @@ long CkMigrationHeldRecords();
 // request's step.
 long CkLocalElements(char *b, size_t n, long *buffered);
 long CkLocalSingletons();         // ck.C
-void CkSingletonRescaleReset();   // ck.C
 // This PE's reports of migrations held too long, in a line of their own or
 // in the summary line (tests).
 long CkMigrationHoldWarnings();
