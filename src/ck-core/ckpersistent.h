@@ -83,8 +83,9 @@
  * any owner can be between its AtSync() and ResumeFromSync(), or before their
  * last transfers have completed (it aborts where the runtime can see it).
  * Under +region_messages a transfer has completed once its .local or .done
- * has fired; messages still in flight from the destroyed array are dropped
- * at the owner, wherever it has migrated.
+ * has fired; a message still in flight from the destroyed array is applied
+ * if its region or counter still exists at the owner, and dropped if that has
+ * been destroyed, wherever the owner has migrated.
  *
  * A region, counter or target restored from a disk checkpoint aborts when
  * used: tear down before checkpointing, and set up again after a restart.

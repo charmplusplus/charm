@@ -12566,8 +12566,9 @@ the transport does:
   reply. Neither says that the data has landed at the owner; the owner's
   counter says that, as before. They are what "completed" means in the rule
   for destroying an origin's whole array: once they have fired the array may
-  be destroyed, and messages from it still in flight are dropped at the
-  owner, wherever it has migrated.
+  be destroyed. A message from it still in flight is applied if its region
+  or counter still exists at the owner, and dropped if that has been
+  destroyed, wherever the owner has migrated.
 - **Streams.** A transfer through a target in message mode with
   ``CkPutOpts::stream`` aborts (cell P35): give no stream. Its source (a
   get's destination) is then host memory, as for a host region without a
