@@ -325,8 +325,9 @@ void _ckRescaleHomesInformed() { finishOrder(CK_RESCALE_CARRIED_OUT); }
 void _ckRescaleHomeNotice(int n) {
   g_notices += n;
   if (g_notices != 0) return;
-  LBManager *mgr = LBManager::Object();
-  mgr->contribute(CkCallback(CkIndex_LBManager::RescaleHomesInformed(nullptr), 0, mgr->ckGetGroupID()));
+  // Not on LBManager, whose reductions a CCS client can start at any time (collectObjLoads).
+  CkSyncBarrier::object()->contribute(CkCallback(CkIndex_LBManager::RescaleHomesInformed(nullptr), 0,
+                                                 LBManager::Object()->ckGetGroupID()));
 }
 
 // On a PE that has just joined, whose other Charm++ messages are buffered until

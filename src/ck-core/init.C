@@ -626,6 +626,7 @@ static inline void _sendStats(void)
   envelope *env = _allocEnv(StatMsg, sizeof(statsHeader) + sizeof(Stats));
   statsHeader* msg = (statsHeader*)EnvToUsr(env);
   msg->n = 1;
+  CkpvAccess(_myStats)->setPe(CkMyPe());  // a rescale may have changed it
   memcpy(msg+1, CkpvAccess(_myStats), sizeof(Stats));
   CmiSetHandler(env, _exitHandlerIdx);
   CmiReduce(env, env->getTotalsize(), mergeStats);
@@ -832,6 +833,7 @@ static void _exitHandler(envelope *env)
       statsHeader* header = (statsHeader*)EnvToUsr(env);
       int n = header->n;
       Stats* currentStats = (Stats*)(header + 1);
+      _allStats = new Stats*[CkNumPes()];
       for (int i = 0; i < n; ++i)
       {
         _allStats[currentStats->getPe()] = currentStats;
@@ -1931,9 +1933,6 @@ void _initCharm(int unused_argc, char **argv)
 
 	// A process that joins may have the job's +restart argument.
 	if (faultFunc && !CmiRescaleJoining()) {
-#if CMK_WITH_STATS
-		if (CkMyPe()==0) _allStats = new Stats*[CkNumPes()];
-#endif
 		if (!inCommThread) {
                   CkArgMsg *msg = (CkArgMsg *)CkAllocMsg(0, sizeof(CkArgMsg), 0, GroupDepNum{});
                   msg->argc = CmiGetArgc(argv);
@@ -1945,9 +1944,6 @@ void _initCharm(int unused_argc, char **argv)
 		// The job that takes this process in sends what the main chares
 		// created (ckrescale.C).
 	}else if(CkMyPe()==0){
-#if CMK_WITH_STATS
-		_allStats = new Stats*[CkNumPes()];
-#endif
 		size_t i, nMains=_mainTable.size();
 
 		// Check CkArgMsg and warn if it contains any args starting with '+'.

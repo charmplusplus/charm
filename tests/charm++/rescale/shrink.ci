@@ -73,6 +73,12 @@ mainmodule shrink {
     entry LateNode();
     entry [exclusive] void ping();
   };
+  group [migratable] LoadsMap : CkArrayMap {
+    entry LoadsMap();
+  };
+  array [1D] Mapped {
+    entry Mapped();
+  };
   group [migratable] Fixed {
     entry Fixed();
   };

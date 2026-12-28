@@ -47,6 +47,10 @@
  * on and off again (CkLBSetAsync), which leaves the steps resumed on every PE
  * together. A PE that joins must do the same.
  *
+ * -objloads: an answer to the CCS request LBObjLoads (LBManager::collectObjLoads)
+ * begins on PE 1 before that PE has finished the rescale and on the others when
+ * it is complete.
+ *
  * -destroygroup: a group that is not [migratable] is destroyed on every PE
  * before the first request, which must not be refused for it.
  *
@@ -79,6 +83,7 @@
  */
 #include "ckmulticast.h"
 #include "ckdyn.h"
+#include "LBManager.h"
 #include "shrink.decl.h"
 #include <algorithm>
 #include <cstring>
@@ -170,6 +175,7 @@ class Main : public CBase_Main {
   int kind = NO_SECTION, homePe = 0;
   int asyncCalls = 0;  // -wasasync: calls of CkLBSetAsync still to make
   bool dynAsked = false;
+  bool objLoads = false;
 
   void part() {
     if (--waiting == 0) next();
@@ -200,6 +206,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-destroygroup")) {
         CProxy_Gone(CProxy_Gone::ckNew()).leave();
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-objloads")) {
+        objLoads = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-fixed")) {
@@ -252,6 +262,11 @@ public:
     demands = CProxy_Demand::ckNew(DEMANDS);
     if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
     if (fixed) CProxy_Fixed::ckNew();
+    if (objLoads) {
+      CkArrayOptions mapped(1);
+      mapped.setMap(CProxy_LoadsMap::ckNew());
+      CProxy_Mapped::ckNew(mapped);
+    }
     if (kind == DYN_SECTION) CkDynCreateManagers();
     else if (kind != NO_SECTION) branches[homePe].makeSection(kind);
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
@@ -520,6 +535,9 @@ public:
     if (workerPe >= 0) workerPe = CmiRescaleNewNode(workerPe);
     latesOf = now;
     joinedNow = c.join > 0;
+    if (objLoads)
+      for (int pe = 0; pe < CkNumPes(); pe++)
+        if (pe != 1) CProxy_LBManager(_lbmgr)[pe].collectObjLoads();
   }
 };
 
@@ -593,6 +611,23 @@ public:
     contribute(sizeof(int), &one, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, extraCount), mainProxy));
   }
+};
+
+// Runs at a rescale that changes the PEs (-objloads).
+class LoadsMap : public CBase_LoadsMap {
+public:
+  LoadsMap() {}
+  LoadsMap(CkMigrateMessage *m) : CBase_LoadsMap(m) {}
+  int procNum(int, const CkArrayIndex &) override { return 0; }
+  void rescaleReset() override {
+    if (CkMyPe() == 1) LBManager::Object()->collectObjLoads();
+  }
+};
+
+class Mapped : public CBase_Mapped {
+public:
+  Mapped() { usesAutoMeasure = false; }
+  Mapped(CkMigrateMessage *) { usesAutoMeasure = false; }
 };
 
 class Worker : public CBase_Worker {
