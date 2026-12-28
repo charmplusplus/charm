@@ -289,7 +289,10 @@ Arrival accounting: the migration message carries "ordered by the balancer"
 `pupElementsFor`): CentralLB counts it in `future_migrates_completed` and holds
 the end of the step (`CheckMigrationComplete`) until all are in, and the last
 one can turn the AtSync barrier on inside the call. TreeLB refuses
-asynchronous arrivals.
+asynchronous arrivals. An arrival whose `pup_buffer` data comes by zero-copy
+gets is reported at the unpack too, before the data has landed: a step that
+orders the element again before then aborts in `CkLocMgr::emigrate` (cell
+M124 zcPupWindow, array-broadcast-migration.md).
 
 `CheckMigrationComplete` switches to the next balancer under `+LBLoop`
 (`nextLoadbalancer`) before it releases the barrier hold that `SendStats` took.

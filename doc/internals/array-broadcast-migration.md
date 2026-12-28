@@ -88,7 +88,80 @@ in the local element table before its zero-copy reads complete, and its
 is listed in the location manager's `bufferedActiveRgetMsgs`, where ordinary
 messages to it wait. `attemptDelivery` skips such an element without
 advancing its epoch, so the broadcast stays in the store and the catch-up
-after `ckJustMigrated` delivers it.
+after `ckJustMigrated` delivers it. Calls that reach the element directly do
+not wait: an `[inline]` or `[local]` entry method (the stubs call
+`ckLocal()`), a program's own `ckLocal()` call, the local `CkDeliver_inline`
+branch of `CkArray::sendToPe` (inline callbacks, CkDyn, `CK_MSG_INLINE`) and
+TRAM's local delivery find the element and run on it before its data has
+landed. A balancing step's resume that reaches the element in that state
+(`ResumeFromSyncHelper`) sets its `resumeParked` flag instead of calling
+`ResumeFromSync`; after the arrival's work, `processAfterActiveRgetsCompleted`
+calls `resumeIfParked` on each element of the record (`callMethod`, which
+skips an element deleted meanwhile and stops if the record leaves), so every
+bound element whose resume came in that time gets it, once.
+`zcPupArrivalsBegun` holds the ids whose arrival's work has begun, from the
+top of `processAfterActiveRgetsCompleted` until the id leaves
+`bufferedActiveRgetMsgs`, just before the waiting messages are delivered.
+
+Three operations would break the arrival in this window, and each aborts
+with a message that names the remedy and `[combo M124]` (cell M124
+zcPupWindow, feature-combinations.md):
+
+- A whole-array destroy (`CkArray::ckDestroy`) that reaches a PE where an
+  element of the array has gets pending (`zcPupArrivingElements`), or while
+  an arrival's work is under way in its manager (`zcPupArrivalsBegun` not
+  empty: a destroy handled in a scheduler nested in `ckJustMigrated` or
+  `ResumeFromSync`): deleting the element would free the buffers the gets
+  write into and the record (and, for the manager's last array, the
+  location manager) that their completion looks up. The remedy is a destroy
+  after the step's `ResumeFromSync` or at quiescence (at quiescence for
+  elements that do not use AtSync and are bound to none that does: no resume
+  of theirs waits for the data). A destroy that reaches
+  the PE before the migration message deletes the array's branch there (and
+  the manager with its last array), and the migration is not completed;
+  that order is not detected. A destroy handled while the PE is in `CkExit`
+  (`_ckInCkExit()`, for example one sent from `ResumeFromSync` just before
+  `CkExit()`) returns without destroying: the program is exiting.
+- A deletion of the element by a direct call before its arrival's work has
+  begun (`ArrayElement::ckDestroy`; `ckDestroyLater` from a direct call
+  reaches it too, its message not being an array message). An element
+  deleted by a message (`proxy[i].ckDestroy()`) does not meet this: the
+  message waits with the others. The check applies also when a bound
+  element keeps the record: the gets are counted per id, for the whole
+  record (#4415), so the runtime cannot tell whether this element's buffers
+  are among those still being written. A deletion from `ckJustMigrated` on
+  is allowed.
+- A second migration (`CkLocMgr::emigrate`, which every migration passes)
+  while the id has gets pending and its arrival's work has not begun, or
+  while an element of the record has a step's resume parked: the pack would
+  send buffers the gets have not filled, or the parked resume, which is not
+  pupped, would be lost. The orders that can come then are a periodic or
+  manual step's, a step joined ahead with `AtSync(0)`, a `ckMigrate` by a
+  direct call, and a `ckMigrate` or `ReadyMigrate(true)` from
+  `ckJustMigrated` while the step's resume waits. `migrateMe` sends the
+  element a message, which waits; a program that mixes it with load
+  balancing follows the manual's rules for that (a reduction after
+  `ResumeFromSync` first). A `ckMigrate` from `ResumeFromSync` is refused on every route
+  (M129 resumeDirectMove, #4710); while another element of the record still
+  has its resume parked, this check aborts it first. The check is one test,
+  `bufferedActiveRgetMsgs` empty, on the common path: `resumeParked` is set
+  only while the id is there, and cleared by the walk before it leaves.
+
+The arrival is reported to the balancer, and the move ledger acknowledged,
+at the unpack (`immigrateWithDevice`), so the step that migrated the element can
+end, and resume it, before its data has landed; the resume is then parked as
+above. A disk checkpoint and the rescale point's vote count the migration as
+in progress until `processAfterActiveRgetsCompleted` (`CkMigrationFinished`,
+#4351), so a rescale point in that time is postponed. The gets are counted
+for quiescence until they complete (`zcQdIncrement`,
+`CkRdmaDirectAckHandler`), and the message that runs the arrival
+(`_zcpyPupCompleteHandler`) from its send until it is handled, so quiescence
+is never detected inside the window. Without the count of that message,
+quiescence could be detected between the gets' acknowledgements and the
+arrival only in a window that the order of the local queue closes, so a
+mutant fails only by a race; no test covers it deterministically. Tests park
+the gets with `CkZcPupTestParkGets` (ckrdma.C) to keep them in flight without
+a delay.
 
 The store (`BcastQueue`, ckarray.h) keeps one slot per epoch from its head
 upward. A slot records whether its broadcast has arrived (seen) and the
@@ -235,6 +308,34 @@ migration, at the memory cost of broadcasts kept until spring cleaning.
 - tests/charm++/bcast_zcpup: broadcasts while elements with `pup_buffer`
   data migrate to another process; the handler checks that `ckJustMigrated`
   ran first.
+- src/ck-core/ckarray.C: `CkArray::ckDestroy` and `ArrayElement::ckDestroy`
+  (the aborts for a whole-array destroy and a direct deletion in the
+  window); src/ck-core/cklocation.C: `CkLocMgr::emigrate` (the abort for a
+  second migration), `processAfterActiveRgetsCompleted` (the arrival's work,
+  the parked resumes), `CkMigratable::ResumeFromSyncHelper`;
+  src/ck-core/ckrdma.C: `CkZcPupTestParkGets`, `_zcpyPupCompleteHandler`.
+- tests/charm++/zerocopy/pup_buffer_destroy: with the gets parked, a
+  whole-array destroy (also of an owner of regions) and a deletion through
+  an `[inline]` entry method (also of a bound partner) abort; a deletion by
+  a message, from `ckJustMigrated`, at quiescence, and from a reduction
+  contributed in `ResumeFromSync` find the element arrived (its destructor
+  checks its data and `ckJustMigrated`); the insertion of a bound element on
+  the new PE in the window aborts ([combo M95], `CkArray::insertElement`).
+- tests/charm++/zerocopy/pup_buffer_step: with the gets parked, a second
+  migration ordered by a periodic step (`SetLBPeriod`, RotateLB), by a step
+  joined twice with `AtSync(0)` (the test's CentralLB `NextPeLB`), by
+  `ckMigrate` through an `[inline]` entry method, and by `ckMigrate` from
+  `ckJustMigrated` while the step's resume waits abort; `migrateMe` waits,
+  and `ckMigrate` from `ckJustMigrated` with no resume waiting is made at
+  once; a step's resume waits for the data, under the test's DistBaseLB
+  `NextPeDistLB` with `+LBSyncResume`, and for bound arrays each element is
+  resumed once, after its `ckJustMigrated`; after the resume that waited,
+  a `migrateMe` ordered at quiescence is made, and a `ckMigrate` from
+  `ResumeFromSync` aborts when a bound partner's resume still waits. The element's pup aborts if packed with its data not
+  landed.
+- tests/charm++/rescale: lbrescale `-zcpup`, every Cell with `pup_buffer`
+  data migrated at the first step with the gets parked: the rescale point is
+  postponed once (`migrations and post messages`), then carried out.
 - src/ck-core/ckarray.C: `CProxy_ArrayBase::ckInsertIdx`,
   `CkArray::prepareCtorMsg` (stamping on the inserting PE);
   src/ck-core/ckreduction.C: `CkReductionMgr::contributorStamped`,

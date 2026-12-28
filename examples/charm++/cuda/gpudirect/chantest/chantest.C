@@ -8,7 +8,11 @@
 // from the source-done of its previous put (one in flight, no barrier), and
 // migrates itself from its arrival handler every lb_period arrivals while its
 // peer keeps putting -- the puts a sender makes between acking a closing and
-// learning the receiver's new home are staged.
+// learning the receiver's new home are staged. A move waits while the
+// element's own put, a read into its buffer or a closing of its channel is in
+// flight, so it can land after the element's last arrival: an element does not
+// finish until it is on the PE its last migrateMe named, so every move it asks
+// for is counted, and a lost one hangs the run.
 //
 // Every run ends by quiescence detection: PASS is printed once the runtime
 // finds nothing left in flight, so the channel's protocol messages and the
@@ -611,6 +615,7 @@ class Elem : public CBase_Elem {
   // -a: puts issued, source-dones seen, puts received, moves made
   int n_put = 0, n_done = 0, n_recv = 0, moves = 0;
   bool finished = false;
+  int owed_to = -1;    // -a: the PE the last migrateMe named, until the element lands there
   // -H, -Z, -Y: the bytes of the note kept untaken (travels with element 0), and
   // whether it was kept and taken already.
   std::vector<char> held_note;
@@ -638,7 +643,7 @@ public:
     }
     p|peer;
     p|home_pe;
-    p|n_put; p|n_done; p|n_recv; p|moves; p|finished;
+    p|n_put; p|n_done; p|n_recv; p|moves; p|finished; p|owed_to;
     p|held_note; p|holding; p|held_taken;
     p|container;   // allocates the buffers on unpack
     p|my_ch;
@@ -796,7 +801,10 @@ public:
       n_recv++;
       if (n_recv == n_iters) { checkDone(); return; }
       // Nothing after the call (see doLB); the peer keeps putting meanwhile.
-      if (n_recv % lb_period == 0) migrateMe(1 - CkMyPe());
+      if (n_recv % lb_period == 0) {
+        owed_to = 1 - CkMyPe();
+        migrateMe(1 - CkMyPe());
+      }
       return;
     }
     n_recv++;
@@ -933,7 +941,7 @@ public:
     else checkDone();
   }
   void checkDone() {
-    if (finished || n_done < n_iters || n_recv < n_iters) return;
+    if (finished || owed_to != -1 || n_done < n_iters || n_recv < n_iters) return;
     finished = true;
     contribute(sizeof(int), &moves, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, asyncDone), main_proxy));
@@ -944,7 +952,12 @@ public:
     int migrated = (home_pe != CkMyPe()) ? 1 : 0;
     home_pe = CkMyPe();
     if (script_mode) { main_proxy.scriptEvent(EV_MIGRATED, scriptUnseen()); return; }
-    if (async_moves) { moves += migrated; return; }
+    if (async_moves) {
+      moves += migrated;
+      if (CkMyPe() == owed_to) owed_to = -1;
+      checkDone();
+      return;
+    }
     contribute(sizeof(int), &migrated, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, lbDone), main_proxy));
   }
