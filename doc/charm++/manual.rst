@@ -15200,9 +15200,11 @@ the machines that are left:
   at that moment ends first.
 
 Adding PEs. The program ``charm_coordinator``, in the ``bin`` directory of
-the build, holds the membership of the job. Start it first, on any host
-that all processes can reach, with the number of processes the job starts
-with; it prints the port it listens on, and runs until it is killed. The
+the build, lets processes join the job. Start it first, on any host that
+process 0 and the processes that are to join can reach; it prints the port
+it listens on, and runs until it is killed. If it ends, the job goes on, and
+no process can join any more; if it stops answering for 30 seconds, the job
+aborts. The
 job is then started with ``+coordinator <host>:<port>``. A process that is
 to join is the same program, started by itself at any time and on any
 node, with the same options and ``+newcomer``:
@@ -15210,7 +15212,7 @@ node, with the same options and ``+newcomer``:
 .. code-block:: bash
 
    $ export CHARM_COORDINATOR_TOKEN=$(openssl rand -hex 16)
-   $ charm_coordinator --port 7777 --initial-size 4 &
+   $ charm_coordinator --port 7777 &
    $ srun -n 4 ./app args +pe 4 +rescalable +coordinator $HOST:7777 &
    $ srun -n 1 ./app args +pe 1 +rescalable +coordinator $HOST:7777 +newcomer &
 
@@ -15237,6 +15239,10 @@ processes that wait. A request whose target is the number of PEs kept plus
   elements receive ``ResumeFromSync``. It uses the loads measured before
   the request (with ``+LBGreedyRefineTolerance 0``, an element that the first
   step moved counts with no load).
+- ``+pemap`` and ``+setcpuaffinity`` take effect in a new process when it has
+  its PE number. The processes that stay keep their CPUs also when they are
+  renumbered, so a new process can share a CPU with one of them. It ignores
+  ``++server`` and ``++server-port``, with a warning: the CCS server is on PE 0.
 - What the program registered while it ran is missing on a new PE unless a
   group's ``pup`` registers it again: callbacks of ``CkRescaleOnRequest`` and
   CCS handlers. Converse handlers must not be registered in a mainchare
