@@ -162,7 +162,18 @@ Since beta1:
   after its step's arrivals have landed (#4566). After a restart from a
   disk checkpoint, DistributedLB and DiffusionLB start from the state
   their constructors set; before, the first step after +restart could
-  hang, and +LBDebug named the balancer "Unknown" (fixes #4565).
+  hang, and +LBDebug named the balancer "Unknown" (fixes #4565). Under
+  +LBTestPESpeed, TreeLB's GreedyRefine and Refine strategies
+  (GreedyRefineLB, RefineLB) compare an object's load with PE loads in
+  seconds; they compared the load scaled by the measured speed, so
+  GreedyRefine kept no object on its PE and Refine moved none. On a
+  4-level TreeLB tree (the default on 128 or more physical nodes), the
+  root's transfer between process groups is now a 64-bit integer: under
+  +LBTestPESpeed it overflowed, so the step hung on x86-64. A transfer
+  that rounds to 0 is no longer sent; with four or more groups and very
+  small loads, its empty token set could end a group's count before the
+  group's decision arrived, and the step hung. The test option
+  +LBTestPESpeedValue gives every PE a fixed speed (#4675).
   An element with usesAutoMeasure = false is timed like
   any other; balancers no longer count its time twice, as PE background
   and as its set load (#4563). With PEs that resume each on their own
@@ -184,7 +195,14 @@ Since beta1:
   destruction or by an array created bound to its arrays, fires the
   next step after its resume when that step's kick reached it, or an
   element joined it there, during the step; before, it never fired
-  it, and the step hung (test: load_balancing/resume_recheck).
+  it, and the step hung (test: load_balancing/resume_recheck). An
+  element migrated or destroyed directly while its own ResumeFromSync
+  runs (ckMigrate, ckEmigrate, ckDestroy, or Charm.jl's migrate and
+  Charm.finish in Charm.resume) aborts with a message that names
+  thisProxy[thisIndex].ckDestroy() and ckDestroyLater(), messages, as
+  the way to delete it there; before, the barrier's resume of the PE's
+  other elements could read freed memory and crash (test:
+  load_balancing/resume_direct_move).
 
 - Fixed, checkpoint: PEs that write later keep the directory name
   (#4324); a disk checkpoint waits for a zero-copy migration's gets

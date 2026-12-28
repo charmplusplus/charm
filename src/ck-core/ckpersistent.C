@@ -3161,8 +3161,9 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
       CkAbort("Deleting %s, which migrated at a load-balancing step with regions or counters not yet destroyed and "
               "has not reached its ResumeFromSync: an owner is not deleted between its arrival at the step and its "
               "ResumeFromSync (ckJustMigrated included), unless its whole array is destroyed. Delete it before "
-              "AtSync, or from ResumeFromSync on. A deletion another object asks for meanwhile waits in the owner "
-              "until its ResumeFromSync (for example, set a flag and call ckDestroy there)\n",
+              "AtSync, or after its ResumeFromSync (from ResumeFromSync itself by a message, "
+              "thisProxy[thisIndex].ckDestroy()). A deletion another object asks for meanwhile waits in the "
+              "owner until its ResumeFromSync (for example, set a flag and send that message there)\n",
               describe(po->self, b, sizeof(b)));
     std::vector<const CkObjId*> owners;
     for (const auto& kv : po->used) {
