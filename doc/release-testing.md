@@ -121,8 +121,10 @@ order reaches interleavings of migrations, closings and resolves that the
 plain order seldom does. Before the fix of a migrated sender's untaken direct
 put, 3 of 100 such runs failed with `wrong at index` (put 4's buffer holding a
 later put's data). In the first two layouts also run `chantest +pe 2` with
-`-H`, `-B`, `-Z` and `-Y` three times each (in the first, also `-K`, which
-needs one process), and in the last two `-Z` and
+`-H`, `-B`, `-Z` and `-Y` three times each (in the first, also `-K` and
+`-G`, which need one process; `-G` has a staged put's DONE reach the sender
+before the previous put's credit, with a put queued in between that the credit
+must not issue), and in the last two `-Z` and
 `-Z -m 2` (a zero-byte put read by the receiver): these order every step and
 reach the untaken-put cases without the random order.
 

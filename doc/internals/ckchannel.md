@@ -719,7 +719,7 @@ stream, from a source a 10 ms kernel on another stream writes, so every copy
 must wait for that kernel; with `-S` the puts name that stream instead; `make
 test-batch`, part of `make test`, runs both and checks every PE's `CHAN-STATS`
 line: no batched copy without a stream, and, built with CUDA 12.8 or later,
-batched copies with `-S`; one host only), five scripted modes in which
+batched copies with `-S`; one host only), six scripted modes in which
 element 0 keeps a put's note without taking it, as a receiver whose SDAG waits
 for the tag does, and every step waits for a reply or for quiescence (a
 quiescence before a step's reply aborts, naming the phase and the reply it
@@ -735,7 +735,12 @@ spins on a flag that the sender's pack sets while the sender attaches and
 migrates at once, so the answer to that attach finds no copy; the receiver
 migrates again and its closing is acknowledged blind on the PE the sender
 left; put 3's resolve must name put 2, the put holding the buffer, as
-`replyResolve` takes it from `landed_seq`), and five
+`replyResolve` takes it from `landed_seq`) and `-G` (one process only: the
+receiver migrates away and back with put 2 untaken, so put 3, of zero bytes,
+is staged; the release of put 2 reads it at once and sends its DONE before put
+2's credit, and the receiver's inline arrival callback has the sender make put
+4 between the two; that credit must not issue put 4 while put 3 is in the
+buffer, the count check in `onCredit`), and five
 expected aborts: `-x` (a second sender), `-e` (a put after the destroy), `-c`
 (a put through the original of a copied channel), `-n` (a nodegroup puts from
 PE 0, then from PE 1) and `-o` (a nodegroup puts from PE 0, then PE 1 assigns

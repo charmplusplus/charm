@@ -79,6 +79,7 @@ test: all test-abort test-batch
 	$(call run, ./$(TARGET) +p2 -Y)
 	$(call run, ./$(TARGET) +p2 -B)
 	$(call one_process,-K)
+	$(call one_process,-G)
 
 # The modes that must abort, each with its message (grep -E).
 ABORT_n = CkChannel::put \(CkPut\): channel [0-9a-f]+'s sending copy is bound to PE 0, where its first put or attach ran, but is used on PE 1
