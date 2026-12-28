@@ -22,7 +22,13 @@
 #               "srun --mpi=pmix"; frontier: plain "srun")
 #   LAUNCHER_ARGS_SINGLE / LAUNCHER_ARGS_MULTI
 #               launcher flags for the two passes (defaults are srun's
-#               node/cpu flags; set both empty to use lcrun on a workstation)
+#               node/cpu flags; set both empty to use lcrun on a workstation).
+#               testrun replaces "%c" in them with the cores each process of
+#               a run needs, one per PE, so the default "-c%c" gives a +p23
+#               run 23 cores and a +p2 run 2.
+#   CORES_PER_NODE
+#               the most cores the runs take on one node (default: 4 fewer
+#               than the node has, to leave some for the system)
 #   CHECK       1 = checking run: the tests are compiled with
 #               AddressSanitizer and libstdc++'s assertions (CHECK_OPTS
 #               below) and CHARM_BUILD must be a build made with the same
@@ -53,14 +59,20 @@ PROCS=${PROCS:-2}
 # srun. Anvil works with pmi2. LAUNCHER in the environment overrides any of
 # them.
 SITE_LAUNCHER="srun --mpi=pmi2"
-LAUNCHER_ARGS_SINGLE=${LAUNCHER_ARGS_SINGLE-"-N1 -c8"}
+# One core per PE ("%c", filled in by testrun for each run): a fixed number
+# starved the runs that ask for more PEs (zc_post_async's +p23 aborted with
+# "Multiple PEs assigned to same core" under -c8) and was too many for the
+# tests that start 6 processes.
+LAUNCHER_ARGS_SINGLE=${LAUNCHER_ARGS_SINGLE-"-N1 -c%c"}
 if [[ $NODES -ge 2 ]]; then
-  LAUNCHER_ARGS_MULTI=${LAUNCHER_ARGS_MULTI-"-N$NODES --ntasks-per-node=$((PROCS / NODES)) -c8"}
+  LAUNCHER_ARGS_MULTI=${LAUNCHER_ARGS_MULTI-"-N$NODES --ntasks-per-node=$((PROCS / NODES)) -c%c"}
   MULTI_SHAPE="${PROCS}proc-${NODES}nodes"
 else
-  LAUNCHER_ARGS_MULTI=${LAUNCHER_ARGS_MULTI-"-N1 -c4"}
+  LAUNCHER_ARGS_MULTI=${LAUNCHER_ARGS_MULTI-"-N1 -c%c"}
   MULTI_SHAPE="${PROCS}proc-1node"
 fi
+node_cores=${SLURM_CPUS_ON_NODE:-$( (nproc || getconf _NPROCESSORS_ONLN) 2> /dev/null)}
+CORES_PER_NODE=${CORES_PER_NODE:-$(( ${node_cores:-8} > 8 ? ${node_cores:-8} - 4 : ${node_cores:-8} ))}
 
 case "$SITE" in
   anvil)
@@ -162,7 +174,7 @@ if [[ -z "$build_bin" || "$(cd bin 2>/dev/null && pwd -P)" != "$build_bin" ]]; t
 fi
 
 LAUNCHER=${LAUNCHER:-$SITE_LAUNCHER}
-echo "SITE=$SITE CHECK=$CHECK NODES=$NODES PROCS=$PROCS LAUNCHER=\"$LAUNCHER\" CHARM_BUILD=$CHARM_BUILD"
+echo "SITE=$SITE CHECK=$CHECK NODES=$NODES PROCS=$PROCS LAUNCHER=\"$LAUNCHER\" CORES_PER_NODE=$CORES_PER_NODE CHARM_BUILD=$CHARM_BUILD"
 echo "JOB=${SLURM_JOB_ID:-none} NODELIST=${SLURM_JOB_NODELIST:-none} DATE=$(date)"
 fail=0
 for d in "${DIRS[@]}"; do
@@ -170,10 +182,10 @@ for d in "${DIRS[@]}"; do
     echo "RESULT $d build exit=BUILD-FAIL"; fail=1; continue
   fi
   # single process: testrun appends -n 1 to the launcher
-  TESTRUN_LAUNCHER="$LAUNCHER $LAUNCHER_ARGS_SINGLE" TESTRUN_PROCS=1 \
+  TESTRUN_LAUNCHER="$LAUNCHER $LAUNCHER_ARGS_SINGLE" TESTRUN_MAX_CORES=$CORES_PER_NODE TESTRUN_PROCS=1 \
     ${TIMEOUT:+$TIMEOUT 600} make -C "$d" test ${MAKE_OPTS[@]+"${MAKE_OPTS[@]}"} > "$d/site-1proc.out" 2>&1; e1=$?
   echo "RESULT $d 1proc exit=$e1$(reason "$e1" "$d/site-1proc.out")"
-  TESTRUN_LAUNCHER="$LAUNCHER $LAUNCHER_ARGS_MULTI" TESTRUN_PROCS=$PROCS \
+  TESTRUN_LAUNCHER="$LAUNCHER $LAUNCHER_ARGS_MULTI" TESTRUN_MAX_CORES=$((CORES_PER_NODE * NODES)) TESTRUN_PROCS=$PROCS \
     ${TIMEOUT:+$TIMEOUT 600} make -C "$d" test ${MAKE_OPTS[@]+"${MAKE_OPTS[@]}"} > "$d/site-$MULTI_SHAPE.out" 2>&1; e2=$?
   echo "RESULT $d $MULTI_SHAPE exit=$e2$(reason "$e2" "$d/site-$MULTI_SHAPE.out")"
   [[ $e1 -eq 0 && $e2 -eq 0 ]] || fail=1

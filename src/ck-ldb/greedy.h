@@ -75,15 +75,20 @@ class GreedyRefine : public Strategy<O, P, S>
 
     M *= tolerance;
 
+    // need custom heap that allows removal of elements from any position
+    ProcHeap<P> procHeap(procs);
+
     // Objects of equal load are placed in order of their old PE's load,
     // least loaded first, then by old PE and index: they stay where they
     // fit before a move can take the room. The order does not depend on the
     // order in which the PEs' statistics arrived.
     std::vector<float> oldPeLoad(CkNumPes(), 0.0f);
     for (const auto& q : procs) oldPeLoad[ptr(q)->id] = ptr(q)->getLoad();
+    // An old PE outside procs is the heap's slot 0, a default processor (id -1,
+    // speed[0] 1; TreeLB's loads have one dimension).
     for (const auto& o : objs)
       if (ptr(o)->oldPe >= 0 && ptr(o)->oldPe < CkNumPes())
-        oldPeLoad[ptr(o)->oldPe] += ptr(o)->getLoad();
+        oldPeLoad[ptr(o)->oldPe] += procHeap.getProc(ptr(o)->oldPe).objLoad(ptr(o));
     auto peLoadOf = [&](int pe) {
       return (pe >= 0 && pe < CkNumPes()) ? oldPeLoad[pe] : 0.0f;
     };
@@ -96,15 +101,13 @@ class GreedyRefine : public Strategy<O, P, S>
       return ptr(a)->id < ptr(b)->id;
     });
 
-    // need custom heap that allows removal of elements from any position
-    ProcHeap<P> procHeap(procs);
     P p;
     for (const auto& o : objs)
     {
       // TODO improve the case where the proc is not in my list of processors (because
       // it belongs to a foreing domain). procHeap API should return an error?
       P& oldPe = procHeap.getProc(ptr(o)->oldPe);
-      if ((oldPe.id >= 0) && (oldPe.getLoad() + ptr(o)->getLoad() <= M))
+      if ((oldPe.id >= 0) && (oldPe.getLoad() + oldPe.objLoad(ptr(o)) <= M))
         p = oldPe;
       else
         p = procHeap.top();

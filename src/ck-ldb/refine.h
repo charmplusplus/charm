@@ -104,13 +104,13 @@ class RefineA : public Strategy<O, P, S>
         for (auto it = heavy_objs.begin(); it != heavy_objs.end(); it++)
         {
           O& o = *it;
-          if (lightest.getLoad() + o.getLoad() <= M)
+          if (lightest.getLoad() + lightest.objLoad(o) <= M)
           {
             heavy_processors.pop();
-            heavy.load -= o.getLoad();
+            heavy.load -= heavy.objLoad(o);
             for (auto& light : light_processors)
             {
-              if (light.getLoad() + o.getLoad() <= M)
+              if (light.getLoad() + light.objLoad(o) <= M)
               {
                 solutions.back().assign(o, light);
                 lightH.remove(light);
@@ -243,9 +243,9 @@ class RefineB : public Strategy<O, P, S>
         for (auto i = heavy_objs.begin(); i != heavy_objs.end(); i++)
         {
           O& o = *i;
-          if (light.getLoad() + o.getLoad() <= M)
+          if (light.getLoad() + light.objLoad(o) <= M)
           {
-            heavy.load -= o.getLoad();
+            heavy.load -= heavy.objLoad(o);
             solutions.back().assign(o, light);
             light_maxload = std::max(light_maxload, light.getLoad());
             heavy_objs.erase(i);

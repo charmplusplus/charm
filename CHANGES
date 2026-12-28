@@ -193,7 +193,18 @@ Since beta1:
   after its step's arrivals have landed (#4566). After a restart from a
   disk checkpoint, DistributedLB and DiffusionLB start from the state
   their constructors set; before, the first step after +restart could
-  hang, and +LBDebug named the balancer "Unknown" (fixes #4565).
+  hang, and +LBDebug named the balancer "Unknown" (fixes #4565). Under
+  +LBTestPESpeed, TreeLB's GreedyRefine and Refine strategies
+  (GreedyRefineLB, RefineLB) compare an object's load with PE loads in
+  seconds; they compared the load scaled by the measured speed, so
+  GreedyRefine kept no object on its PE and Refine moved none. On a
+  4-level TreeLB tree (the default on 128 or more physical nodes), the
+  root's transfer between process groups is now a 64-bit integer: under
+  +LBTestPESpeed it overflowed, so the step hung on x86-64. A transfer
+  that rounds to 0 is no longer sent; with four or more groups and very
+  small loads, its empty token set could end a group's count before the
+  group's decision arrived, and the step hung. The test option
+  +LBTestPESpeedValue gives every PE a fixed speed (#4675).
   An element with usesAutoMeasure = false is timed like
   any other; balancers no longer count its time twice, as PE background
   and as its set load (#4563). With PEs that resume each on their own
@@ -272,6 +283,29 @@ Since beta1:
   nocopypost entry (#4471); a nocopydevice send to an element with no
   known location (#4309); pup_buffer with an empty buffer, and a
   duplicate device ack (#4540).
+
+- Fixed, zero-copy pup (#4687): an array element that migrates with
+  pup_buffer data to a PE of another process is complete there only once
+  that PE's zero-copy gets have landed. Destroying the whole array in
+  that time crashed, or aborted with the regions' message ([combo M4])
+  for an owner of regions; it now aborts with a message that names the
+  remedy (destroy the array after the step's ResumeFromSync, or at
+  quiescence). Migrating the element again in that time (a periodic or
+  joined-ahead load balancing step, ckMigrate by a direct call, or a
+  migration before the ResumeFromSync of the step that migrated it) packed
+  unfilled buffers or lost that ResumeFromSync; it now aborts likewise,
+  as does deleting the element by a direct call (an [inline] or [local]
+  entry method, ckLocal(), an inline callback, TRAM's local delivery).
+  Inserting an element of a bound array at that index on that PE in
+  that time, also by a [createhere] or [createhome] message that creates
+  it, aborts too ([combo M95]). Every bound element whose
+  ResumeFromSync came in that time gets it; only one per index did
+  before. Quiescence is no longer detected between the gets and the
+  element's arrival. AMPI: a one-sided call (put, get, accumulate,
+  get-accumulate, compare-and-swap) to a rank on the same PE that is
+  still arriving goes by message instead of reading the rank, and under
+  -pieglobals the lookup of a user-defined reduction operator skips such
+  ranks.
 
 - Fixed, regions: after the origins' array was destroyed and the owner
   migrated at a load-balancing step, destroying a counter before its

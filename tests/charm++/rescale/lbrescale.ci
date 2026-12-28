@@ -1,4 +1,5 @@
 mainmodule lbrescale {
+  extern module CentralLB;
   readonly CProxy_Main mainProxy;
   readonly CProxy_Cell cellProxy;
   readonly CProxy_Tally tallyProxy;
@@ -7,6 +8,14 @@ mainmodule lbrescale {
   readonly int asyncJoin;
   readonly std::vector<int> pinnedCells;
   readonly int readyLatePe;
+  readonly int zcPup;
+
+  initnode void registerRescaleNextPeLB(void);
+
+  // -zcpup: every Cell to the next PE at the first step
+  group [migratable] RescaleNextPeLB : CentralLB {
+    entry void RescaleNextPeLB(const CkLBOptions &);
+  };
 
   mainchare Main {
     entry Main(CkArgMsg *m);
@@ -20,6 +29,9 @@ mainmodule lbrescale {
     entry void refusalQuiet();
     entry void verifyAllFinal();
     entry void next();
+    entry [reductiontarget] void zcParked();
+    entry void zcHeld();
+    entry [reductiontarget] void zcUnparked(int parked);
   };
 
   array [1D] Cell {
@@ -41,5 +53,7 @@ mainmodule lbrescale {
     entry void requestStepHook(int first, int count);
     entry void asyncHere();
     entry void requestHere();
+    entry void parkGets();
+    entry void unparkGets();
   };
 };

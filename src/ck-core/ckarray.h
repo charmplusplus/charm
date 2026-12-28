@@ -834,6 +834,9 @@ private:
   CkArrayIndex numInitial;  /// Number of initial array elements
   bool isInserting;         /// Are we currently inserting elements?
   int numPesInited;
+  /// Elements of this array whose migration's zero-copy pup gets are pending
+  /// here, or whose arrival's work is under way
+  int zcPupArrivingElements();
 
   /// Allocate space for a new array element
   ArrayElement* allocate(int elChareType, CkMessage* msg, bool fromMigration,

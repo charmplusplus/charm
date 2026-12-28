@@ -44,6 +44,7 @@ class CkLBArgs
   bool _lb_syncResume;
   bool _lb_samePeSpeed;     // ignore cpu speed
   bool _lb_testPeSpeed;     // test cpu speed
+  int _lb_testPeSpeedValue;  // for tests: the speed every PE reports (0: measured)
   bool _lb_useCpuTime;      // use cpu instead of wallclock time
   bool _lb_statson;         // stats collection
   bool _lb_traceComm;       // stats collection for comm
@@ -121,6 +122,7 @@ class CkLBArgs
     _lb_debug = 0;
     _lb_ignoreBgLoad = _lb_useCpuTime = false;
     _lb_syncResume = true;
+    _lb_testPeSpeedValue = 0;
     _lb_printsummary = _lb_migObjOnly = false;
     _lb_statson = true;
     _lb_traceComm = false;
@@ -168,6 +170,7 @@ class CkLBArgs
   inline bool& syncResume() { return _lb_syncResume; }
   inline bool& samePeSpeed() { return _lb_samePeSpeed; }
   inline bool& testPeSpeed() { return _lb_testPeSpeed; }
+  inline int& testPeSpeedValue() { return _lb_testPeSpeedValue; }
   inline bool& useCpuTime() { return _lb_useCpuTime; }
   inline bool& statsOn() { return _lb_statson; }
   inline bool& traceComm() { return _lb_traceComm; }

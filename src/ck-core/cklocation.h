@@ -542,7 +542,6 @@ private:
   using LocationRequestBuffer =
       std::unordered_map<CkArrayIndex, std::vector<int>, IndexHasher>;
   using LocRecHash = std::unordered_map<CmiUInt8, CkLocRec*>;
-  using ElemMap = std::unordered_map<CmiUInt8, CkMigratable*>;
 
   // Map of an index to a location record, which only exists for local elements
   LocRecHash hash;
@@ -759,6 +758,9 @@ private:
 
 public:
   MsgBuffer bufferedActiveRgetMsgs;
+  // Ids of bufferedActiveRgetMsgs whose arrival work has begun
+  // (processAfterActiveRgetsCompleted; cell M124 zcPupWindow)
+  std::unordered_set<CmiUInt8> zcPupArrivalsBegun;
 
   CkLocMgr(CkArrayOptions opts);
   CkLocMgr(CkMigrateMessage* m);
@@ -993,10 +995,6 @@ public:
   // If this returns n, and there are k associated arrays, that
   // means k*n elements are living here
   unsigned int numLocalElements();
-
-  // Map stores the CkMigratable elements that have active Rgets
-  // ResumeFromSync is not called for these elements until the Rgets have completed
-  ElemMap toBeResumeFromSynced;
 
   // Advisories:
   /// Tell the home that idx lives where e says (unless the home is this PE or e.pe).
