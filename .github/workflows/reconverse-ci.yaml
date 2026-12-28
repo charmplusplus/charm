@@ -1070,6 +1070,7 @@ jobs:
             relink.script \
             src/scripts/commitid.sh \
             src/scripts/testrun \
+            tests/site/weekly.sh \
             .github/ci/run-tests.sh \
             .github/ci/apt-install.sh
 
