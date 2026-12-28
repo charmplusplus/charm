@@ -424,6 +424,7 @@ endif
 	$(call aborts,-expect improve -nonmig 0 -leave 1 -availpe 1 +balancer GreedyRefineCentralLB,set_avail_vector must be called on PE 0)
 	# DiffusionLB refuses a PE marked unavailable.
 	$(call aborts,-expect improve -nonmig 0 -leave 1 +balancer DiffusionLB,combo M88)
+	$(call aborts,-expect improve +balancer GreedyLB +LBTestPESpeedValue 0,+LBTestPESpeedValue must be at least 1)
 	# DiffusionLB's graph builder on fixed inputs: two groups of processes
 	# with no bytes between them, processes that send nothing (with and
 	# without room around them), a process whose partner has no room left
@@ -433,6 +434,17 @@ endif
 	# lbsweep.C): an object moves to another PE only when the move lowers the
 	# larger of the two PEs' loads.
 	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -withincheck 1)
+	# TreeLB's GreedyRefine, RefineA and RefineB with PE speeds as under
+	# +LBTestPESpeed, on fixed inputs (-speedcheck in lbsweep.C).
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p4 -speedcheck 1)
+	# RefineA and RefineB through TreeLB under +LBTestPESpeed, in one process:
+	# every PE has the process's measured speed, which cancels except for float
+	# rounding, and both runs end at max/avg 1.0 with 10 or fewer migrations per
+	# step, far from the bounds. GreedyRefineLB has no such row: with these loads
+	# its test for keeping an object sits on exact ties, which rounding of the
+	# measured speed can tip; -speedcheck covers it.
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -maxmig 0.5 +balancer RefineLB +LBTestPESpeed)
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -maxmig 0.5 +balancer TreeLB +TreeLBFile refineb.json +LBTestPESpeed)
 	# DiffusionLB with fewer elements than PEs, or one per PE: after step 0
 	# every element has a PE of its own, no placement is better, and nothing
 	# may move (-maxmig 0). Uniform loads that the elements on every fourth PE
@@ -466,6 +478,14 @@ endif
 	rm -f lbdump.* lbsim.out
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -localfreq 2 +balancer TreeLB +TreeLBFile 2groups.json +LBDebug 1)
+	# The same tree under +LBTestPESpeed with a fixed speed of 10^6: the root's
+	# transfer between the two groups is 500 s x 10^6 work units, which
+	# overflowed an int (x86-64 hung; arm64 moved almost nothing). PE 0's
+	# decision line shows the exact nominal transfer, 5x10^8 x 10^4.
+	@$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -localfreq 2 +balancer TreeLB +TreeLBFile 2groups.json +LBTestPESpeedValue 1000000 +LBDebug 2) > speed2g.out 2>&1; rc=$$?; cat speed2g.out; \
+	if [ $$rc -ne 0 ] || ! grep -q "NodeSetLevel: incoming=0 outgoing=5000000000000" speed2g.out; then \
+	  echo "lbsweep 2groups.json +LBTestPESpeedValue: failed, or the transfer line is missing"; exit 1; fi
+	rm -f speed2g.out
 	# The vector set on PE 0, in the other process than the deciding PE 2 or 3;
 	# PE 3 leaves and returns; broadcast and scattered; in the search, with the
 	# deciding PE moving within a process and across processes; two balancers
@@ -486,6 +506,18 @@ ifneq ($(RUN_PROCS),)
 	# DiffusionLB (see LBS above):
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -trigger 1 -steps 4 +balancer DiffusionLB +LBSyncResume)
 ifneq ($(filter 2,$(TESTRUN_PROCS)),)
+	# The 4-level tree with three process groups (3 processes of 2 PEs): at
+	# speed 500 group 0 sends two moves that each fit an int but whose sum,
+	# its outgoing count, does not.
+	@$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -tol 1.5 -localfreq 2 +balancer TreeLB +TreeLBFile 3groups.json +LBTestPESpeedValue 500 +LBDebug 2) > speed3g.out 2>&1; rc=$$?; cat speed3g.out; \
+	if [ $$rc -ne 0 ] || ! awk '/NodeSetLevel: incoming=0 outgoing=/ { split($$0, a, "outgoing="); if (a[2] + 0 > 2147483647) ok = 1 } END { exit !ok }' speed3g.out; then \
+	  echo "lbsweep 3groups.json +LBTestPESpeedValue: failed, or group 0 did not send more than 2^31"; exit 1; fi
+	rm -f speed3g.out
+	# Four groups of one process, loads scaled by 2^-18 so that one of the
+	# root's transfers rounds to 0 (on PE 0's group, in any arrival order of
+	# the statistics): a move of 0 sent an empty token set that could end the
+	# destination's count before its decision came, and the step hung.
+	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect improve -tol 1.1 -localfreq 2 -map process -profile uniform -nonmig 0 -blockweights 1.23/1.17/0.8/0.8 -scale 18 +balancer TreeLB +TreeLBFile 4groups.json)
 	# DiffusionLB in more processes, in the 2-process run only. Three processes
 	# of two PEs: one process holds no element at the start; and the processes
 	# even against each other, as above.
