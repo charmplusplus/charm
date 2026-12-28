@@ -365,10 +365,12 @@ One name per id (section 3), sorted by id. M36 is a planned cell (section 5); M4
 | M96 | boundInsertLocalMove |
 | M97 | lateMsgToMovedElem |
 | M119 | resumedEpochJoin |
+| M125 | unevenHostsGpu |
 | M126 | arrayDestroyRace |
 | M127 | memCkptDestroyedArray |
 | M128 | diskCkptDestroyedGroup |
 | M129 | resumeDirectMove |
+| M130 | gpushmMultiDevice |
 | P1 | deviceRegionLocal |
 | P2 | regionsDiskCkpt |
 | P3 | migrateMeRegions |
