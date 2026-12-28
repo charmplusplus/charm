@@ -62,9 +62,7 @@
  */
 #include "region_device.decl.h"
 #include "rdshim.h"
-#if !CMK_GPU
-#include "ckpersistent-impl.h"  // CkPersistentUseMockDeviceForTest
-#endif
+#include "ckpersistent-impl.h"  // CkPersistentMessageMode; CkPersistentUseMockDeviceForTest
 #include <cstdint>
 #include <cstring>
 #include <string>
