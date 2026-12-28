@@ -567,6 +567,9 @@ class ampiPeMgr : public CBase_ampiPeMgr {
     ampiPeMgrProxy = thisgroup;
   }
   ampiPeMgr(CkMigrateMessage *m) noexcept : CBase_ampiPeMgr(m) {}
+  const char *ckRescaleRefusal() const override {
+    return "AMPI programs cannot remove or add PEs [combo P72]; keep every PE";
+  }
   // Runs on PE 0, so code is the one the exit handler passes to ConverseExit in
   // PE 0's process, which is the status the launcher reports (MPI_Abort).
   void exitWithCode(int code) noexcept { CkExit(code); }

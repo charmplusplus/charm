@@ -1798,6 +1798,10 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
                "[combo P26]", kept, CkNumPes(), why);
       return buf;
     }
+#if CMK_GPU
+    return "the request changes the PEs, and this is a GPU build of Charm++, in which that has "
+           "not been tested [combo M36]: use a build without cuda or hip, or keep every PE";
+#endif
     const char* name = nullptr;
     if ((why = CkGroupRescaleRefusal(&name)) != nullptr)
     {

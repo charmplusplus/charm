@@ -15144,6 +15144,8 @@ run of one process, refuses the request.
   ``const char *ckRescaleRefusal() const`` and returns the reason, and a
   request that removes or adds PEs is refused with it. TRAM's streamers
   (``NDMeshStreamer``) do this.
+- In a GPU build (``cuda`` or ``hip``) and in an AMPI program, a request that
+  removes or adds PEs is refused (``[combo M36]``, ``[combo P72]``).
 - With ``+LBCentPE``, the PE it names must stay; otherwise the request
   is refused.
 - Tracing. A request that removes or adds PEs is refused when the program is
