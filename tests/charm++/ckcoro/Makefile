@@ -49,10 +49,10 @@ trace-test: tracetest
 	@for c in "EVENT 911 tracetest-event" "STAT 912 tracetest-stat"; do \
 	  cat trc/*.sts | tr -d '\r' | grep -qx "$$c" || { echo "tracetest: no line '$$c' in the .sts file"; grep -E "^(EVENT|STAT) " trc/*.sts; exit 1; }; \
 	done; echo "tracetest: the user event and user stat names are in the .sts file"
-	@for c in "28 tracetest-note" "29 tracetest-bracket"; do \
+	@for c in "28 3 tracetest-note" "29 5 tracetest-bracket"; do \
 	  set -- $$c; \
-	  n=$$(gzip -dcf trc/*.log* | awk -v t="$$1" -v s="$$2" '$$1 == t && index($$0, s) {n++} END {print n+0}'); \
-	  echo "tracetest: $$n records of type $$1 with $$2, expected 4"; \
+	  n=$$(gzip -dcf trc/*.log* | tr -d '\r' | awk -v t="$$1" -v f="$$2" -v s="$$3" '$$1 == t && $$f == length(s) && $$(f+1) == s && NF == f+1 {n++} END {print n+0}'); \
+	  echo "tracetest: $$n records of type $$1 with fields $$2 and up \"$${#3} $$3\" (length, space, text), expected 4"; \
 	  test "$$n" -eq 4 || exit 1; \
 	done
 

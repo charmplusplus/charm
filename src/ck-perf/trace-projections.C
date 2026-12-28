@@ -671,6 +671,18 @@ void LogPool::modLastEntryTimestamp(double ts)
 
 
 
+// A note in the log: its length, one space, its text. Projections reads the
+// length up to the space, then that many characters.
+static void pupNote(PUP::er &p, std::string &note)
+{
+  int length = (int)note.size();
+  char space = ' ';
+  p|length;
+  p|space;
+  if (p.isUnpacking()) note.resize(length);
+  PUParray(p, &note[0], length);
+}
+
 void LogEntry::pup(PUP::er &p)
 {
   int i;
@@ -761,14 +773,14 @@ void LogEntry::pup(PUP::er &p)
 	break;
     case USER_SUPPLIED_NOTE:
 	  p|itime;
-	  p|userSuppliedNote;
+	  pupNote(p, userSuppliedNote);
 	  break;
     case USER_SUPPLIED_BRACKETED_NOTE:
       //CkPrintf("Writting out a USER_SUPPLIED_BRACKETED_NOTE\n");
 	  p|itime;
 	  p|iEndTime;
 	  p|event;
-	  p|userSuppliedNote;
+	  pupNote(p, userSuppliedNote);
 	  break;
     case MEMORY_USAGE_CURRENT:
       p | memUsage;
