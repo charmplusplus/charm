@@ -92,6 +92,10 @@
  * -stale: as -section, and after the first rescale a member contributes with a
  * cookie of a section that has no member on its PE, which must abort.
  *
+ * -objloads: an answer to the CCS request LBObjLoads (LBManager::collectObjLoads)
+ * begins on PE 1 before that PE has finished the rescale and on the others when
+ * it is complete.
+ *
  * -destroygroup: a group that is not [migratable] is destroyed on every PE
  * before the first request, which must not be refused for it.
  *
@@ -124,6 +128,7 @@
  */
 #include "ckmulticast.h"
 #include "ckdyn.h"
+#include "LBManager.h"
 #include "shrink.decl.h"
 #include <algorithm>
 #include <cstring>
@@ -221,6 +226,7 @@ class Main : public CBase_Main {
   CProxy_Worker worker;
   bool quiet = false, chain = false, run = false, section = false, fixed = false, early = false, gotEarly = false;
   bool again = false, once = false, cookiesOld = true;
+  bool objLoads = false;
   bool stale = false, groupSection = false, own = false, lateClient = false;
   bool late = false, refusedFirst = false, dyn = false, partClients = false;
   int parts = 0;  // of partTotal
@@ -254,6 +260,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-destroygroup")) {
         CProxy_Gone(CProxy_Gone::ckNew()).leave();
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-objloads")) {
+        objLoads = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-fixed")) {
@@ -364,6 +374,11 @@ public:
     demands = CProxy_Demand::ckNew(DEMANDS);
     if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
     if (fixed) CProxy_Fixed::ckNew();
+    if (objLoads) {
+      CkArrayOptions mapped(1);
+      mapped.setMap(CProxy_LoadsMap::ckNew());
+      CProxy_Mapped::ckNew(mapped);
+    }
     if (dyn) CkDynCreateManagers();
     if (section && homePe < 0) {
       sectionProxy = cellSection();
@@ -687,6 +702,9 @@ public:
     latesOf = now;
     joinedNow = c.join > 0;
     if (!c.leave.empty()) cookiesOld = true;
+    if (objLoads)
+      for (int pe = 0; pe < CkNumPes(); pe++)
+        if (pe != 1) CProxy_LBManager(_lbmgr)[pe].collectObjLoads();
   }
 };
 
@@ -826,6 +844,23 @@ public:
     contribute(sizeof(int), &one, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, extraCount), mainProxy));
   }
+};
+
+// Runs at a rescale that changes the PEs (-objloads).
+class LoadsMap : public CBase_LoadsMap {
+public:
+  LoadsMap() {}
+  LoadsMap(CkMigrateMessage *m) : CBase_LoadsMap(m) {}
+  int procNum(int, const CkArrayIndex &) override { return 0; }
+  void rescaleReset() override {
+    if (CkMyPe() == 1) LBManager::Object()->collectObjLoads();
+  }
+};
+
+class Mapped : public CBase_Mapped {
+public:
+  Mapped() { usesAutoMeasure = false; }
+  Mapped(CkMigrateMessage *) { usesAutoMeasure = false; }
 };
 
 class Worker : public CBase_Worker {
