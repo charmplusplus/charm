@@ -1410,9 +1410,10 @@ Checkpoint and fault tolerance:
   0 after startup, asks for a rescale that is carried out at the end of
   a CentralLB step. Only the no-op rescale is accepted. A request is
   refused with a message for a run that cannot rescale, an in-memory
-  checkpoint build, +MetaLB, +LBAsync, +LBPeriod, a balancer that is not
-  a CentralLB, or live regions, counters, targets or device channels
-  (#4491, reconverse #387).
+  checkpoint build, +MetaLB, +LBAsync, +LBPeriod, or a balancer that is
+  not a CentralLB. A step that finds live regions, counters, targets,
+  device channels or persistent channels postpones it (#4491, reconverse
+  #387).
 
 - Since 9.0.0-beta1: a program started with ++server takes rescale
   requests from a client outside the job through the CCS handler

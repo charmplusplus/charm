@@ -498,7 +498,7 @@ class LBManager : public CBase_LBManager
   // request (CentralLB::RescaleStepDone), summed over the PEs.
   enum RescaleStepValue
   {
-    kRescaleRegions,     // _ckRescaleRefusedState: refused
+    kRescaleRegions,     // _ckRescaleRefusedState: postponed
     kRescaleChannels,
     kRescaleHandles,
     kRescaleTrees,       // CkMulticastMgr sections that the removal of PEs would break: refused

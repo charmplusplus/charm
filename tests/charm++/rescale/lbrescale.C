@@ -130,7 +130,10 @@
  * exits 0 at quiescence. -target N, -keep0 and -keeplast change the request.
  *
  * -refusepersistent: the Tally on the last PE creates a Converse persistent
- * channel to PE 0 first; the request is refused at the first step.
+ * channel to PE 0 first, and every step postpones the request: with
+ * -expectrefused it must be refused after +rescale_max_postponements steps.
+ * With -droplater the Tally destroys the channel after the first step, and the
+ * request must be carried out after one postponement.
  *
  * -refuseregion: the same with a counter of the persistent family (CkCounter)
  * owned by the Tally on the last PE.
@@ -209,6 +212,7 @@ class Main : public CBase_Main {
   // refusal; -avail's PE and the vector the program set.
   bool keepMid = true, pinned = false, pinnedOnly = false, keepAll = false, evacuating = false;
   bool readyLate = false;
+  bool dropLater = false;
   std::vector<int> dropPes;
   int tail = 0, availOff = -1, emptiedStep = -1, pinnedStep = -1;
   bool requestDrops = false, waitingCensus = false;
@@ -240,8 +244,10 @@ class Main : public CBase_Main {
   std::vector<int> orderOutcomes;
 
   bool refusedAtStep() const {
-    return mode == REFUSE_PERSISTENT || mode == REFUSE_REGION || mode == ASYNC_ELSEWHERE;
+    return mode == ASYNC_ELSEWHERE;
   }
+
+  bool makesPersistent() const { return mode == REFUSE_PERSISTENT || mode == REFUSE_REGION; }
 
   bool stepModes() const {
     return mode != REFUSE && mode != REQUEST_IN_MAIN && mode != REQUEST_OFF_PE0;
@@ -273,6 +279,7 @@ public:
       else if (!strcmp(a, "-pinned")) pinned = true;
       else if (!strcmp(a, "-pinnedonly")) pinned = pinnedOnly = true;
       else if (!strcmp(a, "-readylate")) readyLate = true;
+      else if (!strcmp(a, "-droplater")) dropLater = true;
       else if (!strcmp(a, "-avail") && i + 1 < m->argc) availOff = atoi(m->argv[++i]);
       else if (!strcmp(a, "-keepall")) keepAll = true;
       else if (!strcmp(a, "-tail") && i + 1 < m->argc) tail = atoi(m->argv[++i]);
@@ -285,7 +292,7 @@ public:
       else CkAbort("lbrescale: unknown option %s\n", a);
     }
     delete m;
-    if (refusedAtStep() || mode == INLINE_RETRY || mode == ORDER_RETRY) wanted = 1;
+    if (refusedAtStep() || makesPersistent() || mode == INLINE_RETRY || mode == ORDER_RETRY) wanted = 1;
     g_main = this;
     mainProxy = thisProxy;
     numPesAtStart = CkNumPes();
@@ -450,7 +457,7 @@ public:
       tallyProxy[CkNumPes() - 1].requestHere();  // aborts with more than one PE
       return;
     }
-    if (refusedAtStep()) {
+    if (refusedAtStep() || makesPersistent()) {
       waitingPersistent = true;
       if (mode == ASYNC_ELSEWHERE) tallyProxy[CkNumPes() - 1].asyncHere();  // persistentMade()
       else tallyProxy[CkNumPes() - 1].makePersistent(mode == REFUSE_REGION);
@@ -466,7 +473,8 @@ public:
 
   void persistentMade() {
     waitingPersistent = false;
-    next();
+    if (steps > 0) tryAdvance();
+    else next();
   }
 
   void refusalQuiet() {
@@ -543,6 +551,10 @@ public:
     if (evacuating) {
       waitingCensus = true;
       cellProxy.census();
+    }
+    if (dropLater && steps == 1) {
+      waitingPersistent = true;
+      tallyProxy[CkNumPes() - 1].dropPersistent();  // persistentMade()
     }
     tryAdvance();
   }
@@ -661,7 +673,6 @@ public:
     if (r.outcome == CK_RESCALE_REFUSED) {
       const bool allowed =
           pinned ? strstr(r.text, (pinnedName + " [combo P54]").c_str()) != nullptr
-          : (mode == REFUSE_PERSISTENT || mode == REFUSE_REGION) ? strstr(r.text, "at step") != nullptr
           : mode == ASYNC_ELSEWHERE ? strstr(r.text, "at step") == r.text &&
                                           strstr(r.text, "[combo M23]") != nullptr
           : (expectRefused || mode == INLINE_RETRY) ? strstr(r.text, "postponed at") != nullptr
@@ -745,9 +756,9 @@ public:
     if (mode == WITHHOLD && !expectRefused && totalPostponements != wanted * holdSteps)
       CkAbort("lbrescale: %d postponements, expected %d\n", totalPostponements,
               wanted * holdSteps);
-    const int wantPostponements = readyLate ? 1 : 0;
+    const int wantPostponements = readyLate || dropLater ? 1 : 0;
     if ((mode == DEFAULT || mode == SUPERSEDE || mode == SUPERSEDE_STEP ||
-         mode == SUPERSEDE_REFUSED || mode == ONEATSYNC) &&
+         mode == SUPERSEDE_REFUSED || mode == ONEATSYNC || dropLater) &&
         totalPostponements != wantPostponements)
       CkAbort("lbrescale: %d postponements, expected %d\n", totalPostponements,
               wantPostponements);
@@ -897,7 +908,8 @@ public:
 };
 
 class Tally : public CBase_Tally {
-  CkCounter counter;  // -refuseregion
+  CkCounter counter;                  // -refuseregion
+  PersistentHandle channel = nullptr;  // -refusepersistent
   int newestArrival = 0;
   bool hookRan = false;  // requestStepHook
 
@@ -943,11 +955,21 @@ public:
   }
 
   // A Converse persistent channel from this PE to PE 0, or a counter of the
-  // persistent family owned by this branch, kept until exit.
+  // persistent family owned by this branch, kept until dropPersistent or exit.
   void makePersistent(bool makeCounter) {
     if (makeCounter) counter = CkCounter(1);
-    else CmiCreatePersistent(0, 1024);
+    else channel = CmiCreatePersistent(0, 1024);
     mainProxy.persistentMade();
+  }
+
+  void dropPersistent() {
+    if (channel == nullptr) {
+      counter.destroy(CkCallback(CkIndex_Main::persistentMade(), mainProxy));
+      return;
+    }
+    CmiDestroyPersistent(channel);
+    // Its receiving end on PE 0 goes with a message.
+    CkStartQD(CkCallback(CkIndex_Main::persistentMade(), mainProxy));
   }
 
   // At the first step that carries a request, from this PE's MigrationDone
