@@ -54,7 +54,8 @@ then
   # "%c" in a flag is replaced by the cores each process of this run needs,
   # one per PE (+pe divided by the processes), so "-c%c" gives a +p23 run 23
   # cores and a +p2 run 2. TESTRUN_MAX_CORES, when set, is the most cores the
-  # whole run may take (a site sets it a few below what its nodes have); a
+  # whole run may take over all its nodes (the site script passes its
+  # per-node budget times the nodes of the pass); a
   # run that wants more gets that many and a note, and a build that pins PEs
   # to cores will then refuse to start it.
   #
