@@ -78,6 +78,7 @@ test: all test-abort test-batch
 	$(call run, ./$(TARGET) +p2 -Z -m 2)
 	$(call run, ./$(TARGET) +p2 -Y)
 	$(call run, ./$(TARGET) +p2 -B)
+	$(call one_process,-K)
 
 # The modes that must abort, each with its message (grep -E).
 ABORT_n = CkChannel::put \(CkPut\): channel [0-9a-f]+'s sending copy is bound to PE 0, where its first put or attach ran, but is used on PE 1
@@ -99,6 +100,17 @@ define expect_abort
 	  cat abort-$(1).out; echo "chantest -$(1): abort message missing"; exit 1; \
 	else \
 	  echo "chantest -$(1) passed (exit $$rc)"; \
+	fi
+endef
+
+# A mode that needs one process: with TESTRUN_PROCS=2 it stops at chantest's
+# own check, counted as skipped. $(1): the options
+define one_process
+	@$(call run, ./$(TARGET) +p2 $(1) ) > oneproc.out 2>&1; rc=$$?; cat oneproc.out; \
+	if grep -q "needs both PEs in one process" oneproc.out; then \
+	  echo "chantest $(1) skipped (needs one process)"; \
+	elif [ $$rc -ne 0 ]; then \
+	  echo "chantest $(1): exit $$rc"; exit 1; \
 	fi
 endef
 
@@ -135,4 +147,4 @@ test-batch: all
 	$(call expect_batch,-S,batch-S.out)
 
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out batch.out batch-S.out
+	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out batch.out batch-S.out oneproc.out

@@ -59,6 +59,8 @@ mainmodule chantest {
     entry void putOnOriginal();
     entry void scriptPut(int tag, int bytes);
     entry void scriptMigrate();
+    entry void scriptSpin();
+    entry void scriptAttachMigrate();
     entry void scriptTakeHeld();
   };
 

@@ -719,14 +719,23 @@ stream, from a source a 10 ms kernel on another stream writes, so every copy
 must wait for that kernel; with `-S` the puts name that stream instead; `make
 test-batch`, part of `make test`, runs both and checks every PE's `CHAN-STATS`
 line: no batched copy without a stream, and, built with CUDA 12.8 or later,
-batched copies with `-S`; one host only), four scripted modes in which
+batched copies with `-S`; one host only), five scripted modes in which
 element 0 keeps a put's note without taking it, as a receiver whose SDAG waits
-for the tag does, and every step waits for a reply or for quiescence: `-H` (the
+for the tag does, and every step waits for a reply or for quiescence (a
+quiescence before a step's reply aborts, naming the phase and the reply it
+waited for): `-H` (the
 sender migrates, `-m N` times, with direct put 2 untaken; put 3 must wait for
 put 2's release), `-B` (as `-H`, then the receiver migrates and its closing is
-acknowledged blind), `-Z` (put 2 has zero bytes and the receiver migrates before
-taking it; puts 3 and 4 must complete) and `-Y` (`-Z`, then the sender
-migrates), and five
+acknowledged blind, which the receiver's `unseenBytes()` must report as
+`SIZE_MAX`), `-Z` (put 2 has zero bytes and the receiver migrates before
+taking it; puts 3 and 4 must complete), `-Y` (`-Z`, then the sender
+migrates) and `-K` (one process only: the receiver migrates and the sender's
+live copy acknowledges with put 2's size; the sender migrates; the receiver
+spins on a flag that the sender's pack sets while the sender attaches and
+migrates at once, so the answer to that attach finds no copy; the receiver
+migrates again and its closing is acknowledged blind on the PE the sender
+left; put 3's resolve must name put 2, the put holding the buffer, as
+`replyResolve` takes it from `landed_seq`), and five
 expected aborts: `-x` (a second sender), `-e` (a put after the destroy), `-c`
 (a put through the original of a copied channel), `-n` (a nodegroup puts from
 PE 0, then from PE 1) and `-o` (a nodegroup puts from PE 0, then PE 1 assigns

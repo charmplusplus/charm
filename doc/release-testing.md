@@ -121,8 +121,10 @@ order reaches interleavings of migrations, closings and resolves that the
 plain order seldom does. Before the fix of a migrated sender's untaken direct
 put, 3 of 100 such runs failed with `wrong at index` (put 4's buffer holding a
 later put's data). In the first two layouts also run `chantest +pe 2` with
-`-H`, `-B`, `-Z` and `-Y` three times each: these order every step and reach
-the untaken-put cases without the random order.
+`-H`, `-B`, `-Z` and `-Y` three times each (in the first, also `-K`, which
+needs one process), and in the last two `-Z` and
+`-Z -m 2` (a zero-byte put read by the receiver): these order every step and
+reach the untaken-put cases without the random order.
 
 Every run must print `[chantest] PASS`. Record how many runs read a staged put
 (the `staged put read` count of the `CHAN-STATS` lines); in the third layout
