@@ -6,6 +6,8 @@ DIRS = \
   bcast_nonzero_root \
   pup_buffer \
   pup_buffer_empty \
+  pup_buffer_destroy \
+  pup_buffer_step \
   nocopy_empty \
   zc_post_async \
   chare_post \
