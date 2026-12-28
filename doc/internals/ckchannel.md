@@ -332,12 +332,10 @@ The reader's DONE reaches `device_channel_done_bridge`, which finds the
 registered), frees the buffer with `CkDeviceFree`, lets the sending element
 migrate again (`noteMigrationRelease` on its record, found by location manager
 and id, so this works even if the copy is gone), and calls `onStagedDone` on
-the copy if it is still here. `issueStaged` has a branch for a staging buffer
-it cannot get (the put would wait in `pending` and be issued directly once
-resolved and credited, behind the staged ones), but `CkDeviceMalloc` never
-returns null: when no arena has room it makes a new one, and the buddy
-allocator aborts (`Failed to allocate GPU memory`) if `hapiMalloc` fails. So a
-staged put with no device memory left aborts the run.
+the copy if it is still here. `issueStaged` takes its staging buffer from
+`CkDeviceMalloc`, which never returns null: when no arena has room it makes a
+new one, and the buddy allocator aborts (`Failed to allocate GPU memory`) if
+`hapiMalloc` fails. So a staged put with no device memory left aborts the run.
 
 ## Migration
 
