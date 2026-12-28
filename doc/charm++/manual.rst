@@ -14993,6 +14993,10 @@ several PEs per process if it asks for them. Because a rescalable run has
 one PE per process, messages between PEs of the same node go through the
 network backend, not through shared memory within a process.
 
+Only whole processes are removed or added. With one PE per process the two
+counts are the same, and this section gives PE numbers: to remove PE 5 is
+to end process 5, and a PE that is added is a new process.
+
 Requesting a rescale. On PE 0, after startup, a program requests a
 rescale with
 
