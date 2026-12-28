@@ -1,5 +1,6 @@
 mainmodule shrink {
   extern module CkMulticast;
+  extern module CkIO;
   readonly CProxy_Main mainProxy;
   readonly CProxy_Cell cells;
   readonly CProxy_Cell twins;
@@ -19,6 +20,8 @@ mainmodule shrink {
     entry void next();
     entry void inserted();
     entry void earlyArrived();
+    entry void ioOpened(Ck::IO::FileReadyMsg *m);
+    entry void ioReady(Ck::IO::SessionReadyMsg *m);
     entry [reductiontarget] void sum(CmiInt8 s);
     entry [reductiontarget] void sectionSum(CmiInt8 s);
     entry void dynMade();
@@ -104,6 +107,7 @@ mainmodule shrink {
     entry void pingLate();
     entry void ping(int it);
     entry void announced(CkDataMsg *m);
+    entry void makeLateChare();
     entry void makeSection(int kind);
     entry void haveSection(CProxySection_Cell s);
     entry void multicast(int it);

@@ -22,10 +22,10 @@ lbrescale.o: lbrescale.C lbrescale.decl.h
 	$(CHARMC) -c $<
 
 shrink: shrink.o
-	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast -module CkLoop
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast -module CkLoop -module allGather -module CkIO
 
 shrink_traced: shrink.o
-	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast -module CkLoop -tracemode projections
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast -module CkLoop -module allGather -module CkIO -tracemode projections
 
 shrink.decl.h shrink.def.h: shrink.ci
 	$(CHARMC) $<
@@ -398,11 +398,11 @@ ifneq ($(RUN_PROCS),)
 	$(call lbpasses,2,$(LB) -asyncelsewhere,$(LB_REFUSED)at step [0-9]*.*CkLBSetAsync.*\[combo M23\],$(LB_PASSED))
 	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1, and 0 processes wait to join.*\[combo P26\])
 	$(call lbpasses,3,$(LB_EVACUATE) +LBDebug 1 -keeplast,$(LB_EVACUATED),$(LB_EMPTIED))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
 ifneq ($(TEST_TIER),pr)
 	$(call lbpasses,4,$(LB_EVACUATE) +LBDebug 1 -keepmid,$(LB_EVACUATED),$(LB_EMPTIED))
 	$(call lbpasses,2,$(LB_EVACUATE) -refuse -keeplast -target 2,$(LB_REFUSED)the request asks for 2 PEs and keeps 1, and 0 processes wait to join.*\[combo P26\])
 	$(call lbpasses,2,$(LB_EVACUATE) -refuse -keep0,$(LB_REFUSED)the request names PE 0 as leaving \[combo P25\])
-	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
 	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinnedonly +LBGreedyRefineTolerance 0,$(LB_PASSED),$(call lb_pinned,0,1))
 	$(call lbpasses,3,+rescalable +rescale_test_evacuate +balancer GreedyCentralLB -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
 	$(call lbpasses,3,+rescalable +rescale_test_evacuate +balancer GreedyRefineCentralGPULB -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
@@ -431,6 +431,7 @@ ifneq ($(TESTRUN_PROCS),2)
 	$(call gives_up,3,replaced,giveup: PASSED$(COMMA) 3 requests$(COMMA) 2 PEs)
 	$(call gives_up,3,other,giveup: PASSED$(COMMA) 2 requests$(COMMA) 2 PEs)
 	$(call gives_up,3,held,giveup: PASSED$(COMMA) 40 requests$(COMMA) 3 PEs)
+	$(call gives_up,3,inpoint,giveup: PASSED)
 	$(call shrinks,2,1 $(SHRINK_OPTS),1)
 	$(call shrinks,4,3 $(SHRINK_OPTS),3)
 	$(call shrinks,4,1 $(SHRINK_OPTS),3)
@@ -460,6 +461,10 @@ endif
 	$(call shrinks,4,-ckloop 1 $(SHRINK_OPTS),3)
 	$(call shrinks,3,1 $(SHRINK_OPTS) +balancer GreedyCentralLB,2)
 	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
+	$(call shrinks,4,-latechare=3 1 $(SHRINK_OPTS),4)
+	$(call shrinks,3,-latechare=1 1 $(SHRINK_OPTS),3)
+	$(call shrinkaborts,2,-allgather 1 $(SHRINK_OPTS),AllGather does not support that: it is made for the PEs at its creation.*\[combo P26\])
+	$(call shrinkaborts,2,-iosession 1 $(SHRINK_OPTS),BufferNodeMap does not support that: it maps an open CkIO read session.*\[combo P26\])
 	$(call shrinks,6,1$(COMMA)2 1 $(SHRINK_OPTS),3)
 	$(call shrinks,4,1$(COMMA)2$(COMMA)3 $(SHRINK_OPTS),1)
 	$(call shrinks,4,1 $(SHRINK_OPTS) +LBCentPE 3,3)

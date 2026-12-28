@@ -42,7 +42,7 @@ If `ConverseCleanup` returns `CMI_RESCALE_POSTPONED` (a Converse reduction was o
 | 6 | PAIR | `entry method messages` | the counts of quiescence detection: messages created and messages processed. Zero unless PEs leave | `QdState::getCreated`, `getProcessed`, `qd.h` |
 | 7 | OPEN | `quiescence detection` | 1 while a detection is in progress on the PE: its `QdState` is not in stage 0, or a message of the detection waits for the PE to be idle. Zero unless PEs leave | `QdState::active`, `waiting`, `qd.h`; `_qdHandler`, `_callWhenIdle`, `qd.C` |
 | 8 | OPEN | `sections` | the sections made on this PE since the start. Zero unless PEs leave or join | `CkReductionCounts::sectionsMade`, counted in `CkMulticastMgr::setProxyCookie`, `ckmulticast.C` |
-| 9 | OPEN | `elements on leaving PEs, or chares on PEs that leave or change number` | the array elements on a PE that leaves, those with a buffered move that a balancer ordered left out; zero on a PE that stays | `CkLocalElements`, `cklocation.C` |
+| 9 | OPEN | `elements or singleton chares` | the array elements on a PE that leaves, those with a buffered move that a balancer ordered left out; zero on a PE that stays | `CkLocalElements`, `cklocation.C` |
 | 10 | OPEN | `held array messages` | when PEs leave, the messages that the array managers of this PE keep for elements whose location or creation they wait for; zero in a no-op rescale | `CkArrayHeldMessages`, `ckarray.C` |
 
 The entries use 14 of the 16 longs that reconverse gives (`CMI_RESCALE_POINT_MAX`). Entry 5 is the sum of its three counts.
@@ -151,7 +151,7 @@ A request refused at the request changes nothing. One refused or superseded at a
 | the request drops PEs, or any request under `+rescale_test_evacuate`: an element on a PE unavailable at the step, after its migrations | at the step, after the postponements (`rescaleAtStep`) | P54 |
 | the request drops PEs: a singleton chare, or the id of one, on a PE that leaves or changes its number, that is, at or above the first PE dropped | at the step, after the postponements: the highest PE with one (`RescaleStepData::singletonPe`) | P73 |
 | the request adds PEs: fewer processes wait to join than it asks for, or a group or nodegroup has no migration constructor | on PE 0 | P26 |
-| the request removes or adds PEs, and a group or nodegroup returns a reason from `ckRescaleRefusal()` (TRAM's streamers do) | on PE 0 | P26 |
+| the request removes or adds PEs, and a group or nodegroup returns a reason from `ckRescaleRefusal()` (TRAM's streamers, allGather, Barrier, `threadCollideMgr`, `TempAwareRefineLB`, and the map of an open CkIO read session with a list of PEs do) | on PE 0 | P26 |
 | the request removes or adds PEs, and the program is linked with a trace module (`-tracemode`), also under `+traceoff` | on PE 0 (`_traces` is not empty) | P69 |
 | the request removes or adds PEs in a GPU build (`CMK_GPU`) | on PE 0 | M36 |
 | the request removes or adds PEs in an AMPI program | on PE 0 (`ampiPeMgr::ckRescaleRefusal`) | P72 |

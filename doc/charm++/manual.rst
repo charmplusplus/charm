@@ -15210,8 +15210,8 @@ run of one process, refuses the request.
   a PE that it removes or whose number it changes, or was created from there
   with an id (``CProxy_X::ckNew`` that returns a proxy). Chares on PE 0, and on
   PEs below the first one that is removed, are not affected. CkLoop makes no
-  such chares in a rescalable run: its loops run on the calling PE, as one
-  chunk.
+  such chares in a rescalable run: its loops run on the calling PE, which
+  calls the loop's function once, with the whole range.
 - Sections. A request that removes or adds PEs is refused once the program
   has made a section: an array section, also one over several arrays, a
   group section delegated to ``CkMulticastMgr``, or a section made by a
@@ -15224,7 +15224,9 @@ run of one process, refuses the request.
   nodegroup can refuse a change of the PEs: it overrides
   ``const char *ckRescaleRefusal() const`` and returns the reason, and a
   request that removes or adds PEs is refused with it. TRAM's streamers
-  (``NDMeshStreamer``) do this.
+  (``NDMeshStreamer``) do this, and the libraries allGather, Barrier and
+  threaded collision detection, and a CkIO read session made with a list of
+  PEs, until it is closed.
 - In a GPU build (``cuda`` or ``hip``) and in an AMPI program, a request that
   removes or adds PEs is refused (``[combo M36]``, ``[combo P72]``).
 - With ``+LBCentPE``, the PE it names must stay; otherwise the request
@@ -15468,7 +15470,8 @@ found:
 - a quiescence detection in progress (``quiescence detection``);
 - a section made after the step's own check (``sections``);
 - an array element on a PE that is to leave, for example one that arrived
-  after the step's migrations (``elements on leaving PEs, or chares on PEs that leave or change number``);
+  after the step's migrations, or a singleton chare made after the step on a
+  PE that is to leave or change its number (``elements or singleton chares``);
 - a message in one of reconverse's scheduler queues, such as a program's
   own Converse message (``scheduler queues hold messages``).
 

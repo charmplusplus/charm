@@ -2173,13 +2173,17 @@ int LBManager::rescalePointDone(int outcome, int step)
                  "postponed at step %d and superseded by request %d", step, rescale_pending.seq);
     return 0;
   }
-  const int expired = r.expired ? r.seq : 0;
+  const bool expired = r.expired;
+  const int seq = r.seq;
   rescale_pending = std::move(r);
-  const int finished =
-      rescalePostpone(step, "the check at the rescale point (the \"Reconverse> Warning\" "
-                      "line printed before this one names the open entry)", kRemedyVote);
-  if (expired != 0) rescaleGiveUp(expired);
-  return finished;
+  if (expired)
+  {
+    rescale_pending.postponements++;
+    rescaleGiveUp(seq);
+    return 0;
+  }
+  return rescalePostpone(step, "the check at the rescale point (the \"Reconverse> Warning\" "
+                         "line printed before this one names the open entry)", kRemedyVote);
 }
 
 int CkRescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply,

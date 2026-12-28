@@ -63,6 +63,16 @@
  * iteration. A request that drops the PE or one below it must be refused; after
  * any other the chare must still answer.
  *
+ * -latechare=<pe>: that PE creates a singleton chare there after the step that
+ * is to carry the first request has counted them. The rescale point must be
+ * postponed, and the next step must refuse the request.
+ *
+ * -allgather: a group of the allGather library exists, which refuses a change
+ * of the PEs.
+ *
+ * -iosession: a CkIO read session with a list of PEs is open, whose map
+ * refuses a change of the PEs.
+ *
  * -ckloop: every Cell runs loops with CkLoop, which must not make a rescale be refused.
  *
  * The Cells report equal loads (setObjTime) and everything else none, so the
@@ -87,6 +97,8 @@
  */
 #include "ckmulticast.h"
 #include "ckdyn.h"
+#include "allGather.h"
+#include "ckio.h"
 #include "CkLoopAPI.h"
 #include "LBManager.h"
 #include "shrink.decl.h"
@@ -189,7 +201,7 @@ class Main : public CBase_Main {
   int freshCounts = 0, lateNodePings = 0;
   int lastIt = 60;         // with no reply by then the test fails
   double printed = -1;     // when -run printed last
-  int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1;
+  int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1, lateCharePe = -1;
   CProxy_Worker worker;
   CkGroupID keptMap;
   bool quiet = false, chain = false, run = false, fixed = false, live = false, early = false, gotEarly = false;
@@ -263,6 +275,18 @@ public:
         homePe = 1;
         continue;
       }
+      if (!strcmp(m->argv[i], "-iosession")) {
+        Ck::IO::open("Makefile", CkCallback(CkIndex_Main::ioOpened(nullptr), thisProxy), Ck::IO::Options());
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-allgather")) {
+        CProxy_AllGather::ckNew(1, (int)allGatherType::ALL_GATHER_RING, 0);
+        continue;
+      }
+      if (!strncmp(m->argv[i], "-latechare=", 11)) {
+        lateCharePe = atoi(m->argv[i] + 11);
+        continue;
+      }
       if (!strncmp(m->argv[i], "-chare=", 7)) {
         workerPe = atoi(m->argv[i] + 7);
         continue;
@@ -292,6 +316,7 @@ public:
     slots = CProxy_Slot::ckNew(opts);
     demands = CProxy_Demand::ckNew(DEMANDS);
     if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
+    if (lateCharePe >= 0) branches[lateCharePe].makeLateChare();
     if (fixed) CProxy_Fixed::ckNew();
     keptMap = CProxy_KeptMap::ckNew();
     if (objLoads) {
@@ -310,6 +335,14 @@ public:
     fresh.doneInserting();
     next();
   }
+
+  // -iosession
+  void ioOpened(Ck::IO::FileReadyMsg *m) {
+    Ck::IO::startReadSession(m->file, 100, 0, CkCallback(CkIndex_Main::ioReady(nullptr), thisProxy),
+                             std::vector<int>{0, CkNumPes() - 1});
+    delete m;
+  }
+  void ioReady(Ck::IO::SessionReadyMsg *m) { delete m; }
 
   void earlyArrived() { gotEarly = true; }
 
@@ -542,6 +575,12 @@ public:
     delete m;
     CkPrintf("shrink: request %d: %s\n", r.seq, r.text);
     const std::vector<int> &leave = lists.at(carried).leave;
+    if (lateCharePe >= 0 && (r.outcome != CK_RESCALE_REFUSED || !strstr(r.text, "[combo P73]") ||
+                             r.postponements != 1))
+      CkAbort("shrink: the late chare: outcome %d, %d postponements\n", r.outcome, r.postponements);
+    if (lateCharePe >= 0) {
+      return refused();
+    }
     if (workerPe >= 0 && !leave.empty() && workerPe >= *std::min_element(leave.begin(), leave.end())) {
       if (r.outcome != CK_RESCALE_REFUSED || !strstr(r.text, "[combo P73]"))
         CkAbort("shrink: the request was not refused for the chare\n");
@@ -803,6 +842,14 @@ public:
   }
   void listen() {
     CkRescaleOnRequest(CkCallback(CkIndex_Branch::announced(nullptr), CkMyPe(), thisgroup));
+  }
+  // -latechare
+  void makeLateChare() { LBManager::Object()->AddMigrationDoneFn(chareAfterStep); }
+  static void chareAfterStep() {
+    static bool made = false;
+    if (made || LBManager::Object()->stepRescale() == 0) return;
+    made = true;
+    CcdCallOnCondition(CcdSCHEDLOOP, [](void *) { CProxy_Worker::ckNew(CkMyPe()); }, nullptr);
   }
   void announced(CkDataMsg *m) {
     delete m;

@@ -415,7 +415,7 @@ public:
       CkAbort("rescale -orderinmain: ordering in Main's constructor was not "
               "refused\n");
     }
-    startStep();
+    if (!demand) startStep();  // else demandMade does, when all exist
   }
 
   Main(CkMigrateMessage *m) : CBase_Main(m), restarted(true) {}
@@ -602,6 +602,7 @@ public:
 
   void demandMade() {
     if (++demandsMade > kDemands) CkAbort("rescale -demand: an element that exists was created again\n");
+    if (demandsMade == kDemands) startStep();
   }
   void demandPoked() {
     if (++demandsPoked == 2 * kDemands)
