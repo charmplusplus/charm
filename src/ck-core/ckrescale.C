@@ -111,7 +111,7 @@ const char *const kCheckNames[] = {"reduction rounds", "reduction messages",
                                    "entry method messages",
                                    "quiescence detection",
                                    "sections",
-                                   "elements on leaving PEs, or chares on PEs that leave or change number",
+                                   "elements or singleton chares",
                                    "held array messages"};
 const int kCheckEntries = sizeof(kCheckKinds) / sizeof(kCheckKinds[0]);
 

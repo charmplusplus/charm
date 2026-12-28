@@ -12,7 +12,8 @@ static int replies = 0;
 
 static void reply(void *, void *msg) {
   const CkRescaleReply *r = (CkRescaleReply *)((CkDataMsg *)msg)->getData();
-  if (r->outcome != CK_RESCALE_REFUSED || strstr(r->text, "[combo P72]") == nullptr)
+  if (r->outcome != CK_RESCALE_REFUSED || strstr(r->text, "[combo P72]") == nullptr ||
+      strstr(r->text, "[combo P26]") != nullptr)
     CkAbort("rescale_refused: outcome %d: %s\n", r->outcome, r->text);
   replies++;
   delete (CkDataMsg *)msg;

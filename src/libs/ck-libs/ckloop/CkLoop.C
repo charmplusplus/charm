@@ -1,4 +1,5 @@
 #include "CkLoop.h"
+#include "ckrescale.h"
 #if !defined(_WIN32)
 #include <unistd.h>
 #include <pthread.h>
@@ -6,7 +7,6 @@
 
 #if !USE_CONVERSE_NOTIFICATION
 #include "qd.h"
-#include "ckrescale.h"
 #endif
 
 #if CMK_NODE_QUEUE_AVAILABLE

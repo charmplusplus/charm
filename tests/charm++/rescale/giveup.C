@@ -26,14 +26,19 @@
  *   held      a message to an element that does not exist postpones every
  *             request at the rescale point; requests with give-up times from
  *             1 to 40 ms, one after another, must all expire.
+ *   inpoint   as held, with one request, whose give-up time passes while its
+ *             rescale point is ordered and not yet handled on PE 0. If it had
+ *             passed before the point, a new request doubles it.
  * In every mode a request's callback of CkRescaleOnExpired must come exactly
  * when it was neither carried out nor replaced. A restarted run checks the
  * Cells and goes on for a few iterations, with a step.
  */
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
 #include "ckmulticast.h"
+#include "ckrescale.h"
 #include "giveup.decl.h"
 
 /*readonly*/ CProxy_Main mainProxy;
@@ -49,10 +54,13 @@ class Main : public CBase_Main {
   int seq = 0, outcome = 0, expiredSeq = 0, requests = 0, startPes = 0;
   int stepEvery = 2;  // a load balancing step at every such iteration; 0: none
   CProxySection_Member section;  // mode step
+  bool inPoint = false;  // mode inpoint: the time passed in the rescale point
+  double giveUpAt = 0;
   bool restarted = false, waitOver = false, lastLeft = false, otherDone = false;
 
   void request(int target, const std::vector<char> &keep, double giveUp) {
     outcome = 0;
+    giveUpAt = CkWallTimer() + giveUp;
     seq = CkRescaleRequest(target, keep.data(),
                            CkCallback(CkIndex_Main::replied(nullptr), thisProxy), giveUp);
     requests++;
@@ -62,13 +70,23 @@ class Main : public CBase_Main {
     keep.back() = 0;
     return keep;
   }
+  bool holds() const { return mode == "held" || mode == "inpoint"; }
+  // Raised before PE 0's scheduler takes each message.
+  static void passTime(void *main) {
+    Main *m = (Main *)main;
+    if (m->inPoint || !_ckRescalePointOrdered() || CkWallTimer() >= m->giveUpAt) return;
+    m->inPoint = true;
+    while (CkWallTimer() < m->giveUpAt + 0.01) {}
+    CcdCallBacks();  // the request's timer
+    CkPrintf("giveup: the give-up time passed in the rescale point\n");
+  }
   void requestLast(double giveUp) { request(CkNumPes() - 1, withoutLast(), giveUp); }
   void listen() {
     CkRescaleOnExpired(CkCallback(CkIndex_Main::expired(nullptr), thisProxy));
   }
   // A timer set after a request's, for at least as long, fires after it.
   void waitAfter(double s) { CcdCallFnAfter([](void *, double) { mainProxy.waited(); }, nullptr, s * 1000); }
-  bool saves() const { return mode != "intime" && mode != "replaced" && mode != "other" && mode != "held"; }
+  bool saves() const { return mode != "intime" && mode != "replaced" && mode != "other" && !holds(); }
 
  public:
   Main(CkArgMsg *m) {
@@ -81,7 +99,8 @@ class Main : public CBase_Main {
     startPes = CkNumPes();
     withhold = mode == "postponed";
     if (mode == "nostep" || mode == "refused" || mode == "other") stepEvery = 0;
-    if (mode == "held") stepEvery = 1;
+    if (holds()) stepEvery = 1;
+    if (mode == "inpoint") CcdCallOnConditionKeep(CcdSCHEDLOOP, passTime, this);
     cells = CProxy_Cell::ckNew(CELLS);
     if (mode == "step") {
       std::vector<int> pes(CkNumPes());
@@ -90,7 +109,7 @@ class Main : public CBase_Main {
       section = CProxySection_Member(members, pes.data(), CkNumPes());
       section.ckSectionDelegate(CProxy_CkMulticastMgr(CProxy_CkMulticastMgr::ckNew()).ckLocalBranch());
     }
-    if (mode == "held") {
+    if (holds()) {
       CProxy_Hole holes = CProxy_Hole::ckNew();
       holes.doneInserting();
       holes[0].poke();
@@ -135,7 +154,7 @@ class Main : public CBase_Main {
       requestLast(0);
       waitAfter(0.3);
     } else {
-      requestLast(mode == "held" ? 0.001 : 0.3);
+      requestLast(mode == "held" ? 0.001 : mode == "inpoint" ? 0.5 : 0.3);
     }
     next();
   }
@@ -221,11 +240,12 @@ class Main : public CBase_Main {
         CkStartCheckpoint(dir.c_str(), CkCallback(CkIndex_Main::written(nullptr), thisProxy), true);
         return;
       }
-      if (mode != "held" || requests == HELD_REQUESTS) {
+      if (mode == "inpoint" ? inPoint : mode != "held" || requests == HELD_REQUESTS) {
         finish();
         return;
       }
-      requestLast(0.001 * (requests + 1));
+      if (requests == HELD_REQUESTS) CkAbort("giveup: no give-up time passed in a rescale point\n");
+      requestLast(mode == "inpoint" ? 0.5 * (1 << std::min(requests, 5)) : 0.001 * (requests + 1));
     }
     next();
   }
