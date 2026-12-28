@@ -1,0 +1,23 @@
+mainmodule giveup {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Cell cells;
+  readonly bool withhold;
+  mainchare [migratable] Main {
+    entry Main(CkArgMsg *m);
+    entry void start();
+    entry [reductiontarget] void sum(CmiInt8 s);
+    entry void replied(CkDataMsg *m);
+    entry void expired(CkDataMsg *m);
+    entry void waited();
+    entry void finish();
+    entry void written(CkCheckpointStatusMsg *m);
+  };
+  array [1D] Cell {
+    entry Cell();
+    entry void step(int it, bool balance);
+  };
+  array [1D] Hole {
+    entry Hole();
+    entry void poke();
+  };
+};

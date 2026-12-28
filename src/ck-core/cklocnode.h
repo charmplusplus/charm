@@ -117,6 +117,11 @@ public:
   bool claimRequest(uint64_t key);
   uint64_t takeWaiters(uint64_t key);
 
+  /// After a rescale, in a process whose one PE was oldPe: forget every location
+  /// that this PE did not write about itself, and give those it wrote its number
+  /// of now. Keys, waiter bits and request flags stay. No concurrent writer.
+  void rescaleReset(int oldPe);
+
   Counters& counters() { return counts; }
   size_t slots() const;  // total capacity over all segments
   int segments() const;

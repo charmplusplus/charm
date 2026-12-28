@@ -270,6 +270,7 @@ static inline void setProxyCookie(CkSectionInfo &c, mCastEntry *entry)
 {
   c.get_aid() = entry->getAid();
   c.get_val() = new mCastRoot(entry);
+  CkpvAccess(_ckReductionCounts).sectionsMade++;
   c.get_pe() = CkMyPe();
   // Members may contribute with copies of this cookie (recvRedMsg)
   c.get_redNo() = 0;

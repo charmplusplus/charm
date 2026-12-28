@@ -229,6 +229,7 @@ class Chare {
     CkLocRec *myRec;
   public:
     bool ckInitialized;
+    void ckRescaleRenumber() { thishandle.onPE = CkMyPe(); }
 #if CMK_ERROR_CHECKING
     int magic;
 #endif
@@ -404,6 +405,10 @@ class IrrGroup : public Chare {
     virtual int ckGetChareType() const;
     virtual char *ckDebugChareName();
     virtual int ckDebugChareID(char *, int);
+
+    // A group that cannot stay when a rescale changes the PEs returns the reason;
+    // such a request is then refused. Asked on PE 0.
+    virtual const char *ckRescaleRefusal() const { return nullptr; }
 
     // Silly run-time type information
     virtual bool isNodeGroup() { return false; };

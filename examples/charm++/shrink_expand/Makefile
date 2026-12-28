@@ -41,10 +41,14 @@ else ifneq ($(TEST_TIER),pr)
 ifeq ($(TESTRUN_PROCS),2)
 test: all
 	sh test.sh rescale $(call run, $(SERVER) +p2 +rescalable)
+	LCI_ATTR_BACKEND=ofi COORD=$(dir $(firstword $(CHARMC)))charm_coordinator \
+	  JOIN="env TESTRUN_PROCS=1 $(call run, $(SERVER) +p1 +rescalable)" \
+	  sh test.sh resize $(call run, $(SERVER) +p2 +rescalable)
 else
 test: all
 	sh test.sh rescale $(call run, $(SERVER) +p1 +rescalable)
 	sh test.sh supersede $(call run, $(SERVER) +p1 +rescalable -hold 2)
+	sh test.sh expire $(call run, $(SERVER) +p1 +rescalable -hold 2)
 	sh test.sh refuse-flag $(call run, $(SERVER) +p1)
 endif
 else ifeq ($(TESTRUN_PROCS),2)

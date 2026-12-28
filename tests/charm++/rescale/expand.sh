@@ -1,0 +1,58 @@
+#!/bin/sh
+# expand.sh <procs> <joining> <program> <args>: runs the job in <procs> processes
+# and starts <joining> processes that join it, each with TESTRUN (bin/testrun of
+# the build) and the further arguments JOIN_ARGS, all with the charm_coordinator that it starts first. A joining process that fails ends the job,
+# which would otherwise wait for it. With REFUSED=1 the job must end without
+# taking them in.
+procs=$1 joining=$2
+shift 2
+run=${TESTRUN:-../../../bin/testrun}
+dir=$(mktemp -d) || exit 1
+CHARM_COORDINATOR_TOKEN=test-$$; export CHARM_COORDINATOR_TOKEN
+"$(dirname "$run")/charm_coordinator" --port 0 --initial-size $procs 2> "$dir/coord" &
+cpid=$!
+trap 'kill $cpid; wait $cpid 2>/dev/null; cat "$dir/coord"; rm -rf "$dir"' EXIT
+port=
+while [ -z "$port" ]; do
+  kill -0 $cpid 2>/dev/null || { echo "expand.sh: the coordinator has exited"; exit 1; }
+  port=$(sed -n 's/.*listening on port \([0-9]*\),.*/\1/p' "$dir/coord")
+  [ -n "$port" ] || sleep 0.1
+done
+# A site launcher may put the job on other hosts.
+host=127.0.0.1
+[ -z "$TESTRUN_LAUNCHER" ] || host=$(hostname)
+at="+coordinator $host:$port"
+
+killtree() {
+  for c in $(pgrep -P $1); do killtree $c; done
+  kill $1 2>/dev/null
+}
+
+TESTRUN_PROCS=$procs $run "$@" +p$procs +rescalable $at &
+job=$!
+pids=
+i=0
+while [ $i -lt $joining ]; do
+  (
+    TESTRUN_PROCS=1 $run "$@" +p1 +rescalable $at +newcomer $JOIN_ARGS > "$dir/join$i" 2>&1
+    rc=$?
+    cat "$dir/join$i"
+    # a process that the job refuses exits with status 0
+    if [ -n "$REFUSED" ]; then
+      grep -q "this process did not join: the job has ended" "$dir/join$i" || rc=1
+    else
+      ! grep -q "this process did not join" "$dir/join$i" || rc=1
+    fi
+    [ $rc -eq 0 ] || killtree $job
+    exit $rc
+  ) &
+  pids="$pids $!"
+  i=$((i + 1))
+done
+wait $job
+status=$?
+for p in $pids; do
+  [ $status -eq 0 ] || killtree $p
+  wait $p || { echo "expand.sh: a process that joined failed"; [ $status -ne 0 ] || status=1; }
+done
+exit $status

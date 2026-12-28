@@ -1,10 +1,13 @@
 mainmodule server {
   readonly CProxy_Main mainProxy;
 
-  mainchare Main {
+  mainchare [migratable] Main {
     entry Main(CkArgMsg* m);
     entry void ready();
     entry void announced(CkDataMsg* m);
+    entry void expired(CkDataMsg* m);
+    entry void written();
+    entry [reductiontarget] void stepped();
     entry void quit();
   };
 

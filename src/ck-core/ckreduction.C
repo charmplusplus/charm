@@ -231,6 +231,47 @@ long CkReductionOpenRounds(const IrrGroup *except)
   return open;
 }
 
+void CkReductionRescaleReset()
+{
+  const GroupIDTable &groups = *CkpvAccess(_groupIDTable);
+  for (const CkGroupID &gid : groups) {
+    IrrGroup *obj = CkpvAccess(_groupTable)->find(gid).getObj();
+    CkReductionMgr *mgr = obj != nullptr && obj->isReductionMgr() ? dynamic_cast<CkReductionMgr *>(obj) : nullptr;
+    if (Group *group = dynamic_cast<Group *>(obj)) group->thisIndex = CkMyPe();
+    if (mgr != nullptr) mgr->rescaleReset();
+  }
+  if (CkMyRank() != 0) return;
+  const GroupIDTable &nodeGroups = CksvAccess(_nodeGroupIDTable);
+  for (const CkGroupID &gid : nodeGroups) {
+    IrrGroup *obj = CksvAccess(_nodeGroupTable)->find(gid).getObj();
+    CkNodeReductionMgr *mgr = dynamic_cast<CkNodeReductionMgr *>(obj);
+    if (NodeGroup *group = dynamic_cast<NodeGroup *>(obj)) group->thisIndex = CkMyNode();
+    if (mgr != nullptr) mgr->rescaleReset();
+  }
+}
+
+void CkReductionMgr::rescaleReset()
+{
+  CkAssert(!roundOpen());
+  if (CmiRescaleMembershipChanged()) {
+    storedCallback.rescaleRenumber();
+    barrier_storedCallback.rescaleRenumber();
+  }
+  kids.clear();
+  // Its keys are PE numbers of the old tree.
+  inactiveList.clear();
+  is_inactive = false;
+#ifdef BINOMIAL_TREE
+  init_BinomialTree();
+#else
+  init_TopoTree();
+#endif
+  // The contributors that a PE that left had counted are counted where they are.
+  if (CmiRescaleMembershipChanged()) gcount = lcount;
+  // The new parent waits for this PE until it is told that it is inactive.
+  checkIsActive();
+}
+
 bool CkReductionMgr::roundOpen()
 {
   return inProgress || msgs.length() > 0 || futureMsgs.length() > 0 || futureRemoteMsgs.length() > 0 ||
@@ -2051,6 +2092,19 @@ bool CkNodeReductionMgr::roundOpen()
 {
   return inProgress || msgs.length() > 0 || futureMsgs.length() > 0 || futureRemoteMsgs.length() > 0 ||
          futureLateMigrantMsgs.length() > 0;
+}
+
+void CkNodeReductionMgr::rescaleReset()
+{
+  CkAssert(!roundOpen());
+  if (CmiRescaleMembershipChanged() && storedCallback != NULL) storedCallback->rescaleRenumber();
+  kids.clear();
+#ifdef BINOMIAL_TREE
+  init_BinomialTree();
+#else
+  init_TopoTree();
+#endif
+  gcount = CkNumNodes();
 }
 
 void CkNodeReductionMgr::flushStates()
