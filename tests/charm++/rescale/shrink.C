@@ -150,6 +150,10 @@
  * second load balancing step. The first request must be postponed until then,
  * and the message must arrive.
  *
+ * -reuse: some Extras get a message from PE 0 and are destroyed before the first
+ * request. After its rescale the last PE inserts them again, most with a new id
+ * (it knows the old one only as a home). Each must get a message from every PE.
+ *
  * In a GPU build every Cell also has device memory that moves with it and is
  * checked in every iteration and after every step.
  *
@@ -202,6 +206,7 @@ static const int EXTRAS = 4;  // per PE and round
 static const int DEMANDS = 24;
 static const int PROPS = 4;
 static const int KEPTS = 16;
+static const int REUSED = 8;   // -reuse
 static const int MORE_LATES = 3;
 static const int TWINS = 7;
 static const int HALF_IT = 1;  // the iteration of -half
@@ -313,6 +318,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-gpucallback")) {
         gpuCallback = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-reuse")) {
+        reuse = 0;
         continue;
       }
       if (!strcmp(m->argv[i], "-startup")) {
@@ -472,7 +481,9 @@ public:
     opts.setBounds(SLOTS).setStart(CkArrayIndex1D(SLOTS)).setEnd(CkArrayIndex1D(SLOTS));  // none is created yet
     slots = CProxy_Slot::ckNew(opts);
     demands = CProxy_Demand::ckNew(DEMANDS);
-    grid = CProxy_Grid::ckNew(ROWS, COLUMNS);
+    CkArrayOptions counted(ROWS, COLUMNS);
+    counted.setMap(CProxy_CountMap::ckNew());
+    grid = CProxy_Grid::ckNew(counted);
     if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
     if (lateCharePe >= 0) branches[lateCharePe].makeLateChare();
     if (ckptLate) branches[0].checkpointLate();
@@ -553,6 +564,36 @@ public:
   void earlyArrived() { gotEarly = true; }
   void gpuDone() { gotGpu = true; }
 
+  // -reuse: 0 insert, 1 send, 2 check and destroy; after the rescale 3 insert, 4
+  // send, 5 check. Quiescence between any two.
+  int reuse = -1, reusedPings = 0;
+  void reusedArrived() { reusedPings++; }
+  void reuseStep() {
+    const int stage = reuse++;
+    if (stage % 3 == 0) {
+      extras.beginInserting();
+      slots.beginInserting();
+      branches[stage == 0 ? 0 : CkNumPes() - 1].insertReused();
+      numExtras += REUSED;
+      CkStartQD(CkCallback(CkIndex_Main::inserted(), thisProxy));
+      return;
+    }
+    if (stage % 3 == 1) {
+      reusedPings = 0;
+      if (stage == 1) branches[0].pingReused();
+      else branches.pingReused();
+    } else {
+      const int sent = REUSED * (stage == 2 ? 1 : CkNumPes());
+      if (reusedPings != sent)
+        CkAbort("shrink: %d messages reached the reused Extras, expected %d\n", reusedPings, sent);
+      if (stage == 2) {
+        for (int k = 0; k < REUSED; k++) extras(97, k, 0, 1, 2, 3).ckDestroy();
+        numExtras -= REUSED;
+      }
+    }
+    CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
+  }
+
   void next() {
     if (quiet) {
       if (waiting != 0 || latePings != numLate)
@@ -560,6 +601,9 @@ public:
       if (freshCounts != (int)made || lateNodePings != (int)made)
         CkAbort("shrink: %d Fresh arrays and %d LateNodes answered, expected %d\n", freshCounts,
                 lateNodePings, (int)made);
+      if (gridPings != ROWS * COLUMNS * CkNumPes())
+        CkAbort("shrink: %d messages reached the Grid, expected %d\n", gridPings,
+                ROWS * COLUMNS * CkNumPes());
       if (numProps != PROPS * CkNumPes())
         CkAbort("shrink: %d Props, expected %d\n", numProps, PROPS * CkNumPes());
       if (dyn) branches[CkNumPes() - 1].dynSection(dynSection().reserved);
@@ -580,6 +624,10 @@ public:
       CkStartQD(CkCallback(CkIndex_Main::inserted(), thisProxy));
       return;
     }
+    if (reuse >= 0 && reuse < (carried > 0 ? 6 : 3)) {
+      reuseStep();
+      return;
+    }
     if (carried == lists.size() && after++ == 4) {
       if (!ckptDir.empty()) {
         branches.mark();
@@ -595,6 +643,7 @@ public:
       // Every PE has made one in each round it was there for.
       numLate = lateNow();
       branches.pingLate();
+      branches.pingGrid();
       thisProxy.pingLateNodes();
       // Created now, with PropMap: every PE has speed 1, so gets PROPS elements.
       CkArrayOptions opts(PROPS * CkNumPes());
@@ -797,6 +846,8 @@ public:
     if (n != ROWS * COLUMNS) CkAbort("shrink: %d of the Grid, expected %d\n", n, ROWS * COLUMNS);
     waiting--;
   }
+  int gridPings = 0;  // each element, from every PE
+  void gridPinged() { gridPings++; }
   void demandMade() {
     if (++numDemands > DEMANDS) CkAbort("shrink: a Demand that exists was created again\n");
   }
@@ -1072,6 +1123,7 @@ public:
   void UserSetLBLoad() override { setObjTime(0); }
   void balance() { AtSync(); }
   void ResumeFromSync() {}
+  void ping() { mainProxy.gridPinged(); }
   void count() {
     if (v != 100 * thisIndex.x + thisIndex.y)
       CkAbort("shrink: Grid(%d,%d) has %d\n", thisIndex.x, thisIndex.y, v);
@@ -1090,12 +1142,30 @@ public:
   Extra(CkMigrateMessage *) { usesAutoMeasure = false; }
   void UserSetLBLoad() override { setObjTime(0); }
   void early() { mainProxy.earlyArrived(); }
+  void reused() { mainProxy.reusedArrived(); }
   void balance() { AtSync(); }
   void ResumeFromSync() {}
   void count() {
     int one = 1;
     contribute(sizeof(int), &one, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, extraCount), mainProxy));
+  }
+};
+
+// Keeps the number of PEs in a member, and computes it again as the manual says.
+class CountMap : public CBase_CountMap {
+  int pes = CkNumPes();
+
+public:
+  CountMap() {}
+  CountMap(CkMigrateMessage *m) : CBase_CountMap(m) {}
+  int procNum(int, const CkArrayIndex &idx) override {
+    return (idx.data()[0] * COLUMNS + idx.data()[1]) % pes;
+  }
+  void rescaleReset() override { pes = CkNumPes(); }
+  void pup(PUP::er &p) override {
+    CBase_CountMap::pup(p);
+    if (p.isUnpacking()) pes = CkNumPes();
   }
 };
 
@@ -1316,6 +1386,15 @@ public:
     if (CkMyPe() == CkNumPes() - 1) mainProxy.lateNodeMade(CProxy_LateNode::ckNew());
     fresh(CkMyPe(), 0, 0, 1, 2, 3).insert(start, CkMyPe());
     for (int k = 0; k < EXTRAS; k++) extras(round, CkMyPe(), k, 1, 2, 3).insert();
+  }
+  void insertReused() {
+    for (int k = 0; k < REUSED; k++) extras(97, k, 0, 1, 2, 3).insert(CkMyPe());
+  }
+  void pingGrid() {
+    for (int i = 0; i < ROWS * COLUMNS; i++) grid(i / COLUMNS, i % COLUMNS).ping();
+  }
+  void pingReused() {
+    for (int k = 0; k < REUSED; k++) extras(97, k, 0, 1, 2, 3).reused();
   }
   // -lateclient
   static void setClient(void *) {

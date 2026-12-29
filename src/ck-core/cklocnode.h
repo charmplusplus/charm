@@ -186,6 +186,8 @@ public:
   /// Bind idx -> id. Returns the id it was bound to before: 0 if none, id itself if
   /// the binding already existed, or an older id now retired.
   uint64_t bind(uint64_t collection, const CkArrayIndex& idx, uint64_t id);
+  /// At a rescale: forget every binding. No concurrent reader or writer.
+  void forgetAll();
 
   size_t slots() const;
   size_t used() const;
