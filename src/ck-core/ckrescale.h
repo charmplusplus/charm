@@ -159,7 +159,7 @@ bool _ckRescaleMoved();
 int _ckRescaleStartNode();
 int _ckRescaleStartCount();
 // The step that carries a rescale request found a disk checkpoint in progress.
-void _ckRescaleCheckpointAbort();
+void _ckRescaleCheckpointAbort(const char *where);
 // The process number in the ids of groups created on this process.
 int _ckRescaleGroupNode();
 

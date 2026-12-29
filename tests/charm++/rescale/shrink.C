@@ -74,8 +74,8 @@
  *
  * -ckptstep=<dir>: Main starts a disk checkpoint and then the step that is to
  * carry the first request, without waiting for the checkpoint. The run must abort.
- * -ckptlate=<dir>: the same, with a checkpoint started after the step has made
- * its counts.
+ * -ckptlate=<dir>: the same, with a checkpoint started after PE 0 has made its
+ * counts for the step.
  *
  * -allgather: a group of the allGather library exists, which refuses a change
  * of the PEs.
