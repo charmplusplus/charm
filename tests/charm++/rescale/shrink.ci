@@ -17,7 +17,6 @@ mainmodule shrink {
   readonly bool cross;
   readonly bool copies;
   readonly bool half;
-  readonly bool gpuCallback;
   readonly bool atResume;
   readonly CkGroupID mcastId;
   readonly CProxySection_Cell sectionProxy;
@@ -30,7 +29,7 @@ mainmodule shrink {
     entry void earlyArrived();
     entry void reusedArrived();
     entry void gridPinged();
-    entry void gpuDone();
+    entry void channelPut();
     entry void ioOpened(Ck::IO::FileReadyMsg *m);
     entry void ioReady(Ck::IO::SessionReadyMsg *m);
     entry [reductiontarget] void sum(CmiInt8 s);
@@ -141,6 +140,12 @@ mainmodule shrink {
     entry void pingLate();
     entry void ping(int it);
     entry void insertReused();
+    entry void countPending();
+    entry void openChannel();
+    entry void takeChannel(int n, const char bytes[n]);
+    entry void putArrived(CkDataMsg *m);
+    entry void destroyChannel();
+    entry void dropChannel();
     entry void pingGrid();
     entry void pingReused();
     entry void announced(CkDataMsg *m);

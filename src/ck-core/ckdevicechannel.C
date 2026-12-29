@@ -1109,10 +1109,15 @@ void CkDeviceChannelInit(char** argv) {
   // topology, "same host" would silently mean "same process".
 }
 
+extern bool _ckRescalable;
+
 // Per PE, at the first channel use, once the host topology is known: the
 // shared-memory segment and its poll when several processes share this host.
+// Not in a run that can rescale: a process that joins would not share the
+// segment, which has an area for each PE of the host at its creation. Credits
+// and notes then go by message.
 static void deviceChannelLateInit() {
-  if (CkpvAccess(device_channel_late_init_done)) return;
+  if (_ckRescalable || CkpvAccess(device_channel_late_init_done)) return;
   CkpvAccess(device_channel_late_init_done) = true;
   const int host = CmiPhysicalNodeID(CkMyPe());
   if (CmiNumPesOnPhysicalNode(host) > CkMyNodeSize()) {

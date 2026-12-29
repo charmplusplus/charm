@@ -135,12 +135,12 @@ A request whose target is above the number of PEs kept takes in that many of the
 
 ### GPU builds
 
-A process that stays keeps its device context, streams and device memory. One that joins runs `hapiInit` as a job of one process before it registers with the coordinator, so it maps itself to the first device it sees. An element's device memory moves with it in the step's migrations, as in any step. The restrictions of this first version:
+A process that stays keeps its device context, streams and device memory. One that joins runs `hapiInit` as a job of one process before it registers with the coordinator, so it maps itself to the first device it sees. An element's device memory moves with it in the step's migrations, as in any step. The restrictions, which are temporary (feature-combinations.md, section 5):
 
 - **One visible GPU per process** (P81). With more, a process that joins would take device 0, also when another process has it. `_checkRescalableGpu` (`init.C`) aborts before `hapiInit`. Processes may share a GPU.
-- **No `+gpushm`** (P80), whose shared segment and event slots are laid out for the processes of a host at the start. The same function aborts.
-- **No device channel or device region at the step** (M30, M32): they hold PE numbers and network registrations.
-- **No pending completion callback.** `hapiAddCallback` counts each one with quiescence detection until it is sent, so entry 6 of the vote (`entry method messages`) postpones the rescale point; it needs no count of its own.
+- **No `+gpushm`** (P80), whose shared segment and event slots are laid out for the processes of a host at the start, and no `+gpupoolalloc vmm` (P82), which works in one process only. The same function aborts.
+- **No device channel or device region at the step** (M30, M32): they hold PE numbers and network registrations. Channels made after the rescale work also between a process that joined and one of the same host: in a rescalable run `deviceChannelLateInit` (`ckdevicechannel.C`) maps no shared segment, and credits and arrival notes go by message.
+- **No pending completion callback.** `hapiAddCallback` counts each one with quiescence detection until it is sent, so entry 6 of the vote (`entry method messages`) postpones the rescale point; it needs no count of its own (test: `shrink -pending`, which needs no GPU). The acknowledgement of a migrated device buffer is counted in the same way and can still be on its way at the point, which is then postponed once more.
 
 ## The request and the load balancing step
 

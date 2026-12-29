@@ -3325,6 +3325,9 @@ static void dpDoneFn(void *param, void *msg) {
   dpSendDone(p->done, refnum);
 }
 
+static std::atomic<int> dpLive{0};
+int CkDynDevPersistLiveCount() { return dpLive; }
+
 static void dpLocal(const CkDynDevPersist *p, const char *what) {
   if (p == nullptr) CkAbort("CkDyn: %s of a null persistent device buffer", what);
   if (p->ep.pe != CkMyPe()) CkAbort("CkDyn: %s of a persistent device buffer opened on PE %d, called on PE %d", what, p->ep.pe, CkMyPe());
@@ -3333,6 +3336,7 @@ static void dpLocal(const CkDynDevPersist *p, const char *what) {
 extern "C" CkDynDevPersist *CkDynDevPersistOpen(const CkDynDevDesc *d, const CkDynCallback *done) {
   CkDynDevPersist *p = new CkDynDevPersist(d->ptr, (size_t)d->len, (hapiStream_t)(uintptr_t)d->stream);
   p->ep.open();
+  dpLive++;
   p->done = *done;
   memset(&p->h, 0, sizeof p->h);
   p->h.magic = DP_MAGIC;
@@ -3351,6 +3355,7 @@ extern "C" void CkDynDevPersistClose(CkDynDevPersist *p) {
   for (auto &kv : p->peers) CkDeviceEndpointForget(kv.second);   /* IPC references, kept registrations */
   p->peers.clear();
   p->ep.close();
+  dpLive--;
   delete p;
 }
 

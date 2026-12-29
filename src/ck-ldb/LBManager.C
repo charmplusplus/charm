@@ -1719,7 +1719,8 @@ const char* const kRemedyProgramPoint =
 // Reconverse's vote returns only that it postponed; its warning names the entry.
 const char* const kRemedyVote =
     "close what that warning names before the step: pause reductions (CkRescaleOnRequest), "
-    "release held zero-copy post transfers, let migrations and post messages finish, "
+    "release held zero-copy post transfers, let migrations, post messages and "
+    "hapiAddCallback callbacks finish, "
     "destroy regions and channels, create elements that held messages wait for";
 
 // Sends a reply. The caller has updated its state: the callback may run
@@ -1770,7 +1771,7 @@ bool rescaleStepCause(const int* v, char* buf, size_t n, const char** remedy)
   add(v[LBManager::kRescaleRegions],
       "%s%d regions, counters, targets or destroys of the persistent family are live [combo M30]",
       kRemedyRegions);
-  add(v[LBManager::kRescaleChannels], "%s%d device channel ends (CkChannel) exist [combo M32]",
+  add(v[LBManager::kRescaleChannels], "%s%d device channel ends (CkChannel, CkDynDevPersist) exist [combo M32]",
       kRemedyChannels);
   add(v[LBManager::kRescaleHandles],
       "%s%d Converse persistent channel ends (CmiCreatePersistent) exist [combo M33]",

@@ -194,10 +194,14 @@ void _ckRescaleCheckpointAbort(const char *where) {
 
 bool _ckRescalePointOrdered() { return g_ordered; }
 
+#if CMK_GPU
+int CkDynDevPersistLiveCount();  // ckdyn.C
+#endif
+
 void _ckRescaleRefusedState(int *counts) {
   counts[0] = CkPersistentLiveCount();
 #if CMK_GPU
-  counts[1] = CkDeviceChannelCount();
+  counts[1] = CkDeviceChannelCount() + CkDynDevPersistLiveCount();
 #else
   counts[1] = 0;
 #endif

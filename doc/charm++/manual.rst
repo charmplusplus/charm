@@ -15330,22 +15330,28 @@ run of one process, refuses the request.
   PEs, until it is closed.
 - In an AMPI program, a request that removes or adds PEs is refused
   (``[combo P72]``).
-- In a GPU build (``cuda`` or ``hip``), a program can be rescaled with these
-  restrictions. They are those of the first version; some are planned to be
-  lifted.
+- In a GPU build (``cuda`` or ``hip``), a program can be rescaled with the
+  following restrictions. They are temporary: this is the first version, and
+  lifting some of them is planned.
 
   - Each process sees one GPU (``srun --gpus-per-task=1``, or
     ``CUDA_VISIBLE_DEVICES`` or ``HIP_VISIBLE_DEVICES`` set for each
     process). A run with ``+rescalable`` in which a process sees more
-    aborts at startup (``[combo P81]``).
-  - ``+gpushm`` cannot be used with ``+rescalable``; the run aborts at
-    startup (``[combo P80]``).
-  - GPU channels (``CkChannel``) and regions of device memory are
-    destroyed before the step and made again after it, like all regions
-    and persistent channels.
+    aborts at startup (``[combo P81]``). Processes can share a GPU, but each
+    has one PE and its own GPU context: use about one process per GPU.
+  - ``+gpushm`` and ``+gpupoolalloc vmm`` cannot be used with
+    ``+rescalable``; the run aborts at startup (``[combo P80]``,
+    ``[combo P82]``).
+  - GPU channels (``CkChannel``, ``CkDynDevPersist``) and regions of device
+    memory are destroyed before the step and made again after it, like all
+    regions and persistent channels.
   - While a callback given to ``hapiAddCallback`` has not been sent, the
-    request is postponed. A callback that is due after the step can
-    therefore postpone it at every step.
+    request is postponed. If one is pending at every step, the request is
+    refused in the end.
+
+  A PE that joins gets no device memory of groups and nodegroups: as at a
+  restart from a checkpoint, their ``pup`` makes it again. GPU work that is
+  still running on a PE that is removed is lost.
 - With ``+LBCentPE``, the PE it names must stay; otherwise the request
   is refused.
 - Tracing. A request that removes or adds PEs is refused when the program is
