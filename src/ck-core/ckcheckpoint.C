@@ -703,13 +703,15 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
       continue;
 
     CkGroupID gID = tmpInfo[i].gID;
-    CkPupScope scope(_entryTable[tmpInfo[i].MigCtor]->chareIdx);
+    const int eIdx = tmpInfo[i].MigCtor;
     if (p.isUnpacking()) {
-      int eIdx = tmpInfo[i].MigCtor;
       if (eIdx == -1) {
         CkPrintf("[%d] ERROR> (Node)Group %s's migration constructor is not defined!\n", CkMyPe(), tmpInfo[i].name.c_str());
         CkAbort("Abort");
       }
+    }
+    CkPupScope scope(_entryTable[eIdx]->chareIdx);
+    if (p.isUnpacking()) {
       void *m = CkAllocSysMsg();
       envelope* env = UsrToEnv((CkMessage *)m);
       env->setMsgtype(constructionMsgType);

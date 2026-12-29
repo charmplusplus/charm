@@ -6,4 +6,8 @@ mainmodule ckpt_ckloop {
     entry void loops();
     entry void checkpointed();
   };
+
+  group [migratable] Early {
+    entry Early();
+  };
 };

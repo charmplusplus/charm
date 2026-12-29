@@ -4037,9 +4037,13 @@ A ``pup`` method or a migration constructor must not create a chare, group,
 nodegroup or chare array, nor insert an array element. The rule holds for
 every kind of object and in every run, at a migration, a checkpoint and a
 restart; the program aborts at the creation (``[combo P77]``). Create the
-object in an entry method or in ``ckJustMigrated`` instead; after a restart, in
-the restart callback. The one exception: a mainchare's migration constructor
-may create singleton chares.
+object in an entry method or in ``ckJustMigrated`` instead. A restart from disk
+also calls ``ckJustMigrated``, and ``ckJustRestored``, while it restores the
+objects: a group, nodegroup or chare array must not be created there either
+(the program aborts); create it in the restart callback. In ``ckJustMigrated``,
+do not insert an element bound to the one that has just arrived. The one
+exception to the rule: a mainchare's migration constructor may create singleton
+chares.
 
 ``ckAboutToMigrate`` and ``ckJustMigrated`` are hooks for the element's own
 needs; the default versions do nothing. ``ckAboutToMigrate`` runs on the old

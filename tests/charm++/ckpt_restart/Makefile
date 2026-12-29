@@ -127,8 +127,8 @@ endif
 	$(MAKE) test-groupid
 ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(MAKE) test-create
-	$(MAKE) test-ckloop
 endif
+	$(MAKE) test-ckloop
 
 # charm#4468: ckpt_plain_main's mainchare is not [migratable], so the restart
 # does not restore it, and the checkpoint callback then targets a mainchare
@@ -237,17 +237,23 @@ define create_aborts
 	@TESTRUN_PROCS=1 $(call run, ./create_in_pup +p2 $(1) -at $(2) -make $(3) ) > abort-create.out 2>&1; rc=$$?; \
 	if [ $$rc -eq 0 ]; then \
 	  cat abort-create.out; echo "create_in_pup $(1) $(2) $(3): expected a nonzero exit"; exit 1; \
-	elif ! grep "A $(4) \[combo P77\]" abort-create.out > /dev/null; then \
+	elif grep "create_in_pup: created a" abort-create.out > /dev/null || \
+	     ! grep "A $(4) \[combo P77\]" abort-create.out > /dev/null; then \
 	  cat abort-create.out; echo "create_in_pup $(1) $(2) $(3): abort message missing"; exit 1; \
 	else \
 	  echo "create_in_pup $(1) $(2) $(3) passed (exit $$rc)"; \
 	fi
 endef
+IN_RESTORE = is created while the restart restores objects, for example in ckJustMigrated
 IN_PUP = is created in the pup method or the migration constructor of
 test-create: create_in_pup
 	-rm -rf create.log
 	$(call create_aborts,,elemctor,array,chare array $(IN_PUP) E)
 	$(call create_aborts,,elempup,element,chare array element $(IN_PUP) E)
+	$(call create_aborts,,elempup,asyncarray,chare array $(IN_PUP) E)
+	$(call create_aborts,,grouppup,group,group $(IN_PUP) G)
+	$(call run, ./create_in_pup +p2 -at justmigrated -make group )
+	-rm -rf create.log
 	$(call run, ./create_in_pup +p2 )
 	-sync
 	$(call run, ./create_in_pup +p2 +restart create.log )
@@ -258,6 +264,9 @@ test-create: create_in_pup
 	$(call create_aborts,+restart create.log,nodector,nodegroup,nodegroup $(IN_PUP) N)
 	$(call create_aborts,+restart create.log,nodepup,array,chare array $(IN_PUP) N)
 	$(call create_aborts,+restart create.log,elempup,group,group $(IN_PUP) E)
+	$(call create_aborts,+restart create.log,justmigrated,group,group $(IN_RESTORE))
+	$(call create_aborts,+restart create.log,justmigrated,nodegroup,nodegroup $(IN_RESTORE))
+	$(call create_aborts,+restart create.log,justmigrated,array,chare array $(IN_RESTORE))
 	-rm -rf create.log abort-create.out
 
 # Groups and nodegroups created on every PE before a checkpoint and after the

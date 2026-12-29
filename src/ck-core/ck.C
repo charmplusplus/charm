@@ -908,6 +908,15 @@ void _ckCreateInPupAbort(const char *kind)
           kind, type == CK_PUP_MAIN_CTOR ? "a mainchare" : _chareTable[type]->name);
 }
 
+void _ckCheckCreateGroup(const char *kind)
+{
+  _ckCheckCreate(kind);
+  if (_inrestart)
+    CkAbort("A %s is created while the restart restores objects, for example in "
+            "ckJustMigrated [combo P77]. Create it in the restart callback or later.\n",
+            kind);
+}
+
 void CkCreateChare(int cIdx, int eIdx, void *msg, CkChareID *pCid, int destPE)
 {
   if (CkpvAccess(_ckPupChareType) != CK_PUP_MAIN_CTOR) _ckCheckCreate("chare");
@@ -1140,7 +1149,7 @@ int _getGroupIdx(int numNodes,int myNode,int numGroups)
 
 CkGroupID CkCreateGroup(int cIdx, int eIdx, void *msg)
 {
-  _ckCheckCreate("group");
+  _ckCheckCreateGroup("group");
   CkAssert(cIdx == _entryTable[eIdx]->chareIdx);
   envelope *env = UsrToEnv(msg);
   env->setMsgtype(BocInitMsg);
@@ -1154,7 +1163,7 @@ CkGroupID CkCreateGroup(int cIdx, int eIdx, void *msg)
 
 CkGroupID CkCreateNodeGroup(int cIdx, int eIdx, void *msg)
 {
-  _ckCheckCreate("nodegroup");
+  _ckCheckCreateGroup("nodegroup");
   CkAssert(cIdx == _entryTable[eIdx]->chareIdx);
   envelope *env = UsrToEnv(msg);
   env->setMsgtype(NodeBocInitMsg);

@@ -844,7 +844,7 @@ static CkArrayID CkCreateArray(CkArrayMessage* m, int ctor, CkArrayOptions opts)
 CkArrayID CProxy_ArrayBase::ckCreateArray(CkArrayMessage* m, int ctor,
                                           const CkArrayOptions& opts)
 {
-  _ckCheckCreate("chare array");
+  _ckCheckCreateGroup("chare array");
   return CkCreateArray(m, ctor, opts);
 }
 
@@ -855,7 +855,6 @@ CkArrayID CProxy_ArrayBase::ckCreateEmptyArray(CkArrayOptions opts)
 
 void CProxy_ArrayBase::ckCreateEmptyArrayAsync(CkCallback cb, CkArrayOptions opts)
 {
-  _ckCheckCreate("chare array");
   CkSendAsyncCreateArray(0, cb, opts, (CkArrayMessage*)CkAllocSysMsg());
 }
 
@@ -947,6 +946,7 @@ static int ckArrayCreationHdl = 0;
 
 void CkSendAsyncCreateArray(int ctor, CkCallback cb, CkArrayOptions opts, void* ctorMsg)
 {
+  _ckCheckCreateGroup("chare array");
   CkAssert(ctorMsg);
   UsrToEnv(ctorMsg)->setMsgtype(ArrayEltInitMsg);
   PUP::sizer ps;

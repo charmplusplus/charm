@@ -218,6 +218,8 @@ void _ckCreateInPupAbort(const char *kind);
 inline void _ckCheckCreate(const char *kind) {
   if (CkpvAccess(_ckPupChareType) != CK_PUP_NONE) _ckCreateInPupAbort(kind);
 }
+// For a group, nodegroup or chare array: also not while a restart restores.
+void _ckCheckCreateGroup(const char *kind);
 
 #ifndef CMK_CHARE_USE_PTR
 CkpvExtern(std::vector<void *>, chare_objs);

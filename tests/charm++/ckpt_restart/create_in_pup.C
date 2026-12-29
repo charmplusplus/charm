@@ -8,8 +8,9 @@
 //
 // SITE is where the program creates one more object, and the run must abort
 // there: elemctor, elempup, groupctor, grouppup, nodector, nodepup, charepup,
-// mainctor or mainpup (ctor: the migration constructor). KIND: chare, group,
-// nodegroup, array or element. Without the options the runs must pass. That a
+// mainctor or mainpup (ctor: the migration constructor). Also justmigrated
+// (ckJustMigrated), where only a restart must abort. KIND: chare, group,
+// nodegroup, array, asyncarray or element. Without the options the runs must pass. That a
 // mainchare's migration constructor may create a singleton chare is tested by
 // ckpt_singleton.
 
@@ -33,6 +34,8 @@ static void createAt(const char *site, const CProxy_E *elements = nullptr) {
   else if (!strcmp(kind, "group")) CProxy_G::ckNew();
   else if (!strcmp(kind, "nodegroup")) CProxy_N::ckNew();
   else if (!strcmp(kind, "array")) CProxy_E::ckNew(2);
+  else if (!strcmp(kind, "asyncarray"))
+    CProxy_E::ckNew(CkArrayOptions(2), CkCallback(CkCallback::ignore));
   else if (!strcmp(kind, "element") && elements != nullptr) (*elements)[100].insert();
   else CkAbort("create_in_pup: cannot create \"%s\" at %s\n", kind, site);
   CkPrintf("create_in_pup: created a %s at %s\n", kind, site);
@@ -94,6 +97,10 @@ class E : public CBase_E {
   E() {}
   E(CkMigrateMessage *m) : CBase_E(m) { createAt("elemctor"); }
   void pup(PUP::er &) { createAt("elempup", &thisProxy); }
+  void ckJustMigrated() {
+    CBase_E::ckJustMigrated();
+    createAt("justmigrated");
+  }
   void move() { migrateMe(1); }
 };
 

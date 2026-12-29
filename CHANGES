@@ -208,8 +208,9 @@ Since beta1:
 - New rule: a pup method or a migration constructor must not create a
   chare, group, nodegroup, chare array or array element; the program
   aborts at the creation and names the class (#4734). Create the object
-  in an entry method, in ckJustMigrated, or after a restart in the
-  restart callback. A mainchare's migration constructor may still create
+  in an entry method or in ckJustMigrated. A group, nodegroup or chare
+  array must not be created while a restart from disk restores objects,
+  also not in ckJustMigrated: create it in the restart callback. A mainchare's migration constructor may still create
   singleton chares, as ChaNGa's does.
 
 - Fixed, checkpoint: PEs that write later keep the directory name

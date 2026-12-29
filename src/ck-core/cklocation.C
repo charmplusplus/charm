@@ -4973,7 +4973,6 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
     if (elt != NULL)
     {
       CkPersistentScope scope(elt);  // targets unpacked here are the element's
-      CkPupScope pupScope(elt->ckGetChareType());
       if (p.isMigration()) {
         // the element's target entries (ckpersistent.C): an int 0 when it has none
         if (p.isUnpacking() || rec->persistent != nullptr) {
@@ -4984,6 +4983,7 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
         }
         CkPostPupElement(p, elt);  // its post messages whose matches wait for a buffer
       }
+      CkPupScope pupScope(elt->ckGetChareType());
       elt->virtual_pup(p);
 #if CMK_ERROR_CHECKING
       if (p.isUnpacking())
