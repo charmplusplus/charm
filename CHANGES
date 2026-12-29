@@ -212,7 +212,7 @@ Since beta1:
   crashes when a mainchare's migration constructor creates a singleton
   chare, as ChaNGa's does (#4593); a group or nodegroup created after a
   restart on a PE other than 0 no longer takes the id, and the place, of
-  one created there before the checkpoint (#NNNN). With the syncft build
+  one created there before the checkpoint (#4734). With the syncft build
   option, an in-memory checkpoint or rollback after a whole array was
   destroyed no longer crashes, and a rollback after a bound array was
   destroyed whole is refused as a deletion, as other deletions are (it
