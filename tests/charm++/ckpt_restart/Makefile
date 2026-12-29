@@ -165,6 +165,7 @@ test-plain-main: ckpt_plain_main
 # process: an abort in one process of an lcrun job may leave the other running.
 SINGLETON_DELETED_MSG = 2 on PE 0, which no longer exists
 SINGLETON_PES_MSG = singleton chares are not restored by a restart on a different number of PEs
+SINGLETON_EARLY_MSG = created before its singleton chares were restored \[combo P51\]
 SINGLETON_NESTED_MSG = A chare is created in the pup method or the migration constructor of S \[combo P77\]
 # $(1): arguments of a run that must abort; $(2): text its output must contain.
 define singleton_abort
@@ -186,6 +187,7 @@ test-singleton: ckpt_singleton
 	$(call singleton_abort,+p2 +restart singleton.log -send-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p2 +restart singleton.log -relay-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p2 +restart singleton.log -nested,$(SINGLETON_NESTED_MSG))
+	$(call singleton_abort,+p2 +restart singleton.log -early,$(SINGLETON_EARLY_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log,$(SINGLETON_PES_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log -own-ids,$(SINGLETON_PES_MSG))
 	-rm -rf singleton.log abort-singleton.out

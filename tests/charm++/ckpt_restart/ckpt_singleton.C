@@ -36,6 +36,8 @@
 //   ... -nested                             a restored chare's migration
 //                                           constructor creates a chare: must
 //                                           abort (P77)
+//   ... -early                              an initproc routine creates a chare
+//                                           before the restore: must abort (P51)
 //   ./ckpt_singleton +p3 +restart singleton.log [-own-ids]
 //                                           a different PE count does not
 //                                           restore singleton chares: the first
@@ -62,6 +64,10 @@ static bool hasArg(const char *flag) {
   for (int i = 0; argv[i] != nullptr; i++)
     if (strcmp(argv[i], flag) == 0) return true;
   return false;
+}
+
+void createEarly() {
+  if (CkMyPe() == 0 && hasArg("-early")) CProxy_S::ckNew(kChares + 1, valueOf(kChares + 1), 0);
 }
 
 class Main : public CBase_Main {
