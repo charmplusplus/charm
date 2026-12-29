@@ -148,8 +148,6 @@ load only: a device load comes from CUPTI or from `setObjGPUTime`
   before any `CcdPROCESSOR_BEGIN_IDLE`, `LBMachineUtil::IdleEnd` adds the
   time since `start_idle = -1`. The first step's background then reads 0 on
   that PE. Tests of the background check the steps after the first.
-- `CK_RUNTIME_API` (`SystemLoad`) stops and restarts the running element's
-  timer; nothing in the tree uses it.
 
 ## Where in the source
 

@@ -44,6 +44,7 @@ class CkLBArgs
   bool _lb_syncResume;
   bool _lb_samePeSpeed;     // ignore cpu speed
   bool _lb_testPeSpeed;     // test cpu speed
+  int _lb_testPeSpeedValue;  // for tests: the speed every PE reports (0: measured)
   bool _lb_useCpuTime;      // use cpu instead of wallclock time
   bool _lb_statson;         // stats collection
   bool _lb_traceComm;       // stats collection for comm
@@ -121,6 +122,7 @@ class CkLBArgs
     _lb_debug = 0;
     _lb_ignoreBgLoad = _lb_useCpuTime = false;
     _lb_syncResume = true;
+    _lb_testPeSpeedValue = 0;
     _lb_printsummary = _lb_migObjOnly = false;
     _lb_statson = true;
     _lb_traceComm = false;
@@ -168,6 +170,7 @@ class CkLBArgs
   inline bool& syncResume() { return _lb_syncResume; }
   inline bool& samePeSpeed() { return _lb_samePeSpeed; }
   inline bool& testPeSpeed() { return _lb_testPeSpeed; }
+  inline int& testPeSpeedValue() { return _lb_testPeSpeedValue; }
   inline bool& useCpuTime() { return _lb_useCpuTime; }
   inline bool& statsOn() { return _lb_statson; }
   inline bool& traceComm() { return _lb_traceComm; }
@@ -407,6 +410,7 @@ class LBManager : public CBase_LBManager
     std::vector<char> keep;  // empty: every PE stays
     int postponements = 0;
     bool givesUp = false;  // the request has a give-up time
+    bool expired = false;  // ... which passed in its rescale point
     bool drops() const { return std::count(keep.begin(), keep.end(), 0) > 0; }
   };
   RescaleRequest rescale_pending, rescale_in_point;
@@ -510,6 +514,7 @@ class LBManager : public CBase_LBManager
     kRescaleHolds,       // held migration records: postponed
     kRescaleArrivals,    // moves of elements that joined with AtSync(0) not arrived: postponed
     kRescaleBuffered,    // ordered moves off an unavailable PE not yet left: postponed
+    kRescaleCheckpoint,  // a disk checkpoint in progress on the process: aborts
     kRescaleValues
   };
   // A PE's share of the step's values; CentralLB's reducer sums the values
@@ -518,6 +523,7 @@ class LBManager : public CBase_LBManager
   {
     int values[kRescaleValues];
     int leftPe;  // this PE if kRescaleLeft is nonzero, else INT_MAX
+    int singletonPe;  // the highest PE with a singleton chare, or the id of one; -1: none
     char left[160];
   };
   // At the end of a step that carries a request: CkSectionsSend, if it removes PEs.
@@ -993,27 +999,6 @@ inline void get_avail_vector(std::vector<char> & bitmap) { bitmap.assign(CkNumPe
 
 inline void set_avail_vector(const std::vector<char> &) {}
 #endif
-
-//  a helper class to suspend/resume load instrumentation when calling into
-//  runtime apis
-
-class SystemLoad
-{
-  const LDObjHandle* objHandle;
-  LBManager* lbmgr;
-
- public:
-  SystemLoad();
-
-  ~SystemLoad()
-  {
-#if CMK_LBDB_ON
-    if (objHandle) lbmgr->ObjectStart(*objHandle);
-#endif
-  }
-};
-
-#define CK_RUNTIME_API SystemLoad load_entry;
 
 #endif /* LDATABASE_H */
 

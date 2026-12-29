@@ -5,7 +5,6 @@
 
 #include "converse.h"
 #include <charm++.h>
-#include <ck.h>
 #include "cksyncbarrier.h"
 
 #include "DistributedLB.h"
@@ -53,17 +52,6 @@ bool _lb_predict = false;
 int _lb_predict_delay = 10;
 int _lb_predict_window = 20;
 bool _lb_psizer_on = false;
-
-SystemLoad::SystemLoad() {
-  lbmgr = LBManagerObj();
-#if CMK_LBDB_ON
-  auto *activeRec = CkActiveLocRec();
-  if (lbmgr && activeRec) {
-    const LDObjHandle &runObj = activeRec->getLdHandle();
-    lbmgr->ObjectStop(runObj);
-  }
-#endif
-}
 
 // registry class stores all load balancers linked and created at runtime
 class LBDBRegistry
@@ -532,6 +520,16 @@ void _loadbalancerInit()
       CmiGetArgFlagDesc(argv, "+LBTestPESpeed", "Load balancer test all CPUs speed.");
   _lb_args.samePeSpeed() = CmiGetArgFlagDesc(
       argv, "+LBSameCpus", "Load balancer assumes all CPUs are of same speed.");
+  // For tests: every PE reports this speed instead of a measured one, so that a
+  // decision under +LBTestPESpeed does not depend on how fast the machine ran.
+  if (CmiGetArgIntDesc(argv, "+LBTestPESpeedValue", &_lb_args.testPeSpeedValue(),
+                       "For tests: as +LBTestPESpeed, with this speed on every PE "
+                       "instead of a measured one"))
+  {
+    if (_lb_args.testPeSpeedValue() < 1) CmiAbort("+LBTestPESpeedValue must be at least 1\n");
+    _lb_args.testPeSpeed() = true;
+    _lb_args.samePeSpeed() = false;
+  }
   if (!_lb_args.testPeSpeed()) _lb_args.samePeSpeed() = true;
 
   _lb_args.useCpuTime() = CmiGetArgFlagDesc(
@@ -661,6 +659,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBNoBackground");
   _registerCommandLineOpt("+LBObjOnly");
   _registerCommandLineOpt("+LBTestPESpeed");
+  _registerCommandLineOpt("+LBTestPESpeedValue");
   _registerCommandLineOpt("+LBSameCpus");
   _registerCommandLineOpt("+LBUseCpuTime");
   _registerCommandLineOpt("+LBOff");
@@ -1525,6 +1524,7 @@ static void work(int iter_block, volatile int* result)
 
 int LDProcessorSpeed()
 {
+  if (_lb_args.testPeSpeedValue() > 0) return _lb_args.testPeSpeedValue();
   if (_lb_args.samePeSpeed() ||
       CkNumPes() == 1)  // I think it is safe to assume that we can
     return 1;           // skip this if we are only using 1 PE
@@ -1805,7 +1805,9 @@ void LBManager::rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer,
                         ? (int)CkLocalElements(d->left, sizeof(d->left), &buffered)
                         : 0;
   v[kRescaleBuffered] = (int)buffered;
+  v[kRescaleCheckpoint] = CkDiskCheckpointInProgress();
   d->leftPe = v[kRescaleLeft] > 0 ? CkMyPe() : INT_MAX;
+  d->singletonPe = CkLocalSingletons() > 0 ? CkMyPe() : -1;
 }
 
 // The reason a request is refused, or nullptr: from what PE 0 knows by itself,
@@ -1865,11 +1867,15 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
                "[combo P26]", kept, CkNumPes(), why);
       return buf;
     }
+#if CMK_GPU
+    return "the request changes the PEs, and this is a GPU build of Charm++, in which that has "
+           "not been tested [combo M36]: use a build without cuda or hip, or keep every PE";
+#endif
     const char* name = nullptr;
     if ((why = CkGroupRescaleRefusal(&name)) != nullptr)
     {
       snprintf(buf, n, "the request changes the PEs, and the group or nodegroup %s does not "
-               "support that: %s [combo P26]", name, why);
+               "support that: %s%s", name, why, strstr(why, "[combo ") ? "" : " [combo P26]");
       return buf;
     }
 #if CMK_TRACE_ENABLED  // _traces is null in a build without tracing
@@ -1990,8 +1996,7 @@ void LBManager::RescaleAnnounced(int seq, std::vector<char> keep)
 void LBManager::rescaleGiveUp(int seq)
 {
   if (rescale_in_point.seq == seq)
-    // Look again after the rescale point, which carries it out or postpones it.
-    CcdCallFnAfter(rescaleGiveUpFn, (void*)(intptr_t)seq, 10);
+    rescale_in_point.expired = true;  // rescalePointDone looks
   else if (rescale_pending.seq == seq)
   {
     RescaleRequest r = std::move(rescale_pending);
@@ -2065,6 +2070,8 @@ bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* 
                "the next step (0: the request expired)\n", seq, step, rescale_pending.seq);
     return false;
   }
+  // Not for a request that has expired: its callback may have started the checkpoint.
+  if (v[kRescaleCheckpoint] > 0) _ckRescaleCheckpointAbort("step");
   char buf[sizeof(CkRescaleReply::text)];
   char when[64];
   snprintf(when, sizeof(when), "at step %d", step);
@@ -2099,12 +2106,27 @@ bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* 
     *finished = r.seq;
     rescaleRefused(r);
     rescaleReply(r.reply, CK_RESCALE_REFUSED, r.seq, step, r.postponements,
-                 "%s, an element or singleton chare is on a PE that is unavailable at the step "
+                 "%s, an element is on a PE that is unavailable at the step "
                  "(%d in all): %s "
                  "[combo P54]: the PEs that a request drops must be "
                  "empty after the step; make those elements migratable (setMigratable) and "
                  "balance with +balancer GreedyRefineCentralLB, or keep their PEs",
                  when, v[kRescaleLeft], d.left);
+    return false;
+  }
+  const auto& keep = rescale_pending.keep;
+  const int firstLeaving = std::find(keep.begin(), keep.end(), 0) - keep.begin();
+  if (rescale_pending.drops() && d.singletonPe >= firstLeaving)
+  {
+    RescaleRequest r = std::move(rescale_pending);
+    rescale_pending = RescaleRequest();
+    *finished = r.seq;
+    rescaleRefused(r);
+    rescaleReply(r.reply, CK_RESCALE_REFUSED, r.seq, step, r.postponements,
+                 "%s, PE %d has a singleton chare, or the id of one, and the request removes that "
+                 "PE or changes its number (PE %d is the first that it removes) [combo P73]: create "
+                 "singleton chares on PE 0 or below the PEs that are removed, or use an array",
+                 when, d.singletonPe, firstLeaving);
     return false;
   }
   rescale_in_point = std::move(rescale_pending);
@@ -2210,7 +2232,15 @@ int LBManager::rescalePointDone(int outcome, int step)
                  "postponed at step %d and superseded by request %d", step, rescale_pending.seq);
     return 0;
   }
+  const bool expired = r.expired;
+  const int seq = r.seq;
   rescale_pending = std::move(r);
+  if (expired)
+  {
+    rescale_pending.postponements++;
+    rescaleGiveUp(seq);
+    return 0;
+  }
   return rescalePostpone(step, "the check at the rescale point (the \"Reconverse> Warning\" "
                          "line printed before this one names the open entry)", kRemedyVote);
 }

@@ -60,6 +60,7 @@ bool g_changes = false;
 bool g_removes = false;
 bool g_leaves = false;  // ... this one among them
 std::vector<char> g_keep;  // the PEs that stay, if g_removes
+bool g_renumbers = false;  // ... and gives this one another number
 bool g_joining = false;    // _ckRescaleJoining
 
 int g_oldNode = 0, g_oldCount = 0;       // set at each point
@@ -111,12 +112,14 @@ const char *const kCheckNames[] = {"reduction rounds", "reduction messages",
                                    "entry method messages",
                                    "quiescence detection",
                                    "sections",
-                                   "elements on leaving PEs",
+                                   "elements or singleton chares",
                                    "held array messages"};
 const int kCheckEntries = sizeof(kCheckKinds) / sizeof(kCheckKinds[0]);
 
 // Fills this process's values, in the order of kCheckKinds. Reads only.
 void pointCheck(long *v) {
+  // One started after the step counted them.
+  if (g_changes && CkDiskCheckpointInProgress()) _ckRescaleCheckpointAbort("rescale point");
   const CkReductionCounts &r = CkpvAccess(_ckReductionCounts);
   long long started, finished;
   CkMigrationCounts(&started, &finished);
@@ -143,6 +146,7 @@ void pointCheck(long *v) {
   char what[128];
   long buffered = 0;
   v[12] = g_leaves ? CkLocalElements(what, sizeof(what), &buffered) : 0;
+  if (g_leaves || g_renumbers) v[12] += CkLocalSingletons();
   // For elements not found yet: lost with this PE, or with the element's old home.
   v[13] = g_changes ? CkArrayHeldMessages() : 0;
 }
@@ -181,6 +185,13 @@ int _ckRescaleStartNode() { return g_startNode >= 0 ? g_startNode : CmiMyNode();
 int _ckRescaleStartCount() { return g_startNode >= 0 ? g_startCount : CmiNumNodes(); }
 
 bool CkRescalable() { return CmiRescaleRefusal() == nullptr; }
+
+void _ckRescaleCheckpointAbort(const char *where) {
+  CkAbort("Rescale: a disk checkpoint is in progress at the load balancing step that "
+          "carries a rescale request, found at the %s [combo P76]: with +rescalable, start a checkpoint "
+          "(CkStartCheckpoint) only between load balancing steps, after a barrier, and wait "
+          "for its callback before the next AtSync\n", where);
+}
 
 bool _ckRescalePointOrdered() { return g_ordered; }
 
@@ -257,6 +268,7 @@ void _ckRescalePointHandler(void *msg) {
   if (g_removes) g_keep = keep;
   g_changes = left > 0 || joining > 0;
   g_leaves = left > 0 && !keep[CmiMyNode()];
+  g_renumbers = left > 0 && !g_leaves && std::count(keep.begin(), keep.begin() + CmiMyNode(), 0) > 0;
   g_oldNode = CmiMyNode();
   g_oldCount = CmiNumNodes();
   CmiRescaleRequest(left > 0 ? keep.data() : nullptr, CmiNumNodes(),
@@ -265,7 +277,7 @@ void _ckRescalePointHandler(void *msg) {
   CmiSetRescalePending(1);
   if (ConverseCleanup() == CMI_RESCALE_POSTPONED) {
     CmiSetRescalePending(0);
-    g_changes = g_removes = g_leaves = false;
+    g_changes = g_removes = g_leaves = g_renumbers = false;
     if (CkMyPe() == 0) finishOrder(CK_RESCALE_POSTPONED);
   }
 }
@@ -375,7 +387,7 @@ void _ckRescaleStateHandler(void *msg) {
 }
 
 void CkRescaleResume() {
-  g_changes = g_removes = g_leaves = false;
+  g_changes = g_removes = g_leaves = g_renumbers = false;
   const bool joined = CmiRescaleFirstPass() == CmiRescalePass();
   if (CmiRescaleMembershipChanged()) {
     if (g_startNode < 0 && !joined) {
@@ -400,12 +412,14 @@ void CkRescaleResume() {
 #if CMK_LBDB_ON
     LBManager::Object()->rescaleReset();
 #endif
-    CkSingletonRescaleReset();
     g_waitingDone.rescaleRenumber();
+  } else {
+    if (CkMyPe() == 0 && g_ordered) finishOrder(CK_RESCALE_CARRIED_OUT);
+    return;
   }
   CkReductionRescaleReset();
-  if (CmiRescaleMembershipChanged()) CkSectionRescaleReset(g_oldCount);
-  g_sectionStage = CmiRescaleMembershipChanged() && CmiRescaleKeptNodes() < g_oldCount;
+  CkSectionRescaleReset(g_oldCount);
+  g_sectionStage = CmiRescaleKeptNodes() < g_oldCount;
   g_notices = 1;
   CkLocationRescaleReset();
   if (CkMyPe() == 0 && CmiRescaleKeptNodes() < CkNumPes()) sendState();

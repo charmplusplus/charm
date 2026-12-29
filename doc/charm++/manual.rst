@@ -4081,7 +4081,11 @@ calls ``ckAboutToMigrate``; on arriving, it tells the listeners that the
 element arrived, then calls ``ckJustMigrated``, and then delivers the
 broadcasts the element missed while migrating. ``ckJustMigrated`` may
 contribute to a reduction or migrate the element again, and the
-broadcasts the element missed find it set up.
+broadcasts the element missed find it set up. An element whose ``pup``
+uses ``pup_buffer`` and that migrated from another process at a
+load-balancing step migrates again only after that step's
+``ResumeFromSync``, which, if the step resumed while the data was
+arriving, comes after ``ckJustMigrated`` (see ``pup_buffer``).
 
 Migration constructors, then, are normally empty- all the unpacking and
 allocation of the data items is done in the element’s pup routine.
@@ -4247,6 +4251,11 @@ Below are the descriptions about the compiler and runtime options:
       | This option tells the load balancer to test the speed of all
         processors at runtime. The load balancer may use this
         measurement to perform speed-aware load balancing.
+
+   -  | *+LBTestPESpeedValue* ``<s>``
+      | For tests: as *+LBTestPESpeed*, but every PE reports the speed
+        ``s`` instead of a measured one, so that the balancers' decisions
+        do not depend on how fast the machine ran.
 
    -  | *+LBTestDevices* ``<k>``
       | For tests, on a build without GPUs: the central strategies see
@@ -8010,7 +8019,15 @@ element bound to it may be migrating, whether by load balancing or
 already in use. The element must exist before the migration starts, or be
 inserted after the migration has completed (at quiescence, for example).
 Sending the insertion before the migration starts is not enough, because it may
-be handled later. The program aborts if the two meet.
+be handled later. The program aborts if the two meet. When the element bound
+to it migrated from another process with ``pup_buffer`` data, the migration
+completes only after its arrival's work: an insertion on that PE from the
+element's ``ckJustMigrated``, or from a ``ResumeFromSync`` that waited for the
+data, is made at once and aborts too. Insert from a message handled later (one
+the element sends itself, for example), or at quiescence. A ``[createhere]`` or
+``[createhome]`` message that creates the bound element on that PE in that time
+aborts the same way: create the element first, or send such a message only after
+the migration has completed.
 
 Bound arrays are often useful if A[i] and B[i] perform different aspects
 of the same computation, and thus will run most efficiently if they lie
@@ -9473,7 +9490,67 @@ allocate the array themselves when unpacking (with ``malloc``, or with
 ``allocate``), and the runtime system may fill it with a zero-copy get from
 another process. A custom ``allocate`` should return memory aligned to 64
 bytes: some networks write into a misaligned destination several times more
-slowly.
+slowly. The element's ``ckJustMigrated`` runs once the gets have
+completed, and messages and broadcasts sent to the element wait for them
+too. Calls that reach the element directly do not wait, and may run before
+its data has arrived: an ``[inline]`` or ``[local]`` entry method, a call
+through ``ckLocal()``, an inline callback, and TRAM's local delivery. A
+load-balancing step's ``ResumeFromSync`` that reaches the element in that
+time is called once the data has landed, after ``ckJustMigrated``.
+
+The gets belong to the runtime system, so the program cannot wait for them.
+Three rules apply to an element whose ``pup`` uses ``pup_buffer`` while it
+migrates to a PE of another process. The runtime system checks each where
+the element arrives, and a breach aborts with a message that names the
+remedy and ``[combo M124]``:
+
+- **Deleting the element.** Delete it (``ckDestroy()``), or an element of a
+  bound array at the same index, by a message (``proxy[i].ckDestroy()``,
+  which waits for the data), or from its ``ckJustMigrated``. Deleting it
+  by a direct call before then aborts. ``ckDestroyLater`` called by such a
+  call aborts the same way if its message runs before the data has landed:
+  that message is not one of the element's messages, which wait.
+- **Destroying its array.** Do not destroy the whole array
+  (``CProxy_CkArray(a.ckGetArrayID()).ckDestroy()``) while any of its
+  elements may be migrating to another process: destroy it after the step's
+  ``ResumeFromSync`` (for example from the callback of a reduction
+  contributed in ``ResumeFromSync``), or at quiescence. The step's
+  ``ResumeFromSync`` waits for the data only of elements that use
+  ``AtSync``, or are bound to one that does; if the elements do not, destroy
+  the array at quiescence. A destroy that
+  reaches the element's new PE after the element has been unpacked there and
+  before its arrival is complete aborts there. One that reaches the new PE
+  before the element's migration message is not detected, and the element's
+  migration does not complete. A destroy that ``CkExit`` handles there (for
+  example one sent just before calling ``CkExit()``) is skipped, since the
+  program is exiting.
+- **Migrating it again.** Migrate it again only once its data has arrived
+  (from its ``ckJustMigrated`` on) and, if it migrated at a load-balancing
+  step, after that step's ``ResumeFromSync``. Balance with blocking
+  ``AtSync()`` steps, and migrate the element by a message (``migrateMe``,
+  which waits for the data), under the rules for mixing ``migrateMe`` with
+  load balancing (:numref:`lbarray`): a reduction after ``ResumeFromSync``
+  before any element migrates. Periodic load
+  balancing (``+LBPeriod``, ``LBManager::SetLBPeriod``), steps joined ahead
+  with ``AtSync(0)`` or ``AtSyncStart(0)`` while the element is ready to
+  migrate, a ``ckMigrate`` by a direct call, and a ``ckMigrate`` from
+  ``ckJustMigrated`` while the step's ``ResumeFromSync`` is still to come
+  can order the migration too early, and it then aborts; for periodic and
+  joined-ahead steps that depends on whether the order lands before the
+  data. Under such load balancing, pup the data by value (``PUParray``).
+  Whether a ``ckMigrate`` from ``ckJustMigrated`` is made or aborts depends
+  on whether the data lands before the step resumes the element's new PE;
+  do not rely on either. This protection assumes that the element, or an
+  element bound to it, uses ``AtSync``: only then does a step's resume wait
+  for the data. An element that does not use ``AtSync``, and whose ``pup``
+  uses ``pup_buffer``, must not be migrated by load balancing while its data
+  may still be arriving: pup its data by value.
+
+A rescale point counts such a migration as in progress until its data has
+landed (``migrations and post messages``), so a rescale request at a step
+that migrates these elements between processes can be postponed. (A zero-copy
+post transfer is the program's own; destroying the whole array while one is
+in flight aborts.)
 
 NULL object pointer
 ^^^^^^^^^^^^^^^^^^^
@@ -11636,6 +11713,14 @@ of processes on its host do so. The same applies when a process sees another's
 GPU but that process's handles fail to open in it: buffers from that process
 reach it by RDMA.
 
+When a host runs two or more processes, ``+gpushm`` needs one device per
+process, with CUDA and with HIP: a process that drives two or more devices (for example each of two
+processes of four PEs on a host with four GPUs) aborts at startup
+(``[combo M130]``). Run as many processes per host as devices, each seeing
+all of them (Slurm's ``--gpus-per-node``, not ``--gpus-per-task``), or leave
+out ``+gpushm``. A single process on a host may drive several devices under
+``+gpushm``.
+
 ``+gpushm`` is opt-in and its absence is silent: without the flag,
 same-node transfers go through the network interface like any other, and
 nothing says so. It is also not uniformly faster. Measured against the
@@ -12225,7 +12310,10 @@ or after a reduction that decides to stop.
   reaches its PE, the owners' destroys and arrivals stop waiting for the
   array's elements once the destruction reaches the owner's PE, and the
   elements that own regions and counters destroy them in their destructors
-  as any deleted owner does. An array whose elements hold no targets of
+  as any deleted owner does. An array whose elements use ``pup_buffer``
+  has a rule of its own (see ``pup_buffer``): the destruction aborts if it
+  reaches an element still arriving from another process, so destroy it
+  after the step's ``ResumeFromSync`` or at quiescence. An array whose elements hold no targets of
   other objects' regions or counters may be destroyed while owners are
   between their ``AtSync`` and ``ResumeFromSync``. The runtime system checks
   one case only: it aborts, naming the element and the owner, when the array
@@ -15124,6 +15212,13 @@ program destroys them when it learns of the request, in the callback of
 the next step after their destroy callbacks. It creates them again after the
 rescale.
 
+With ``+rescalable``, start a disk checkpoint (``CkStartCheckpoint``) only
+between load balancing steps, after a barrier, and wait for its callback before
+the next ``AtSync``. A step that carries a request and finds a checkpoint in
+progress aborts the run (``[combo P76]``). A checkpoint can be written after a
+rescale as before one. PE numbers that the program stored are its own to correct, as after the
+rescale.
+
 Removing PEs. A request removes the PEs whose entry in ``keep`` is zero.
 For example, on PE 0 of a run with at least two PEs, this removes the
 last one:
@@ -15161,13 +15256,11 @@ run of one process, refuses the request.
   ``CkRescaleOnRequest`` runs.
 - Stored PE numbers are out of date after the change (not checked). This
   covers a PE number in the program's data; a proxy or a callback to one
-  branch of a group (``groupProxy[pe]``); and a proxy or a callback to a
-  chare that is not an array element, on a PE whose number changed or
-  that left, since it holds the PE's number; a future (``CkFuture``) or a
-  semaphore (``CkSemaID``); and a callback of that kind registered as a CCS
-  handler. An old number can now be that of another PE (when PE 1 of 4
-  leaves, 2 is the PE that was 3), and the message goes there without an
-  error.
+  branch of a group (``groupProxy[pe]``); a future (``CkFuture``) or a
+  semaphore (``CkSemaID``); a ``CkNcpyBuffer``, which must be made again;
+  and a callback to a group's branch registered as a CCS handler. An old
+  number can now be that of another PE (when PE 1 of 4 leaves, 2 is the PE
+  that was 3), and the message goes there without an error.
 - What a removed process does. ``charm_main`` returns in it, so its
   ``main`` returns 0 and the process exits while the others go on.
   Charm++'s own exit sequence does not run in it.
@@ -15179,10 +15272,13 @@ run of one process, refuses the request.
   unavailable with ``set_avail_vector``. The elements that the step moved
   are not moved back. If ``set_avail_vector`` leaves only PEs that the
   request removes, the run aborts at the step.
-- Chares that are not array elements cannot move. The request is refused
-  at the step while one is on a PE that it removes, or while one exists
-  that was created from there with an id (``CProxy_X::ckNew`` that returns
-  a proxy).
+- Chares that are not array elements cannot move, and their proxies hold a PE
+  number. The request is refused at the step (``[combo P73]``) while one is on
+  a PE that it removes or whose number it changes, or was created from there
+  with an id (``CProxy_X::ckNew`` that returns a proxy). Chares on PE 0, and on
+  PEs below the first one that is removed, are not affected. CkLoop makes no
+  such chares in a rescalable run: its loops run on the calling PE, which
+  calls the loop's function once, with the whole range.
 - Sections. An array section, also one over several arrays, is kept, with
   its reduction client, wherever it was created: its proxies stay valid, and
   the runtime builds its multicast tree again before the program goes on. A
@@ -15200,7 +15296,12 @@ run of one process, refuses the request.
   nodegroup can refuse a change of the PEs: it overrides
   ``const char *ckRescaleRefusal() const`` and returns the reason, and a
   request that removes or adds PEs is refused with it. TRAM's streamers
-  (``NDMeshStreamer``) do this.
+  (``NDMeshStreamer``) do this, and the libraries allGather, Barrier and
+  collision detection (threaded, or with a client made by
+  ``CollideDistributedClient``), and a CkIO read session made with a list of
+  PEs, until it is closed.
+- In a GPU build (``cuda`` or ``hip``) and in an AMPI program, a request that
+  removes or adds PEs is refused (``[combo M36]``, ``[combo P72]``).
 - With ``+LBCentPE``, the PE it names must stay; otherwise the request
   is refused.
 - Tracing. A request that removes or adds PEs is refused when the program is
@@ -15243,10 +15344,13 @@ the machines that are left:
    // at the end of an iteration, if expired() has been called
    CkStartCheckpoint("ckpt", CkCallback(CkCallback::ckExit));
 
+- The callback can arrive during a load balancing step. Do not start the
+  checkpoint in it: start it at the next barrier between steps.
 - The callback is sent also for a request that was refused, at its give-up
   time and not before, so that a corrected request can still be made. A newer
   request that is accepted takes the place of an older one: if it has no
-  ``giveUpAfter``, no callback is sent.
+  ``giveUpAfter``, no callback is sent, so a request with a give-up time that
+  is superseded by one without never expires.
 - A rescale point in progress at the give-up time is finished first. If it
   carries the request out, no callback is sent.
 - The runtime does not end the program. A program without this callback, or
@@ -15302,6 +15406,8 @@ processes that wait. A request whose target is the number of PEs kept plus
   that costs speed only. With ``+setcpuaffinity`` alone a new process runs
   unbound, and the operating system places it. It ignores
   ``++server`` and ``++server-port``, with a warning: the CCS server is on PE 0.
+- With more than one ``+balancer`` option, a new PE starts at the balancer
+  that the others use at that time.
 - What the program registered while it ran is missing on a new PE unless a
   group's ``pup`` registers it again: callbacks of ``CkRescaleOnRequest`` and
   CCS handlers. Converse handlers must not be registered in a mainchare
@@ -15423,8 +15529,9 @@ parentheses):
   a device channel operation, or region and counter work at a load
   balancing step (``migration holds``);
 - a migration: a ``migrateMe`` request, an element on its way to its new
-  PE, a migration that waits for holds, or a zero-copy post message
-  waiting for its buffer (``migrations and post messages``);
+  PE (until its ``pup_buffer`` data has landed there), a migration that
+  waits for holds, or a zero-copy post message waiting for its buffer
+  (``migrations and post messages``);
 - regions, counters or targets of the persistent family, device channels
   (``CkChannel``) or Converse persistent channels that exist
   (``regions and channels``). A rescale point ordered with
@@ -15439,7 +15546,8 @@ found:
 - a section that cannot be kept (above) and was made after the step's own
   check (``sections``);
 - an array element on a PE that is to leave, for example one that arrived
-  after the step's migrations (``elements on leaving PEs``);
+  after the step's migrations, or a singleton chare made after the step on a
+  PE that is to leave or change its number (``elements or singleton chares``);
 - a message in one of reconverse's scheduler queues, such as a program's
   own Converse message (``scheduler queues hold messages``).
 
@@ -15570,7 +15678,8 @@ Combinations with other features, in this version:
   the in-memory checkpoint. Regions, counters and targets, ``CkChannel``
   and Converse persistent channels postpone a request, and a rescale
   point ordered with ``CkRescaleOrderPoint``. Also refused when PEs are
-  removed: the sections that cannot be kept.
+  removed: the sections that cannot be kept, and a singleton chare whose PE
+  leaves or changes its number.
 - Not yet considered, and not supported: every other feature (the
   zero-copy post API and section reductions only as far as the checks
   above go), and the meta-balancer, asynchronous and timer-driven load

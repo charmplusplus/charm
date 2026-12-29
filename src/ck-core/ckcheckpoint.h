@@ -63,6 +63,10 @@ long long CkCheckpointMigrationWaits();
 // This PE's migrations in progress, as a disk checkpoint counts them
 // (CkMigrationStarted, CkMigrationFinished); read by the rescale point.
 void CkMigrationCounts(long long *started, long long *finished);
+
+// Whether this process has a disk checkpoint to finish (CkStartCheckpoint).
+bool CkDiskCheckpointInProgress();
+
 // The PEs that a rescale removed took their counts along; all were balanced.
 void CkResetMigrationCounts();
 // also used by the in-memory checkpoint, which does not need __FAULT__

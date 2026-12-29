@@ -1,0 +1,26 @@
+mainmodule seedLoop {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Count countProxy;
+  readonly double grain;
+  readonly int steps;
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry [reductiontarget] void start();
+    entry void done();
+    entry [reductiontarget] void sum(long v);
+    entry [reductiontarget] void least(long v);
+    entry [reductiontarget] void most(long v);
+  };
+
+  // How many Worker chares ran on each PE.
+  group Count {
+    entry Count();
+    entry void report();
+  };
+
+  chare Worker {
+    entry Worker();
+    entry void step();
+  };
+};

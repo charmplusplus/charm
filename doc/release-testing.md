@@ -32,7 +32,7 @@ of a node are then not numbered consecutively, a layout CI cannot produce on
 one machine and the default block placement never shows:
 
     SITE=<site> NODES=2 PROCS=4 \
-      LAUNCHER_ARGS_MULTI="-N2 --ntasks-per-node=2 -c8 --distribution=cyclic" \
+      LAUNCHER_ARGS_MULTI="-N2 --ntasks-per-node=2 -c%c --distribution=cyclic" \
       CHARM_BUILD=<build> tests/reconverse-site-run.sh tests/charm++/megatest
 
 The script supplies the site's launcher; with the wrong `--mpi` plugin each
@@ -62,8 +62,8 @@ from a production run:
 - The script unsets `LD_PRELOAD`: a library the site preloads (XALT on Anvil)
   makes a sanitized program abort at startup. Unset it for the build as well,
   because the build runs the sanitized `charmxi`.
-- The two tests with a memory-growth limit (`io_sessions`, `zc_send_noleak`)
-  skip it when compiled with the sanitizer, which keeps freed blocks for a
+- The three tests with a memory-growth limit (`io_sessions`, `zc_send_noleak`,
+  `sdag`) skip it when compiled with the sanitizer, which keeps freed blocks for a
   while, so the memory in use grows without a leak. The rest of each test runs.
 
 ## 4. Newest compilers
@@ -90,6 +90,10 @@ submodules are initialized: charm at the tag with `contrib/reconverse` and
 `miniapps` at their recorded commits, under `charm-<version>/`. The same tag
 gives the same bytes on any machine, so the checksum of a second run can be
 compared with the asset's (`charm-<version>.tar.gz.sha256`).
+The script adds `charm-version.txt` (`v<version>`) at the top of the tree; a
+build without git takes its version string from that file. Check it after
+the build: `include/charm-version-git.h` in the build directory defines
+`CHARM_VERSION_GIT` as `"v9.0.0-rc1"` for the rc1 asset, not `"v90000"`.
 
 ## 6. GPU channel run
 

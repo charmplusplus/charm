@@ -195,8 +195,10 @@ const char* describe(const CkObjId& o, char* buf, size_t n) {
 /****************************** records ******************************/
 
 // Whether a record or a handle's object, made on PE pe of this process, is this
-// PE's. A rescale can change the number of a process with one PE.
-inline bool ofThisPe(int pe) { return pe == CkMyPe() || CkMyNodeSize() == 1; }
+// PE's. After a rescale the number can be an older one of the process's one PE.
+inline bool ofThisPe(int pe) {
+  return pe == CkMyPe() || (_ckRescaleMoved() && CkMyNodeSize() == 1);
+}
 
 void putByInc(CkPersistentObj* po) {
   if (!pe().byInc.emplace(po->self.inc, po).second)
@@ -809,8 +811,7 @@ void checkNotArriving(const CkPersistentObj* po, const char* call) {
           "region or counter between its arrival at the step and its ResumeFromSync, its pup and ckJustMigrated "
           "included (Q36) [combo M4]: destroy before AtSync, or from ResumeFromSync on. A destroy another object "
           "asks for meanwhile waits in the owner until its ResumeFromSync (for example, set a flag and destroy "
-          "there). An owner deleted before its arrival completed (its array destroyed while its zero-copy pup "
-          "data was in flight) reaches this too\n",
+          "there)\n",
           call, describe(po->self, b, sizeof(b)));
 }
 

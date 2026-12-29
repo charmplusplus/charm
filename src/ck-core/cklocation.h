@@ -92,6 +92,13 @@ struct CkLocEntry {
 PUPbytes(CkLocEntry);
 
 bool _ckRescaleMoved();  // ckrescale.h
+extern bool _restarted;  // ckcheckpoint.h
+// The PE a map names. After a rescale that changed the PEs, or a restart, a map may
+// still name one that is not there any more; every PE wraps it to the same one.
+inline int _ckRescaleWrapPe(int pe)
+{
+  return pe >= CkNumPes() && (_ckRescaleMoved() || _restarted) ? pe % CkNumPes() : pe;
+}
 #include "cklocnode.h"
 #include "CkLocation.decl.h"
 
@@ -542,7 +549,6 @@ private:
   using LocationRequestBuffer =
       std::unordered_map<CkArrayIndex, std::vector<int>, IndexHasher>;
   using LocRecHash = std::unordered_map<CmiUInt8, CkLocRec*>;
-  using ElemMap = std::unordered_map<CmiUInt8, CkMigratable*>;
 
   // Map of an index to a location record, which only exists for local elements
   LocRecHash hash;
@@ -759,6 +765,9 @@ private:
 
 public:
   MsgBuffer bufferedActiveRgetMsgs;
+  // Ids of bufferedActiveRgetMsgs whose arrival work has begun
+  // (processAfterActiveRgetsCompleted; cell M124 zcPupWindow)
+  std::unordered_set<CmiUInt8> zcPupArrivalsBegun;
 
   CkLocMgr(CkArrayOptions opts);
   CkLocMgr(CkMigrateMessage* m);
@@ -814,11 +823,7 @@ public:
   {
     if (compressor)
     {
-      // After a rescale a map may still name a PE that has left; every PE wraps it
-      // to the same one.
-      int pe = map->homePe(mapHandle, idx);
-      if (pe >= CkNumPes() && _ckRescaleMoved()) pe %= CkNumPes();
-      return CMK_RANK_0(pe);
+      return CMK_RANK_0(_ckRescaleWrapPe(map->homePe(mapHandle, idx)));
     }
     return hashedHomePe(ck::objid::indexHashKey(idx));
   }
@@ -830,9 +835,7 @@ public:
   }
   int procNum(const CkArrayIndex& idx) const
   {
-    int pe = map->procNum(mapHandle, idx);
-    if (pe >= CkNumPes() && _ckRescaleMoved()) pe %= CkNumPes();
-    return CMK_RANK_0(pe);
+    return CMK_RANK_0(_ckRescaleWrapPe(map->procNum(mapHandle, idx)));
   }
   bool isHome(const CkArrayIndex& idx) const { return homePe(idx) == CkMyPe(); }
   int whichPe(const CmiUInt8 id) const { return cache->getPe(id); }
@@ -993,10 +996,6 @@ public:
   // If this returns n, and there are k associated arrays, that
   // means k*n elements are living here
   unsigned int numLocalElements();
-
-  // Map stores the CkMigratable elements that have active Rgets
-  // ResumeFromSync is not called for these elements until the Rgets have completed
-  ElemMap toBeResumeFromSynced;
 
   // Advisories:
   /// Tell the home that idx lives where e says (unless the home is this PE or e.pe).

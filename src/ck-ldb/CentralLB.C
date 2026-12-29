@@ -103,6 +103,7 @@ static CkReductionMsg* rescaleStepReduce(int n, CkReductionMsg** msgs)
   {
     const auto& d = *(const LBManager::RescaleStepData*)msgs[i]->getData();
     for (int k = 0; k < LBManager::kRescaleValues; k++) r.values[k] += d.values[k];
+    r.singletonPe = std::max(r.singletonPe, d.singletonPe);
     if (d.leftPe < r.leftPe)
     {
       r.leftPe = d.leftPe;
@@ -1586,8 +1587,9 @@ void CentralLB::MigrationDoneImpl (int balancing)
   migrates_completed = 0;
   migrates_expected = -1;
   // clear load stats
-  // A step that takes PEs in keeps them for the step that follows it (ResumeAfterRescale).
-  if (balancing && !lbmgr->stepRescaleAdds()) lbmgr->ClearLoads();
+  // A step that carries a rescale request clears them after the rescale, whose
+  // time would count as load (ResumeAfterRescale).
+  if (balancing && lbmgr->stepRescale() == 0) lbmgr->ClearLoads();
 #if CMK_CUDA
   // Every PE of the process read this round's GPU loads before its stats left
   // (gpuLoadsReady), so the next round can build its own. From every PE: each
@@ -1714,7 +1716,7 @@ void CentralLB::ResumeAfterRescale(int balancing, int finishedSeq, bool addedPes
     InvokeLB();
     return;
   }
-  if (balancing && lbmgr->stepRescaleAdds()) lbmgr->ClearLoads();
+  if (balancing) lbmgr->ClearLoads();
   ResumeClients(balancing);
 #endif
 }

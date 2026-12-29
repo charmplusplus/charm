@@ -258,6 +258,7 @@ class distributedCollideClient : public collideClient {
   /// Called by voxel array on each processor:
   virtual void collisions(int step,CollisionList &colls);
   void setClient(CollisionClientFn, void *) {}
+  const char *ckRescaleRefusal() const { return "its callback names the PE it was made on"; }
 };
 
 
