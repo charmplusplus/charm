@@ -21,7 +21,27 @@
  * */
 #define USE_CONVERSE_NOTIFICATION 1
 
- CmiNodeLock loop_info_inited_lock;
+/* Short critical sections only (check inited, take a chunk index, publish a new loop): a spin lock.
+ * CmiNodeLock is a blocking pthread mutex in SMP/multicore builds; with all ranks of a node notified
+ * for each loop, contended helpers slept in futex, which costs hundreds of microseconds per call on
+ * some systems (Grace: 0.3-0.5 ms, a third of the step time in slab PME with 72 PEs). */
+struct CkLoopSpinLock {
+  std::atomic<int> f{0};
+  void lock() {
+    while (f.exchange(1, std::memory_order_acquire))
+      while (f.load(std::memory_order_relaxed)) {
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+        asm volatile("yield" ::: "memory");
+#elif defined(__powerpc__) || defined(__ppc__)
+        asm volatile("or 27,27,27" ::: "memory");
+#endif
+      }
+  }
+  void unlock() { f.store(0, std::memory_order_release); }
+};
+static CkLoopSpinLock loop_info_inited_lock;
 
 #if CMK_TRACE_ENABLED
 CpvDeclare(envelope*, dummyEnv);
@@ -80,7 +100,7 @@ public:
       * task info as it is trying to execute the old loop task!
       * In reality for user cases, this case happens very rarely!! -Chao Mei
       */
-        CmiLock(loop_info_inited_lock);
+        loop_info_inited_lock.lock();
         numChunks = nc;
         fnPtr = f;
         lowerIndex = lIdx;
@@ -91,7 +111,7 @@ public:
         finishFlag = 0;
         //needs to be set last
         inited = 1;
-        CmiUnlock(loop_info_inited_lock);
+        loop_info_inited_lock.unlock();
     }
 
     void setReductionType(REDUCTION_TYPE p) {
@@ -147,9 +167,9 @@ public:
         if (sync) while (finishFlag.load(std::memory_order_relaxed)!=numChunks);
         std::atomic_thread_fence(std::memory_order_acquire);
        //finishFlag = 0;
-        CmiLock(loop_info_inited_lock);
+        loop_info_inited_lock.lock();
         inited = 0;
-        CmiUnlock(loop_info_inited_lock);
+        loop_info_inited_lock.unlock();
     }
 
     void waitLoopDoneHybrid(int sync) {
@@ -162,9 +182,9 @@ public:
             // count++; if ((count % 100000) == 0);
             // printf("DEBUG: nsrc= %d \t ndcf = %d \t ndcc = %d \n" , (int) numStaticRegionsCompleted, (int) numDynamicChunksFired, (int) numDynamicChunksCompleted);
         };
-        CmiLock(loop_info_inited_lock);
+        loop_info_inited_lock.lock();
         inited = 0;
-        CmiUnlock(loop_info_inited_lock);
+        loop_info_inited_lock.unlock();
     }
 
     int getNextChunkIdx() {
@@ -248,7 +268,6 @@ public:
       for (i = 0; i < CkMyNodeSize(); i++)
         CmiFree(CpvAccessOther(dummyEnv,i));
 #endif
-      CmiDestroyLock(loop_info_inited_lock);
         delete [] helperPtr;
     }
 

@@ -158,7 +158,6 @@ void FuncCkLoop::init(int mode_, int numThreads_) {
   // The caller runs every chunk of a one-PE process. A helper is a singleton chare,
   // with which a rescale that removes PEs is refused.
   if (mode == CKLOOP_USECHARM && CkMyNodeSize() == 1 && CkRescalable()) mode = CKLOOP_NOOP;
-  loop_info_inited_lock = CmiCreateLock();
 
   CmiAssert(globalCkLoop==NULL);
   globalCkLoop = this;
@@ -725,21 +724,29 @@ void SingleHelperStealWork(ConverseNotifyMsg *msg) {
 }
 
 void CurLoopInfo::stealWork() {
+    // Lock-free early exit: a helper that arrives after the loop finished, or after all chunks were
+    // handed out, has nothing to do. Without this check every notified helper (all ranks of the node
+    // under CKLOOP_NODE_QUEUE) serializes on loop_info_inited_lock. Leaving early is always safe: the
+    // master runs stealWork itself and executes any remaining chunks. numChunks is written before the
+    // store of inited in set(), so it is visible once inited reads 1.
+    if (inited.load(std::memory_order_acquire) == 0 ||
+        curChunkIdx.load(std::memory_order_relaxed) + 1 >= numChunks)
+      return;
     //indicate the current work hasn't been initialized
     //or the old work has finished.
-    CmiLock(loop_info_inited_lock);
+    loop_info_inited_lock.lock();
     if (inited == 0) {
-      CmiUnlock(loop_info_inited_lock);
+      loop_info_inited_lock.unlock();
       return;
     }
 
     int nextChunkId = getNextChunkIdx();
     if (nextChunkId >= numChunks) {
-      CmiUnlock(loop_info_inited_lock);
+      loop_info_inited_lock.unlock();
       return;
     }
 
-    CmiUnlock(loop_info_inited_lock);
+    loop_info_inited_lock.unlock();
     int execTimes = 0;
 
     int first, last;
