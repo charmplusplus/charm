@@ -712,8 +712,11 @@ No CI job runs a channel. `.github/workflows/reconverse-cuda.yaml` builds
 `gpudirect/jacobi3d`) and `benchmarks/charm++/cuda` (`gpudirect/channel`); it
 runs nothing, its path filter includes `src/ck-core/ckdevicechannel.*` and the
 core files with CUDA-only channel code, and it is advisory, not a required
-check. `reconverse-ci.yaml` builds without CUDA, where `ckdevicechannel.C`
-compiles to nothing. No CI job builds HIP. The `gpudirect` examples are left
+check. It also compiles `tests/charm++/cuda/chanattach`. `reconverse-hip.yaml`,
+its HIP counterpart (also advisory), builds with `amd`, so it compiles
+`ckdevicechannel.C` as a HIP build, and compiles `chanattach` as well.
+`reconverse-ci.yaml` builds without CUDA, where `ckdevicechannel.C` compiles to
+nothing. The `gpudirect` examples are left
 out of `make test` on purpose and carry `test` rules for running by hand.
 
 `examples/charm++/cuda/gpudirect/chantest` is the channel test. Two array
@@ -742,12 +745,12 @@ put 2's release), `-B` (as `-H`, then the receiver migrates and its closing is
 acknowledged blind, which the receiver's `unseenBytes()` must report as
 `SIZE_MAX`), `-Z` (put 2 has zero bytes and the receiver migrates before
 taking it; puts 3 and 4 must complete), `-Y` (`-Z`, then the sender
-migrates) and `-K` (one process only: the receiver migrates and the sender's
-live copy acknowledges with put 2's size; the sender migrates; the receiver
-spins on a flag that the sender's pack sets while the sender attaches and
-migrates at once, so the answer to that attach finds no copy; the receiver
-migrates again and its closing is acknowledged blind on the PE the sender
-left; put 3's resolve must name put 2, the put holding the buffer, as
+migrates) and `-K` (the receiver migrates and the sender's live copy
+acknowledges with put 2's size; the sender migrates; the sender attaches and
+migrates at once, and the migration waits for the attach's answer, so the
+receiver has answered a copy that then leaves its PE, and a pack of the sender
+before the answer fails the run; the receiver migrates again and its closing
+is acknowledged blind on the PE the sender left; put 3's resolve must name put 2, the put holding the buffer, as
 `replyResolve` takes it from `landed_seq`) and `-G` (one process only: the
 receiver migrates away and back with put 2 untaken, so put 3, of zero bytes,
 is staged; the release of put 2 reads it at once and sends its DONE before put
@@ -764,12 +767,25 @@ channel per neighbour and iteration parity;
 `benchmarks/charm++/cuda/gpudirect/channel` measures latency and rate against
 `nocopydevice` sends.
 
+`tests/charm++/cuda/chanattach` checks `attach()`'s migration hold (cell M132
+migrateMeCkChannel), in three processes of two PEs (`+pe 6`). The receiver
+migrates, PE 2 (its old PE) spins on a flag, and the sender attaches, so its
+request waits on PE 2; it then calls `migrateMe` and sends itself a message,
+queued behind the migration. With the hold the message runs on the old PE, and
+the main chare ends the spin; the answer releases the hold, the sender
+migrates, and puts 2 to 4 must complete with their data checked (`-variant 1`:
+the receiver migrates once more before put 3). Without the hold the message
+runs on the new PE and the run fails. Under the hold an answer finds no sender
+copy (`device_channel_resolved_bridge` drops it) only when the copy was
+destroyed or assigned over before its answer; no test reaches that case.
+
 `doc/release-testing.md`, run 6, is where these run before a release:
 `chantest -a +pe 2`, 25 times per layout with `CHARM_CHANNEL_STATS=1`, in one
 process (tier 0), two processes on one host seeing both GPUs (tier 1), two
 processes on one host each seeing only its own GPU (tier 2, with staged puts
 read through the registration request), and two hosts with one process each
-(tier 2 between hosts).
+(tier 2 between hosts). Run 6 also runs `chanattach` and `chanattach
+-variant 1` three times each, in three processes on one node.
 
 ## Where in the source
 
