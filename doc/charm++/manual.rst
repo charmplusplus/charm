@@ -4297,51 +4297,37 @@ Seed load balancing involves the movement of object creation messages,
 or "seeds", to create a balance of work across a set of processors. This
 seed load balancing scheme is used to balance chares at creation time.
 After the chare constructor is executed on a processor, the seed
-balancer does not migrate it. Depending on the movement strategy,
-several seed load balancers are available now. Examples can be found
+balancer does not migrate it. Examples can be found in
 ``examples/charm++/NQueen``.
 
-#. | *random*
+Charm++ on reconverse is built with one seed balancer:
+
+#. | *neighborhood* (the default)
+   | Each PE keeps the seeds it creates in its own queue and exchanges load
+     with a few neighbors: first the PEs of its own process, then PEs of
+     other processes along a random regular graph. A PE that has more seeds
+     than its neighborhood's average sends the surplus to the neighbors
+     below it. Messages waiting in a PE's queues count as load. A chare
+     created alone stays on the PE that created it.
+
+#. | *rand*
    | A strategy that places seeds randomly when they are created and
-     does no movement of seeds thereafter. This is used as the default
-     seed load balancer.
+     does no movement of seeds thereafter.
 
-#. | *neighbor*
-   | A strategy which imposes a virtual topology on the processors, load
-     exchange happens among neighbors only. The overloaded processors
-     initiate the load balancing and send work to its neighbors when it
-     becomes overloaded. The default topology is mesh2D, one can use
-     command line option to choose other topology such as ring, mesh3D
-     and dense graph.
+The neighbor, spray and workstealing strategies of classic Charm++ (8.x)
+are not available on reconverse.
 
-#. | *spray*
-   | A strategy which imposes a spanning tree organization on the
-     processors, results in communication via global reduction among all
-     processors to compute global average load via periodic reduction.
-     It uses averaging of loads to determine how seeds should be
-     distributed.
+**Choosing the seed balancer**
 
-#. | *workstealing*
-   | A strategy that the idle processor requests a random processor and
-     steal chares.
-
-Other strategies can also be explored by following the simple API of the
-seed load balancer.
-
-**Compile and run time options for seed load balancers**
-
-To choose a seed load balancer other than the default *rand* strategy,
-use link time command line option **-balance foo**.
-
-When using neighbor seed load balancer, one can also specify the virtual
-topology at runtime. Use **+LBTopo topo**, where *topo* can be one of:
-(a) ring, (b) mesh2d, (c) mesh3d and (d) graph.
-
-To write a seed load balancer, name your file as *cldb.foo.c*, where
-*foo* is the strategy name. Compile it in the form of library under
-charm/lib, named as *libcldb-foo.a*, where *foo* is the strategy name
-used above. Now one can use **-balance foo** as compile time option to
-**charmc** to link with the *foo* seed load balancer.
+The seed balancer is chosen when Charm++ (and reconverse) is built, not when
+a program is linked: build with
+``--with-cmake-args=-DRECONVERSE_SEED_LB=rand`` for random placement. The
+link time option **-balance** is ignored, with a warning. The design and the
+run time options of the neighborhood balancer (``+cldC``,
+``+cldStatusPeriod``, ``+cldSeedStats`` and others) are described in
+reconverse's ``doc/internals/seed-balancing.md``. A new strategy is a file
+``src/cldb.<name>.cpp`` in reconverse, chosen with
+``-DRECONVERSE_SEED_LB=<name>``.
 
 Global Location Update
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -15892,15 +15878,9 @@ The following command-line options are available to users of charmc:
    -  f90charm if your program includes f90 Charm interface.
 
 ``-balance`` *seed load-balance-strategy*:
-   When linking any Converse program (including any Charm++ or sdag
-   program), one must include a seed load-balancing library. There are
-   currently three to choose from: ``rand``, ``test``, and ``neighbor``
-   are supported. Default is ``-balance rand``.
-
-   When linking with ``neighbor`` seed load balancer, one can also
-   specify a virtual topology for constructing neighbors during run-time
-   using ``+LBTopo topo``, where *topo* can be one of (a) ring, (b)
-   mesh2d, (c) mesh3d and (d) graph. The default is mesh2d.
+   Ignored on reconverse, with a warning. The seed balancer is chosen when
+   Charm++ is built: ``neighborhood`` by default, or ``rand`` with
+   ``--with-cmake-args=-DRECONVERSE_SEED_LB=rand`` (see :ref:`seedlb`).
 
 ``-tracemode`` *tracing-mode*:
    Selects the desired degree of tracing for Charm++ programs. See the
