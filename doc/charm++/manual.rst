@@ -7870,7 +7870,8 @@ runtime calls on every PE that stays, once for each array that uses the map:
     };
 
 It is not called for a map that no array uses yet, so create such a map
-after the rescale.
+after the rescale. If the number of PEs changed in between, an array created
+with the old map gets some elements twice or not at all, without an error.
 
 Once you’ve instantiated a custom map object, you can use it to control
 the location of a new array’s elements using the setMap method of the
