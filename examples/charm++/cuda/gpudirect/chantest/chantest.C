@@ -98,7 +98,11 @@
 // credit then raises the count to 0 and must not issue put 4 over put 3: put
 // 4's note reaching element 0 while it keeps put 3 fails, and so does put 4's
 // source being done at the next quiescence. Put 4 must complete after put 3's
-// release, and put 5 after put 4's.
+// release, and put 5 after put 4's. Element 1 reports whether put 4 was
+// queued, which it is only if put 3's DONE was handled first; if it was not
+// (the order +randomized_msgq may draw), put 4 went out staged behind put 3,
+// and the run fails with "-G did not reach the case" without a verdict on the
+// credit.
 //
 // In every other mode put 3 must be complete at the quiescence after put 2's
 // release, and put 4 at the next: the buffer is free. Each phase also ends at
@@ -146,7 +150,8 @@
 // -H, -Z, -Y, -B, -K, -G: what each element reports to the main chare.
 // EV_MIGRATED carries the element's own channel's unseenBytes() at its new home
 // (-1 for SIZE_MAX).
-enum ScriptEvent { EV_SENT = 1, EV_TAKEN = 2, EV_HELD = 3, EV_MIGRATED = 4, EV_SPINNING = 5 };
+// -G: EV_PUT4 carries putQueued() right after put 4 is made.
+enum ScriptEvent { EV_SENT = 1, EV_TAKEN = 2, EV_HELD = 3, EV_MIGRATED = 4, EV_SPINNING = 5, EV_PUT4 = 6 };
 static const int kHeldTag = 2;     // the put element 0 keeps without taking it
 static const int kStagedTag = 3;   // -G: the staged put read at put 2's release, kept too
 
@@ -223,6 +228,7 @@ class Main : public CBase_Main {
   // whether a quiescence detection is outstanding (one at a time).
   int s_phase = 0, s_sent = 0, s_taken = 0, s_held = 0, s_moves = 0, s_moves_started = 0;
   int s_kstep = 0, s_unseen = 0;
+  int s_put4_queued = -1;   // -G: whether put 4 was queued when made (-1: no report)
   bool s_spinning = false, s_qd_out = false;
 
 public:
@@ -447,6 +453,7 @@ public:
     else if (kind == EV_HELD) s_held = value;
     else if (kind == EV_MIGRATED) { s_moves++; s_unseen = value; }
     else if (kind == EV_SPINNING) s_spinning = true;
+    else if (kind == EV_PUT4) s_put4_queued = value;
     scriptAdvance();
   }
   // Started only if none is outstanding: two would fire at the same quiescence,
@@ -532,6 +539,11 @@ public:
       return;
     }
     if (s_phase == 5) {
+      // Put 4 waits queued only if put 3's DONE came first: the case -G is for.
+      if (s_put4_queued == 0)
+        CkAbort("[chantest] FAIL: -G did not reach the case: put 3's DONE was handled after put 4 was made, so put 4 "
+                "went out staged behind put 3 instead of waiting queued for a credit (an order +randomized_msgq may "
+                "draw); no verdict on the credit\n");
       if (s_taken < kHeldTag || s_held != kStagedTag)
         CkAbort("[chantest] FAIL: -G: quiescence in phase 5 with put %d taken %s and put %d %s: an event was lost\n",
                 kHeldTag, s_taken >= kHeldTag ? "yes" : "no", kStagedTag, s_held == kStagedTag ? "kept" : "not kept");
@@ -924,7 +936,10 @@ public:
     container.fill(valueOf(tag, thisIndex));
     CkPut(peer_ch, container.d_local_data, (size_t)bytes,
           CkPutOpts().stream(container.stream).done(CkCallback(CkIndex_Elem::sent(), thisProxy[thisIndex])).tag(tag));
-    if (script_mode == 'G' && tag == 4) g_put4_made.store(1, std::memory_order_release);   // ends element 0's spin
+    if (script_mode == 'G' && tag == 4) {
+      main_proxy.scriptEvent(EV_PUT4, peer_ch.putQueued() ? 1 : 0);
+      g_put4_made.store(1, std::memory_order_release);   // ends element 0's spin
+    }
   }
   void scriptMigrate() { migrateMe(1 - CkMyPe()); }
   // -G, element 1: report, then spin until element 0, on the other PE of the
