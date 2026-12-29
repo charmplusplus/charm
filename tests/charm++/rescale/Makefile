@@ -459,6 +459,8 @@ ifneq ($(TESTRUN_PROCS),2)
 	$(call shrinks,4,1 1 1 $(SHRINK_OPTS),1)
 	$(call shrinks,4,2 $(SHRINK_OPTS) +LBPeerDecision +LBScatterThreshold 1,3)
 	$(call shrinks,4,-early 3 1 $(SHRINK_OPTS),2)
+	$(call shrinks,4,-reuse 1 $(SHRINK_OPTS),3)
+	$(call shrinks,4,-reuse 3 $(SHRINK_OPTS),3)
 	@# sections: a request that keeps every PE is carried out, one that drops or adds PEs is refused
 	$(call shrinks,3,-section=array :0 1 $(SHRINK_OPTS),3)
 	$(call shrinks,3,-section=array -homed=2 1 $(SHRINK_OPTS),3)
@@ -489,6 +491,7 @@ endif
 	$(call shrinks,4,1 $(SHRINK_OPTS) +LBCentPE 3,3)
 	$(call expands,1,1,:1 $(EXPAND_OPTS),2)
 	$(call expands,3,1,1:1 $(EXPAND_OPTS),3)
+	$(call expands,3,1,-reuse :1 $(EXPAND_OPTS),4)
 	@# a job restarted from a checkpoint: the process that joins ignores +restart
 	$(call expands,1,1,:1 $(EXPAND_OPTS),2,JOIN_ARGS="+restart no-such-dir")
 	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)

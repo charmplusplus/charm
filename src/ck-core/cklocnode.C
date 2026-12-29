@@ -445,6 +445,16 @@ bool IndexTable::lookup(uint64_t collection, const CkArrayIndex& idx, uint64_t& 
   return id != 0;
 }
 
+void IndexTable::forgetAll()
+{
+  for (Segment* seg = head.load(std::memory_order_acquire); seg; seg = seg->older)
+  {
+    for (uint64_t i = 0; i < (seg->mask + 1) * SLOT_WORDS; ++i)
+      seg->words[i].store(0, std::memory_order_relaxed);
+    seg->used.store(0, std::memory_order_release);
+  }
+}
+
 uint64_t IndexTable::bind(uint64_t collection, const CkArrayIndex& idx, uint64_t id)
 {
   uint64_t key[KEY_WORDS];
