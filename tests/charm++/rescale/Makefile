@@ -549,6 +549,7 @@ endif
 	$(call expands,4,2,-startup :2 $(EXPAND_OPTS),6)
 	@# disk checkpoints: one in the step that carries a request aborts; restarts from one written after a rescale
 	@rm -rf shrink.ckpt
+	$(call expandaborts,3,1,-stalemap :1 $(EXPAND_OPTS),array map CountMap gives element)
 	$(call expandaborts,2,1,-ckptstep=shrink.ckpt :1 $(EXPAND_OPTS),$(CKPT_IN_STEP))
 	$(call shrinkaborts,3,-ckptstep=shrink.ckpt 1 $(SHRINK_OPTS),$(CKPT_IN_STEP))
 	$(call shrinkaborts,3,-ckptlate=shrink.ckpt 1 $(SHRINK_OPTS),$(CKPT_LATE))

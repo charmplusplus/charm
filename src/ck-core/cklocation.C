@@ -4436,7 +4436,6 @@ void CkLocMgr::informHome(const CkArrayIndex& idx, const CkLocEntry& e)
 
 void CkLocMgr::rescaleReset()
 {
-  map->rescaleReset();
   homeLives.clear();
   std::map<int, std::pair<std::vector<CkArrayIndex>, std::vector<CkLocEntry>>> notices;
   for (const auto& entry : hash)
@@ -4483,9 +4482,40 @@ void CkLocationRescaleReset()
     // index's new home cannot trace to the index.
     ck::objid::indexTable().forgetAll();
   }
-  const int numGroups = CkpvAccess(_groupIDTable)->size();
-  int i;
+  for (const CkGroupID& id : *CkpvAccess(_groupIDTable))
+    if (auto* map = dynamic_cast<CkArrayMap*>(CkpvAccess(_groupTable)->find(id).getObj()))
+      map->rescaleReset();
   CKLOCMGR_LOOP(mgr->rescaleReset(););
+}
+
+void CkLocMgr::rescaleCompareHomes(PUP::er& p)
+{
+  int n = std::min((int)hash.size(), 64);
+  p | n;
+  auto it = hash.begin();
+  for (int i = 0; i < n; i++)
+  {
+    CkArrayIndex idx;
+    int home = -1;
+    if (!p.isUnpacking())
+    {
+      idx = (it++)->second->getIndex();
+      home = homePe(idx);
+    }
+    p | idx;
+    p | home;
+    if (p.isUnpacking() && homePe(idx) != home)
+      CkAbort("Rescale: PE %d has joined, and its array map %s gives element %s the home PE %d, "
+              "but PE 0's gives PE %d. A map that keeps the number of PEs, or something computed "
+              "from it, must compute it again in rescaleReset() (manual, \"Array Map\")\n",
+              CkMyPe(), _chareTable[CkpvAccess(_groupTable)->find(mapID).getcIdx()]->name,
+              idx2str(idx), homePe(idx), home);
+  }
+}
+
+void CkLocationRescaleCompareHomes(PUP::er& p)
+{
+  CKLOCMGR_LOOP(mgr->rescaleCompareHomes(p););
 }
 
 // Life tags (section 3.5): unique per creation in the run, so the home can tell a

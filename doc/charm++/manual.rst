@@ -7920,7 +7920,7 @@ procNum must return the same PE for an index on every PE. A map that calls
 PEs, needs nothing more when the program is rescaled (section
 :numref:`sec:shrinkexpand`). A map that keeps the number in a member, or a table
 computed from it, must compute it again in ``rescaleReset()``, which the
-runtime calls on every PE that stays, once for each array that uses the map:
+runtime calls on every PE that stays, also for a map that no array uses yet:
 
 .. code-block:: c++
 
@@ -7939,9 +7939,10 @@ runtime calls on every PE that stays, once for each array that uses the map:
       }
     };
 
-It is not called for a map that no array uses yet, so create such a map
-after the rescale. If the number of PEs changed in between, an array created
-with the old map gets some elements twice or not at all, without an error.
+Without it, the PEs disagree about where elements are after PEs were added.
+A PE that joins compares the answers of its maps with those of PE 0, for up
+to 64 elements of each array that are on PE 0, and aborts when one differs.
+A map that no array uses yet is not compared.
 
 Once you’ve instantiated a custom map object, you can use it to control
 the location of a new array’s elements using the setMap method of the
@@ -15428,7 +15429,8 @@ processes that wait. A request whose target is the number of PEs kept plus
   from it, overrides ``rescaleReset()`` to compute it again on the PEs that
   stay (section :numref:`array map`): its ``pup`` runs on the new PE only.
   Without the override the PEs can disagree about where elements are, and
-  messages are lost without an error.
+  messages are lost. A PE that joins compares some elements of each array
+  and aborts when it finds a difference.
 - It gets array elements at once: after the step that carries the request,
   when the new PEs are there, another balancing step runs before the
   elements receive ``ResumeFromSync``. It uses the loads measured before
