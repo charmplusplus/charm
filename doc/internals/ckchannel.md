@@ -264,6 +264,19 @@ delivers it wherever the owning element lives. The
 event names the sending element (location manager and id, recorded by
 `noteHolder` at the first put or attach) for the one-sender check.
 
+A request made by a put is covered by the put's migration hold, which lasts
+until the put's source is done and so past the answer. `attach()` takes the
+same hold (`CkMigrationHoldKind::DeviceChannel`, `attach_held`) before it
+sends its request, and `noteAnswered` releases it when every request of the
+copy has an answer (`unanswered` reaches 0): a resolution in `onResolved`,
+used or stale, or the destroy news of a NOACK closing. The copy's requests are
+then all handled before it can leave. Without the hold, an element that
+attached and migrated at once made a second request from its new PE; if the
+receiver handled the first one last, `replyResolve` made the copy that had
+left the current sender, so credits and closings went to a token nobody
+held. `retire()` releases the hold of a copy that is assigned over or
+destroyed, and a copy unpacked from a pup starts with neither.
+
 `ckDeviceChannelControl` is `[expedited]`, and the resolve and the announce
 (`requestResolve`, `deviceChannelAnnounceReadyFn`) are sent with
 `CK_MSG_EXPEDITED` when `control` is that entry (`chanControlOpts`: a
