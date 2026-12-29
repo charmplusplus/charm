@@ -2428,7 +2428,7 @@ void CkChannel::onResolved(const CkDeviceChannelEndpoint& ep, uint64_t gen_, int
   // into it does not.
   tier = dst.mode();
   pull_mode = (tier == 2);
-  if (pending.valid && staged_outstanding == 0 && (pull_mode || credits > 0)) {
+  if (pending.valid && (pull_mode || credits > 0)) {
     Pending p = pending;
     pending.valid = false;
     if (!pull_mode) { credits--; uncredited++; }
@@ -2836,15 +2836,8 @@ void CkChannel::onStagedDone(uint64_t seq) {
   // free flag.
   if (!resolved) dones_seen.push_back(seq);
   else if (seq > acct_seq) credits--;
-  if (staged_outstanding == 0 && pending.valid && resolved && credits > 0) {
-    Pending p = pending;
-    pending.valid = false;
-    credits--;
-    uncredited++;
-    issue(p.src, p.bytes, p.stream, p.done, p.tag);
-  } else if (staged_outstanding == 0 && pending.valid) {
-    awaitShmCredit();   // the queued put now waits for a credit that may come through shared memory
-  }
+  // No put is queued behind staged ones: put() stages while any is outstanding.
+  CkAssert(!pending.valid);
 }
 
 // A credit under the current resolution frees one put: the one held at the
@@ -2903,8 +2896,7 @@ void CkChannel::onCredit(uint64_t seq, uint64_t epoch_) {
   credits++;
   if (uncredited > 0) uncredited--;
   creditedPut(seq);
-  if (staged_outstanding > 0) return;   // the queued put follows the staged ones (onStagedDone)
-  // As in pollShmCredit, onResolved and onStagedDone: a credit can arrive
+  // As in pollShmCredit and onResolved: a credit can arrive
   // after a later put's DONE has already debited the count (the two control
   // messages are not ordered), and the buffer then still holds that put.
   if (!pending.valid || credits <= 0) return;
