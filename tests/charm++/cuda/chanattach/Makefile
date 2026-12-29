@@ -4,7 +4,8 @@
 # Three processes of two PEs, so that PE 2 can spin while PE 3, in the same
 # process, ends the spin; see chanattach.C for the scenario. Every run must
 # print "[chanattach] PASS"; without the hold it fails with a message naming
-# M132. The processes may see one GPU each or all of them.
+# M132, and a run whose request did not wait on the spinning PE fails with
+# "did not reach the case". The processes may see one GPU each or all of them.
 #
 # CHARM_DIR defaults to ../../../.., the Charm++ build root when this
 # directory is reached through the build tree; from the source tree spell it
@@ -35,8 +36,12 @@ $(TARGET).o: $(TARGET).C $(TARGET).decl.h
 clean:
 	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun
 
-# -variant 1: the receiver migrates once more before put 3.
+# -variant 1: the receiver migrates once more before put 3. -variant 2: f[0]
+# attaches in ckJustMigrated. -variant 3: the answer to the attach is the news
+# of the receiver's destroy (a closing that expects no acknowledgement).
 RUN_PROCS = TESTRUN_PROCS=3
 test: all
 	$(RUN_PROCS) $(call run, ./$(TARGET) +p6 )
 	$(RUN_PROCS) $(call run, ./$(TARGET) +p6 -variant 1 )
+	$(RUN_PROCS) $(call run, ./$(TARGET) +p6 -variant 2 )
+	$(RUN_PROCS) $(call run, ./$(TARGET) +p6 -variant 3 )

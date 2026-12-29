@@ -10,19 +10,45 @@
 //     calls migrateMe(4), which queues the move as a message to the element,
 //     and sends itself a message (where), queued behind the move.
 //  3. With the hold the move waits for the answer, so where() runs on PE 0
-//     (HELD): the main chare has PE 3 end the spin, PE 2 forwards the
-//     request, its answer releases the hold, and f[0] migrates to PE 4 and
-//     puts 2. Without the hold f[0] is packed with its attach unanswered,
-//     where() runs on PE 4 (MOVED), and the run fails. It goes on to show what the hold prevents: put 2
-//     completes from PE 4 while the first request still waits on PE 2, the
-//     spin then ends, and the receiver handles that request last and takes
-//     the copy that left for the current sender.
+//     (HELD) and finds the move deferred (pendingMigrateTo 4): the main chare
+//     has PE 3 end the spin, PE 2 forwards the request, its answer releases
+//     the hold, and f[0] migrates to PE 4 and puts 2. Without the hold f[0] is
+//     packed with its attach unanswered, where() runs on PE 4 (MOVED), and the
+//     run fails. It goes on to show what the hold prevents: put 2 completes
+//     from PE 4 while the first request still waits on PE 2, the spin then
+//     ends, and the receiver handles that request last and takes the copy
+//     that left for the current sender.
 //  4. Puts 3 and 4 must complete (-variant 1: the receiver first migrates
 //     once more, to PE 5). Every put's data is checked on arrival.
+//
+// -variant 2: attach() from ckJustMigrated. In step 2 f[0] first migrates to
+// PE 1, with nothing holding it. Its ckJustMigrated there attaches, checks
+// that the element's migration holds rose, calls migrateMe(4) and sends
+// itself where(), which must run on PE 1 with the move deferred. PE 1 knows
+// no location of f[2], so the request goes to f[2]'s home, PE 2, and waits.
+// From step 3 on as variant 0.
+//
+// -variant 3: the answer is the news of a destroy. In step 1 the receiver
+// destroys its channel in its ckJustMigrated on PE 4. The sender's copy,
+// closed by the migration, has no resolution, so it is not told. Step 2 is as
+// in variant 0, and the answer to the attach is a closing that expects no
+// acknowledgement (NOACK, CHAN_CLOSING_DESTROYED). It must release the hold:
+// f[0] lands on PE 4 with isDestroyed() true. Without the release f[0] never
+// migrates, and the quiescence after the spin reports it. No put follows.
+//
+// What was reached is checked, not inferred from queue order: where() reports
+// pendingMigrateTo, and f[0]'s pack records whether its copy held an answer.
+// A where() on the old PE with no move deferred, or a where() on a new PE
+// after a pack that found the attach answered, means the request did not wait
+// on PE 2 (a route that skips it, or another queue order such as
+// +randomized_msgq): the run fails with "did not reach the case", not with
+// the cell. The receiver gets no message from PE 0 or PE 1 after its first
+// migration until the attach, so neither PE learns its new location.
 //
 // Each step waits for a report or for quiescence, and a put that never
 // completes is found at quiescence. No timer decides anything.
 #include <atomic>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,13 +61,15 @@
 
 static std::atomic<int> go{0};   // ends PE 2's spin; set by PE 3, in the same process
 static const int N = 1024;       // doubles per put
+static const int kTarget = 4;    // where f[0]'s migrateMe after the attach sends it
+static const char* const kCellName = "cell M132 migrateMeCkChannel";
 static const char* const kCell = "cell M132 migrateMeCkChannel: the sender migrated before attach()'s answer";
 
-// What the elements and PE 2 report to the main chare, ev(kind, a, b).
+// What the elements and PE 2 report to the main chare, ev(kind, a, b, c).
 enum {
   SPINNING = 1,  // PE 2 spins
-  WHERE,         // f[0]'s message to itself ran: a its PE, b whether its attach was answered
-  LANDED,        // an element arrived: a its index, b (f[0]) whether its attach was answered at its pack
+  WHERE,         // f[0]'s message to itself ran: a its PE, b whether its copy holds an answer, c its pendingMigrateTo
+  LANDED,        // an element arrived: a its index; f[0]: b whether its copy held an answer at its pack, c isDestroyed()
   SENT,          // a put's source is done: a the count
   TAKEN          // the receiver took a put and found its data: a the put's tag
 };
@@ -50,43 +78,76 @@ static double value(int tag, int i) { return 1000.0 * tag + i; }
 
 class Main : public CBase_Main {
   int variant = 0, step = 0, sent = 0, taken = 0, rmoves = 0;
-  bool let = false, moved = false, landed = false;
+  bool let = false, moved = false, landed = false, chanDestroyed = false;
+  int wherePe = -1;                 // a where() that ran on a new PE, until LANDED classifies it
+  int landedAnswered = 0, landedDestroyed = 0;
 
+  // The PE f[0] attaches on.
+  int oldPe() const { return variant == 2 ? 1 : 0; }
   void qd() { CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy)); }
   void endSpin() {
     let = true;
     sp[3].letGo();
     qd();
   }
-  void fail(const char* what) {
-    CkAbort("[chanattach] FAIL (variant %d): %s%s%s\n", variant, what, moved ? "; " : "", moved ? kCell : "");
+  void fail(const char* fmt, ...) {
+    char b[400];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    CkAbort("[chanattach] FAIL (variant %d): %s%s%s\n", variant, b, moved ? "; " : "", moved ? kCell : "");
+  }
+  // The event the run checks did not happen the way the run needs: no verdict on the hold.
+  void notReached(const char* fmt, ...) {
+    char b[400];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    CkAbort("[chanattach] FAIL (variant %d): %s, so the run did not reach the case\n", variant, b);
   }
   void need(int n) {
     if (sent == n && taken == n) return;
-    char b[160];
-    snprintf(b, sizeof(b), "quiescence with put %d not complete (%d source-dones, %d taken)", n, sent, taken);
-    fail(b);
+    fail("quiescence with put %d not complete (%d source-dones, %d taken)", n, sent, taken);
   }
   void put3() {
     f[0].put(3);
     qd();
   }
+  // A where() off the old PE is the hold's failure only if the pack found the attach unanswered.
+  void whereVerdict() {
+    if (wherePe < 0 || !landed) return;
+    if (landedAnswered)
+      notReached("f[0]'s message to itself ran on PE %d, after f[0] migrated, but f[0]'s pack found its attach "
+                 "answered: the request did not wait on PE 2", wherePe);
+    moved = true;
+    CkPrintf("[chanattach] MOVED: f[0]'s message to itself ran on PE %d: f[0] left PE %d with its attach "
+             "unanswered (%s); the run goes on to show the effect\n",
+             wherePe, oldPe(), kCell);
+  }
+  void quiet3();   // variant 3 after the spin; defined after F
 
  public:
   Main(CkArgMsg* m) {
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-variant") && i + 1 < m->argc) variant = atoi(m->argv[++i]);
-      else CkAbort("usage: chanattach [-variant 0|1], with +pe 6 in three processes\n");
+      else CkAbort("usage: chanattach [-variant 0|1|2|3], with +pe 6 in three processes\n");
     }
-    if (variant != 0 && variant != 1) CkAbort("chanattach: -variant takes 0 or 1\n");
+    if (variant < 0 || variant > 3) CkAbort("chanattach: -variant takes 0, 1, 2 or 3\n");
     if (CkNumPes() != 6 || CkNumNodes() != 3 || CkNodeOf(2) != CkNodeOf(3) || CkNodeOf(0) == CkNodeOf(2) ||
-        CkNodeOf(4) == CkNodeOf(2))
+        CkNodeOf(4) == CkNodeOf(2) || CkNodeOf(1) == CkNodeOf(2))
       CkAbort("chanattach: run with +pe 6 in three processes of two PEs (this run: %d PEs, %d processes)\n",
               CkNumPes(), CkNumNodes());
     delete m;
-    CkPrintf("[chanattach] variant %d: f[0] attaches to f[2]'s channel while its request waits on PE 2, then "
-             "calls migrateMe; puts 2-4 follow%s\n",
-             variant, variant == 1 ? ", and the receiver migrates once more before put 3" : "");
+    static const char* const what[] = {
+        "f[0] attaches to f[2]'s channel while its request waits on PE 2, then calls migrateMe; puts 2-4 follow",
+        "as variant 0, and the receiver migrates once more before put 3",
+        "f[0] migrates to PE 1 and attaches in ckJustMigrated while its request waits on PE 2, then calls "
+        "migrateMe; puts 2-4 follow",
+        "the receiver destroys its channel after migrating; f[0] attaches while its request waits on PE 2, then "
+        "calls migrateMe, and the answer is the news of the destroy"};
+    CkPrintf("[chanattach] variant %d: %s\n", variant, what[variant]);
     mainProxy = thisProxy;
     sp = CProxy_Spin::ckNew();
     f = CProxy_F::ckNew(6);
@@ -102,14 +163,20 @@ class Main : public CBase_Main {
         return;
       case 1:
         need(1);
-        f[2].move(4);
+        if (variant == 3) f[2].moveDestroy(4);
+        else f[2].move(4);
         qd();
         return;
       case 2:
         if (rmoves != 1) fail("quiescence before the receiver landed on PE 4");
+        if (variant == 3 && !chanDestroyed) fail("quiescence before the receiver's destroy() completed");
         sp[2].spin();  // then SPINNING, then WHERE (ev)
         return;
       case 3:
+        if (variant == 3) {
+          quiet3();
+          return;
+        }
         need(2);
         if (!landed) fail("quiescence before f[0] landed on PE 4");
         if (variant == 1) {
@@ -131,32 +198,35 @@ class Main : public CBase_Main {
         return;
       case 6:
         need(4);
-        if (moved) fail("puts 1-4 completed and were verified, but f[0] left PE 0 before attach()'s answer");
-        CkPrintf("[chanattach] PASS (variant %d): f[0]'s migration waited for attach()'s answer; puts 1-4 verified\n",
-                 variant);
+        if (moved) fail("puts 1-4 completed and were verified, but f[0] left PE %d before attach()'s answer", oldPe());
+        CkPrintf("[chanattach] PASS (variant %d): f[0]'s migration waited for attach()'s answer%s; puts 1-4 verified\n",
+                 variant, variant == 2 ? " (attach() called from ckJustMigrated)" : "");
         CkExit();
         return;
     }
   }
 
-  void ev(int kind, int a, int b) {
+  void destroyed() { chanDestroyed = true; }
+
+  void ev(int kind, int a, int b, int c) {
     switch (kind) {
       case SPINNING:
-        f[0].attachMove(4);
+        if (variant == 2) f[0].hopAttach(1);
+        else f[0].attachMove(kTarget);
         break;
       case WHERE:
-        if (a == 0) {
+        if (a == oldPe()) {
           if (b)
-            fail("attach() was answered while PE 2 spun: its request did not wait on the receiver's old PE, so the run "
-                 "did not reach the case");
-          CkPrintf("[chanattach] HELD: f[0]'s message to itself ran on PE 0; its migration waits for attach()'s "
-                   "answer\n");
+            notReached("attach() was answered while PE 2 spun: its request did not wait on the receiver's old PE");
+          if (c != kTarget)
+            notReached("f[0]'s message to itself ran on PE %d with no move deferred (pendingMigrateTo %d): it ran "
+                       "before the move message", a, c);
+          CkPrintf("[chanattach] HELD: f[0]'s message to itself ran on PE %d with its move to PE %d deferred; the "
+                   "migration waits for attach()'s answer\n", a, c);
           endSpin();
         } else {
-          moved = true;
-          CkPrintf("[chanattach] MOVED: f[0]'s message to itself ran on PE %d: f[0] left PE 0 with its attach "
-                   "unanswered (%s); the run goes on to show the effect\n",
-                   a, kCell);
+          wherePe = a;
+          whereVerdict();
         }
         break;
       case LANDED:
@@ -166,8 +236,15 @@ class Main : public CBase_Main {
         }
         if (a != 0 || step != 3 || landed) fail("an element landed that the script did not migrate");
         landed = true;
+        landedAnswered = b;
+        landedDestroyed = c;
         if (!b) moved = true;  // packed with its attach unanswered
-        f[0].put(2);
+        whereVerdict();
+        if (variant == 3) {
+          if (!let) endSpin();  // no put follows; without the hold the spin must still end
+        } else {
+          f[0].put(2);
+        }
         break;
       case SENT:
         sent = a;
@@ -181,10 +258,8 @@ class Main : public CBase_Main {
   }
 
   void wrong(int tag, int index, double expected, double got) {
-    char b[200];
-    snprintf(b, sizeof(b), "wrong data in put %d at index %d: expected %.0f, found %.0f; no error was reported", tag,
-             index, expected, got);
-    fail(b);
+    fail("wrong data in put %d at index %d: expected %.0f, found %.0f; no error was reported", tag, index, expected,
+         got);
   }
 };
 
@@ -193,7 +268,7 @@ class Spin : public CBase_Spin {
   Spin() {}
   // PE 2: report, then take no message until PE 3 sets the flag.
   void spin() {
-    mainProxy.ev(SPINNING, 0, 0);
+    mainProxy.ev(SPINNING, 0, 0, 0);
     while (!go.load(std::memory_order_acquire)) {
     }
   }
@@ -207,7 +282,9 @@ class F : public CBase_F {
   CkChannel mine;  // f[2]: its channel
   CkChannel peer;  // f[0]: its copy of f[2]'s channel
   int nDone = 0;   // f[0]: puts whose source is done
-  bool answeredAtPack = false;  // f[0]: whether its attach had been answered when it was packed
+  bool answeredAtPack = false;    // f[0]: whether its copy held an answer (a resolution or a destroy) when packed
+  bool attachOnArrival = false;   // f[0], variant 2: attach in the next ckJustMigrated
+  bool destroyOnArrival = false;  // f[2], variant 3: destroy the channel in the next ckJustMigrated
 
   void init() {
     hapiCheck(hapiMallocHost((void**)&h, N * sizeof(double)));
@@ -230,16 +307,36 @@ class F : public CBase_F {
   }
   void pup(PUP::er& p) {
     if (p.isUnpacking()) init();
-    if (p.isPacking()) answeredAtPack = peer.isAttached();
+    if (p.isPacking()) answeredAtPack = peer.isAttached() || peer.isDestroyed();
     p | nDone;
     p | answeredAtPack;
+    p | attachOnArrival;
+    p | destroyOnArrival;
     p | mine;
     p | peer;
     if (p.isUnpacking() && thisIndex == 2) mine.reopen(d);
   }
   void ckJustMigrated() {
     ArrayElement::ckJustMigrated();
-    mainProxy.ev(LANDED, thisIndex, answeredAtPack ? 1 : 0);
+    if (destroyOnArrival) {
+      destroyOnArrival = false;
+      mine.destroy(CkCallback(CkIndex_Main::destroyed(), mainProxy));
+    }
+    if (attachOnArrival) {
+      // Variant 2, on PE 1: the location manager calls this, not an entry method.
+      attachOnArrival = false;
+      CkLocRec* rec = getCkLocRec();
+      const int h0 = rec->migrationHolds;
+      peer.attach();
+      if (rec->migrationHolds <= h0)
+        CkAbort("[chanattach] FAIL (variant 2): attach() called from ckJustMigrated took no migration hold (the "
+                "element's holds stayed %d), so a migration asked before its answer does not wait (%s)\n",
+                rec->migrationHolds, kCellName);
+      migrateMe(kTarget);
+      thisProxy[thisIndex].where();
+      return;  // the hop to PE 1 is not reported
+    }
+    mainProxy.ev(LANDED, thisIndex, answeredAtPack ? 1 : 0, peer.isDestroyed() ? 1 : 0);
   }
 
   void setup() {
@@ -255,8 +352,19 @@ class F : public CBase_F {
     CkPut(peer, d, N * sizeof(double),
           CkPutOpts().stream(st).done(CkCallback(CkIndex_F::sent(), thisProxy[0])).tag(tag));
   }
-  void sent() { mainProxy.ev(SENT, ++nDone, 0); }
+  void sent() { mainProxy.ev(SENT, ++nDone, 0, 0); }
   void move(int pe) { migrateMe(pe); }
+  // Variant 3, f[2]: destroy the channel once it lands (sent while f[2] is
+  // still on PE 2, so PE 0 learns nothing of the new location).
+  void moveDestroy(int pe) {
+    destroyOnArrival = true;
+    migrateMe(pe);
+  }
+  // Variant 2, f[0]: nothing is out, so the hop is not held.
+  void hopAttach(int pe) {
+    attachOnArrival = true;
+    migrateMe(pe);
+  }
   // migrateMe sends the element the move (ckEmigrateCounted); the message to
   // itself, queued behind it, runs here only if the move waited, and is
   // forwarded to the new PE if the element left.
@@ -265,7 +373,9 @@ class F : public CBase_F {
     migrateMe(pe);
     thisProxy[thisIndex].where();
   }
-  void where() { mainProxy.ev(WHERE, CkMyPe(), peer.isAttached() ? 1 : 0); }
+  void where() {
+    mainProxy.ev(WHERE, CkMyPe(), (peer.isAttached() || peer.isDestroyed()) ? 1 : 0, getCkLocRec()->pendingMigrateTo);
+  }
   void arrived(CkDataMsg* m) {
     const CkChannelEvent* e = mine.event(m);
     delete m;
@@ -279,8 +389,29 @@ class F : public CBase_F {
         return;
       }
     mine.release();
-    mainProxy.ev(TAKEN, tag, 0);
+    mainProxy.ev(TAKEN, tag, 0, 0);
   }
+  // Variant 3, f[0] at the last quiescence: where it is and what holds it.
+  int holds() const { return getCkLocRec()->migrationHolds; }
+  int pendingTo() const { return getCkLocRec()->pendingMigrateTo; }
 };
+
+// Variant 3, at the quiescence after the spin ended: f[0] must have landed on
+// PE 4 with its copy told of the destroy.
+void Main::quiet3() {
+  if (!landed) {
+    F* e = f[0].ckLocal();   // still on PE 0, with the main chare
+    if (e)
+      fail("quiescence with f[0] still on PE %d, with %d migration hold(s) and its move to PE %d waiting: the answer "
+           "to its attach, the news of the destroy (a NOACK closing), did not release attach()'s hold (%s)",
+           CkMyPe(), e->holds(), e->pendingTo(), kCellName);
+    fail("quiescence before f[0] landed on PE %d, and f[0] is not on PE %d", kTarget, CkMyPe());
+  }
+  if (moved) fail("f[0] landed, but its pack found its attach unanswered");
+  if (!landedDestroyed) fail("f[0] landed, but its copy does not know that the channel was destroyed");
+  CkPrintf("[chanattach] PASS (variant 3): the news of the destroy answered attach() and released its hold; f[0] "
+           "migrated after it, and its copy knows the channel is destroyed\n");
+  CkExit();
+}
 
 #include "chanattach.def.h"

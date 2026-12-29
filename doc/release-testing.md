@@ -129,11 +129,13 @@ must not issue), and in the last two `-Z` and
 reach the untaken-put cases without the random order.
 
 Then `make` in `tests/charm++/cuda/chanattach` of the build directory and run
-`chanattach +pe 6` and `chanattach +pe 6 -variant 1` three times each in three
-processes on one node (`srun -N 1 -n 3 --gres=gpu:2`): a sender attaches while
-its request waits on a spinning PE and then calls `migrateMe`, and the
-migration must wait for the answer (cell M132 migrateMeCkChannel). Every run
-must print `[chanattach] PASS`.
+`chanattach +pe 6` with `-variant 0`, `1`, `2` and `3` three times each in
+three processes on one node (`srun -N 1 -n 3 --gres=gpu:2`): a sender attaches
+while its request waits on a spinning PE and then calls `migrateMe`, and the
+migration must wait for the answer (cell M132 migrateMeCkChannel). Variant 2
+attaches from `ckJustMigrated`; in variant 3 the answer is the news of the
+receiver's destroy. Every run must print `[chanattach] PASS`; a run that
+prints "did not reach the case" tested nothing: record it and run again.
 
 Every run must print `[chantest] PASS`. Record how many runs read a staged put
 (the `staged put read` count of the `CHAN-STATS` lines); in the third layout

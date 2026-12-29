@@ -6,7 +6,8 @@ mainmodule chanattach {
   mainchare Main {
     entry Main(CkArgMsg* m);
     entry void quiet();
-    entry void ev(int kind, int a, int b);
+    entry void ev(int kind, int a, int b, int c);
+    entry void destroyed();
     entry void wrong(int tag, int index, double expected, double got);
   };
 
@@ -22,6 +23,8 @@ mainmodule chanattach {
     entry void take(CkChannel ch);
     entry void put(int tag);
     entry void move(int pe);
+    entry void moveDestroy(int pe);
+    entry void hopAttach(int pe);
     entry void attachMove(int pe);
     entry void where();
     entry void arrived(CkDataMsg* m);
