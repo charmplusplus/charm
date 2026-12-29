@@ -189,7 +189,8 @@ public:
   void release();
   // A sender's copy: attach now (look up the receiver's current endpoint, and
   // check the one-sender rule), e.g. at setup or right after the holding
-  // element migrated, instead of at the next put.
+  // element migrated, instead of at the next put. The element does not migrate
+  // until the answer has come: a migration asked meanwhile waits for it.
   void attach();
   // The owning element's pup, on unpack: the channel arrived and reopens later.
   void arriving();
@@ -250,6 +251,8 @@ private:
                      uint64_t tag);
   void open();                 // export the buffer; assign the channel id
   void noteHolder();           // the sending element, at the first put or attach
+  void noteAnswered();         // a resolve request of this copy was answered
+  void releaseAttachHold();
   void startDestroy(const CkCallback& cb, bool hold);
   void destroyCheck();
   void sendDestroyed(int pe, uint64_t token);   // an attach after the destroy: the sender learns of it
@@ -350,6 +353,8 @@ private:
   CmiUInt8 holder_elem;     // that element's id and location manager: a staged put's DONE
   CkGroupID holder_mgr;     //   releases the element's hold even if this copy is gone
   bool holder_known;
+  int unanswered;           // resolve requests this copy sent that have no answer yet
+  bool attach_held;         // attach() holds the element until they are all answered
   // Teardown (destroy()).
   bool destroying;          // owner: destroy() called; the sender's detach (its closing ack) or a read awaited
   bool destroyed;           // owner: torn down; a sender's copy: told the owner destroyed the channel

@@ -1407,6 +1407,7 @@ CkChannel::CkChannel()
     resolved(false), resolving(false), send_seq(0), credits(0), uncredited(0), pull_mode(false), tier(0),
     closed_epoch(0), in_flight(0), staged_outstanding(0), acct_seq(0), occupant_credit_due(false),
     close_ack_due(false), close_ack_pe(-1), my_token(0), sender_rec(NULL), holder_elem(0), holder_known(false),
+    unanswered(0), attach_held(false),
     destroying(false), destroyed(false), destroy_hold(false), self_owned(false), closing_held(false),
     destroy_cb(CkCallback::ignore), closing_t0(0.0), resolve_t0(0.0), src_ep_last(0) {
   pending.valid = false;
@@ -1479,6 +1480,7 @@ void CkChannel::takeOver(const CkChannel& c) {
   o.pending.valid = false;
   o.done_cbs.clear(); o.direct_issued.clear(); o.dones_seen.clear();
   o.close_ack_due = false; o.sender_rec = NULL; o.holder_known = false;
+  o.unanswered = 0; o.attach_held = false;   // the attach hold, if any, is this copy's now
   o.busy = false; o.have_last = false; o.waiting.clear(); o.pulls.clear(); o.pulling = false;
   o.closing_rec = NULL; o.closing_gen = 0; o.closing_sent = false;
 }
@@ -1509,8 +1511,8 @@ CkChannel::CkChannel(const CkChannel& o)
     staged_outstanding(o.staged_outstanding), acct_seq(o.acct_seq), occupant_credit_due(o.occupant_credit_due),
     direct_issued(o.direct_issued), dones_seen(o.dones_seen), close_ack_due(o.close_ack_due),
     close_ack_pe(o.close_ack_pe), my_token(o.my_token), sender_rec(o.sender_rec), holder_elem(o.holder_elem),
-    holder_mgr(o.holder_mgr), holder_known(o.holder_known), destroying(o.destroying), destroyed(o.destroyed),
-    destroy_hold(o.destroy_hold), self_owned(false), closing_held(o.closing_held), destroy_cb(o.destroy_cb),
+    holder_mgr(o.holder_mgr), holder_known(o.holder_known), unanswered(o.unanswered), attach_held(o.attach_held),
+    destroying(o.destroying), destroyed(o.destroyed), destroy_hold(o.destroy_hold), self_owned(false), closing_held(o.closing_held), destroy_cb(o.destroy_cb),
     closing_t0(o.closing_t0), resolve_t0(o.resolve_t0), pending(o.pending), src_ep_last(o.src_ep_last) {
   takeOver(o);
 }
@@ -1538,6 +1540,7 @@ CkChannel& CkChannel::operator=(const CkChannel& o) {
   dones_seen = o.dones_seen; close_ack_due = o.close_ack_due; close_ack_pe = o.close_ack_pe;
   my_token = o.my_token; sender_rec = o.sender_rec;
   holder_elem = o.holder_elem; holder_mgr = o.holder_mgr; holder_known = o.holder_known;
+  unanswered = o.unanswered; attach_held = o.attach_held;
   destroying = o.destroying; destroyed = o.destroyed; destroy_hold = o.destroy_hold; closing_held = o.closing_held;
   destroy_cb = o.destroy_cb; closing_t0 = o.closing_t0; resolve_t0 = o.resolve_t0;
   pending = o.pending; src_ep_last = o.src_ep_last;
@@ -1567,6 +1570,8 @@ void CkChannel::retire() {
   if (!channel_exiting) chanCheckSenderPe(my_token, channel_id, "assignment or destruction");
   if (shm_waiting) { deviceChannelShmUnlist(this); shm_waiting = false; }
   if (is_owner) retireCreditSlot();
+  if (attach_held && !channel_exiting) releaseAttachHold();
+  unanswered = 0;
   if (my_token != 0) {
     DeviceChannelTable* tab = CkpvAccess(device_channel_senders);
     auto it = tab->find(my_token);
@@ -2257,7 +2262,30 @@ void CkChannel::attach() {
   }
   noteHolder();
   if (resolved || resolving) return;
+  // A put's request is covered by the put's own hold; this one is not. An
+  // element that left with it unanswered could have the receiver handle it
+  // after the request of its copy at the new PE, and take the copy that left
+  // for the current sender. Taken before the request, which may be answered
+  // at once.
+  if (sender_rec && !attach_held) {
+    sender_rec->noteMigrationHold(CkMigrationHoldKind::DeviceChannel);
+    attach_held = true;
+  }
   requestResolve();
+}
+
+// An answer to one of this copy's resolve requests: a resolution (used or
+// stale) or the news of a destroy. attach()'s hold ends with the last one.
+void CkChannel::noteAnswered() {
+  if (unanswered > 0) unanswered--;
+  if (unanswered == 0 && attach_held) releaseAttachHold();
+}
+
+void CkChannel::releaseAttachHold() {
+  attach_held = false;
+  CkLocMgr* mgr = holder_known ? (CkLocMgr*)CkLocalBranch(holder_mgr) : NULL;
+  CkLocRec* rec = mgr ? mgr->localRecord(holder_elem) : NULL;
+  if (rec) rec->noteMigrationRelease();
 }
 
 CkDeviceStatus CkPut(CkChannel& ch, const void* src, size_t bytes, const CkPutOpts& opts) {
@@ -2275,6 +2303,7 @@ void CkChannel::requestResolve() {
     deviceChannelMarkHeld();
   }
   resolving = true;
+  unanswered++;
   resolve_t0 = CkWallTimer();
   note(3, send_seq, epoch, dst.pe, -1, credits);
   CkChannelEvent ev;
@@ -2306,6 +2335,7 @@ void CkChannel::onResolved(const CkDeviceChannelEndpoint& ep, uint64_t gen_, int
                                  bool free, uint64_t epoch_, int credit_pe, int credit_slot_,
                                  uint64_t taken_seq_) {
   deviceChannelProgress();
+  noteAnswered();
   // Messages between two PEs are not ordered: the closing of this resolution
   // may have come (and been acked) before the resolution itself. An endpoint
   // already closed is never used; the request made at the closing (or the next
@@ -2439,6 +2469,7 @@ void CkChannel::onClosing(uint64_t gen_, int owner_pe, uint64_t epoch_, int flag
   if (flags & CHAN_CLOSING_NOACK) {
     // The answer to an attach made after the destroy: nothing of this copy
     // reaches the buffer.
+    noteAnswered();
     resolved = false;
     resolving = false;
     credit_shm_slot = -1; credit_shm_pe = -1;
@@ -2968,6 +2999,7 @@ void CkChannel::pup(PUP::er& p) {
     sender_rec = NULL;
     holder_elem = 0;
     holder_known = false;
+    unanswered = 0; attach_held = false;
     pending.valid = false;
     src_ep = CkDeviceChannelEndpoint();
     src_ep_last = 0;
