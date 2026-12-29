@@ -385,6 +385,12 @@ jobs:
         run: |
           make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/gpumapnone \
             OPTS="-g"
+      - name: gpumapblock compiles
+        # +gpumap block and roundrobin as the PEs see them; running it needs a
+        # host with several devices.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/gpumapblock \
+            OPTS="-g"
       - name: persistent (device regions) compiles
         # Device regions and streams on the native device operations, and
         # their migration (CkDeviceMalloc, pup_buffer_device, reopen); running

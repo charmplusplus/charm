@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "hapi.h"
+#include "hapi_mapping.h"
 
 // CHARM_DEBUG_CHANNEL: one line per protocol event (resolve, credit, closing,
 // ack, staged put, read), and the stall scan every 10 s.
@@ -822,10 +823,13 @@ void chanShmUnlink() { if (!chan_shm_name.empty()) shm_unlink(chan_shm_name.c_st
 void chanShmMap() {
   const int host = CmiPhysicalNodeID(CkMyPe());
   chan_shm_areas = CmiNumPesOnPhysicalNode(host);
-  const char* job = getenv("SLURM_JOB_ID");
-  const char* step = getenv("SLURM_STEP_ID");
-  chan_shm_name = "charm-chan-" + std::to_string(host) + "-" + (job ? std::string(job) : std::to_string((long)getppid())) +
-                  (step ? "-" + std::string(step) : std::string());
+  // Per host and launch: every process of the launch on this host computes it.
+  // With no launch id set, the parent's process id, as when the launcher
+  // starts every process of the host itself.
+  std::string suffix = hapi_map::shmLaunchSuffix(getenv("SLURM_JOB_ID"), getenv("SLURM_STEP_ID"),
+                                                 getenv("PMIX_NAMESPACE"), getenv("LCT_PMI_FILE_DIR"));
+  if (suffix.empty()) suffix = "-" + std::to_string((long)getppid());
+  chan_shm_name = "charm-chan-" + std::to_string(host) + suffix;
   const size_t bytes = sizeof(ChanShmArea) * (size_t)chan_shm_areas;
   int fd = shm_open(chan_shm_name.c_str(), O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
   if (fd < 0) CkAbort("CkChannel: shm_open(%s) failed: %s\n", chan_shm_name.c_str(), strerror(errno));
