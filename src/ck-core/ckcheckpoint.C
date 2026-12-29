@@ -703,6 +703,9 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
   }
   p|tmpInfo;
 
+  // Before the objects are restored: one of them may create a group.
+  if (p.isUnpacking()) numObjects = nextGroupNumber(tmpInfo, place, numPlaces);
+
   for (i = 0; i < numGroups; i++) 
   {
     if (!tmpInfo[i].present)
@@ -730,8 +733,6 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
     // if using migration constructor, you'd better have a pup
     gobj->virtual_pup(p);
   }
-
-  if (p.isUnpacking()) numObjects = nextGroupNumber(tmpInfo, place, numPlaces);
 }
 
 void CkPupGroupData(PUP::er &p

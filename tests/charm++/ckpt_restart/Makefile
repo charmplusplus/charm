@@ -205,7 +205,8 @@ endif
 	-rm -rf ckio.log ckpt_ckio.dat
 
 # Groups and nodegroups created on every PE before a checkpoint and after the
-# restart, on the same, more and fewer PEs. The lines with their own process
+# restart, on the same, more and fewer PEs and processes; some are destroyed
+# before the checkpoint. The lines with their own process
 # count run in the plain pass only (see test).
 test-groupid: ckpt_groupid
 	-rm -rf groupid.log
@@ -221,6 +222,10 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	-sync
 	TESTRUN_PROCS=3 $(call run, ./ckpt_groupid +p3 +restart groupid.log )
 	TESTRUN_PROCS=2 $(call run, ./ckpt_groupid +p4 +restart groupid.log )
+	-rm -rf groupid.log
+	TESTRUN_PROCS=2 $(call run, ./ckpt_groupid +p2 )
+	-sync
+	TESTRUN_PROCS=3 $(call run, ./ckpt_groupid +p3 +restart groupid.log )
 	-rm -rf groupid.log
 endif
 endif

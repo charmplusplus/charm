@@ -5,6 +5,7 @@ mainmodule ckpt_groupid {
   mainchare [migratable] Main {
     entry Main(CkArgMsg *m);
     entry void made(CkGroupID gid, CkGroupID nid, int value);
+    entry void destroy();
     entry void write();
     entry void written();
     entry void check();
@@ -18,9 +19,11 @@ mainmodule ckpt_groupid {
   group [migratable] G {
     entry G(int value);
     entry void check(int expected);
+    entry void destroy();
   };
   nodegroup [migratable] N {
     entry N(int value);
     entry [exclusive] void check(int expected);
+    entry void destroy();
   };
 };
