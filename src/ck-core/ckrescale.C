@@ -118,7 +118,7 @@ const int kCheckEntries = sizeof(kCheckKinds) / sizeof(kCheckKinds[0]);
 // Fills this process's values, in the order of kCheckKinds. Reads only.
 void pointCheck(long *v) {
   // One started after the step counted them.
-  if (g_changes && CkDiskCheckpointInProgress()) _ckRescaleCheckpointAbort();
+  if (g_changes && CkDiskCheckpointInProgress()) _ckRescaleCheckpointAbort("rescale point");
   const CkReductionCounts &r = CkpvAccess(_ckReductionCounts);
   long long started, finished;
   CkMigrationCounts(&started, &finished);
@@ -185,11 +185,11 @@ int _ckRescaleStartCount() { return g_startNode >= 0 ? g_startCount : CmiNumNode
 
 bool CkRescalable() { return CmiRescaleRefusal() == nullptr; }
 
-void _ckRescaleCheckpointAbort() {
+void _ckRescaleCheckpointAbort(const char *where) {
   CkAbort("Rescale: a disk checkpoint is in progress at the load balancing step that "
-          "carries a rescale request [combo P76]: with +rescalable, start a checkpoint "
+          "carries a rescale request, found at the %s [combo P76]: with +rescalable, start a checkpoint "
           "(CkStartCheckpoint) only between load balancing steps, after a barrier, and wait "
-          "for its callback before the next AtSync\n");
+          "for its callback before the next AtSync\n", where);
 }
 
 bool _ckRescalePointOrdered() { return g_ordered; }

@@ -15289,7 +15289,8 @@ run of one process, refuses the request.
   ``const char *ckRescaleRefusal() const`` and returns the reason, and a
   request that removes or adds PEs is refused with it. TRAM's streamers
   (``NDMeshStreamer``) do this, and the libraries allGather, Barrier and
-  threaded collision detection, and a CkIO read session made with a list of
+  collision detection (threaded, or with a client made by
+  ``CollideDistributedClient``), and a CkIO read session made with a list of
   PEs, until it is closed.
 - In a GPU build (``cuda`` or ``hip``) and in an AMPI program, a request that
   removes or adds PEs is refused (``[combo M36]``, ``[combo P72]``).
@@ -15335,6 +15336,8 @@ the machines that are left:
    // at the end of an iteration, if expired() has been called
    CkStartCheckpoint("ckpt", CkCallback(CkCallback::ckExit));
 
+- The callback can arrive during a load balancing step. Do not start the
+  checkpoint in it: start it at the next barrier between steps.
 - The callback is sent also for a request that was refused, at its give-up
   time and not before, so that a corrected request can still be made. A newer
   request that is accepted takes the place of an older one: if it has no

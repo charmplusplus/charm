@@ -151,7 +151,7 @@ A request refused at the request changes nothing. One refused or superseded at a
 | the request drops PEs, or any request under `+rescale_test_evacuate`: an element on a PE unavailable at the step, after its migrations | at the step, after the postponements (`rescaleAtStep`) | P54 |
 | the request drops PEs: a singleton chare, or the id of one, on a PE that leaves or changes its number, that is, at or above the first PE dropped | at the step, after the postponements: the highest PE with one (`RescaleStepData::singletonPe`) | P73 |
 | the request adds PEs: fewer processes wait to join than it asks for, or a group or nodegroup has no migration constructor | on PE 0 | P26 |
-| the request removes or adds PEs, and a group or nodegroup returns a reason from `ckRescaleRefusal()` (TRAM's streamers, allGather, Barrier, `threadCollideMgr`, `TempAwareRefineLB`, and the map of an open CkIO read session with a list of PEs do) | on PE 0 | P26 |
+| the request removes or adds PEs, and a group or nodegroup returns a reason from `ckRescaleRefusal()` (TRAM's streamers, allGather, Barrier, `threadCollideMgr`, `distributedCollideClient`, `TempAwareRefineLB`, and the map of an open CkIO read session with a list of PEs do) | on PE 0 | P26 |
 | the request removes or adds PEs, and the program is linked with a trace module (`-tracemode`), also under `+traceoff` | on PE 0 (`_traces` is not empty) | P69 |
 | the request removes or adds PEs in a GPU build (`CMK_GPU`) | on PE 0 | M36 |
 | the request removes or adds PEs in an AMPI program | on PE 0 (`ampiPeMgr::ckRescaleRefusal`) | P72 |
@@ -203,7 +203,7 @@ The postponement values are a pre-check of the vote's entries 0, 2, 3 and 5 and 
 
 ### A disk checkpoint in progress
 
-A program starts a disk checkpoint only between load balancing steps, after a barrier, and waits for its callback before the next `AtSync` (P76, manual). A checkpoint started during a step would be written after it (`CkCheckpointMgr::CountMigrations`), by processes that did not all get the request for it. `rescaleAtStep` aborts (`_ckRescaleCheckpointAbort`) when any process has one in progress (`kRescaleCheckpoint`, `CkDiskCheckpointInProgress`), after it has found the request still pending: one that expired during the step may have asked for the checkpoint. `pointCheck` aborts on one started after the step's counts, when the PEs change. Tests: `shrink -ckptstep`, `-ckptlate`.
+A program starts a disk checkpoint only between load balancing steps, after a barrier, and waits for its callback before the next `AtSync` (P76, manual). A checkpoint started during a step would be written after it (`CkCheckpointMgr::CountMigrations`), by processes that did not all get the request for it. `rescaleAtStep` aborts (`_ckRescaleCheckpointAbort`) when any process has one in progress (`kRescaleCheckpoint`, `CkDiskCheckpointInProgress`), after it has found the request still pending: one that expired during the step may have asked for the checkpoint. `pointCheck` aborts on one started after the step's counts, when the PEs change. The message names the place. Tests: `shrink -ckptstep`, `-ckptlate`. A process clears its mark before it takes part in the barrier that leads to the callback.
 
 ### Postponements and their bound
 

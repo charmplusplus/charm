@@ -483,10 +483,15 @@ void CkCheckpointMgr::Checkpoint(const char *dirname, CkCallback cb, bool _reque
 	restartCB = cb;
 	DEBCHK("[%d]restartCB installed\n",CkMyPe());
 
+	// Before the barrier, so that the callback finds no checkpoint in progress.
+	auto *writer = CProxy_CkCheckpointWriteMgr(_sysChkptWriteMgr).ckLocalBranch();
+	CmiLock(writer->__nodelock);
+	writer->FinishedCheckpoint();
+	CmiUnlock(writer->__nodelock);
+
 	// Use barrier instead of contribute here:
 	// barrier is stateless and multiple calls to it do not overlap.
 	barrier(CkCallback(CkReductionTarget(CkCheckpointMgr, SendRestartCB), 0, thisgroup));
-	CProxy_CkCheckpointWriteMgr(_sysChkptWriteMgr)[CkMyNode()].FinishedCheckpoint();
 }
 
 void CkCheckpointMgr::SendRestartCB(void){

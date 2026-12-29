@@ -2083,7 +2083,7 @@ bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* 
     return false;
   }
   // Not for a request that has expired: its callback may have started the checkpoint.
-  if (v[kRescaleCheckpoint] > 0) _ckRescaleCheckpointAbort();
+  if (v[kRescaleCheckpoint] > 0) _ckRescaleCheckpointAbort("step");
   char buf[sizeof(CkRescaleReply::text)];
   char when[64];
   snprintf(when, sizeof(when), "at step %d", step);
