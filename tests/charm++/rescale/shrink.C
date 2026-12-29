@@ -160,8 +160,9 @@
  * -gpucallback (GPU build): when PE 0 hears of the first request it registers a
  * hapiAddCallback behind work that ends only after the step that carries the
  * request. The rescale point must be postponed, and the callback must arrive.
- * The Cells have no device memory then: a cudaMemcpy or cudaFree can wait for
- * the work of every stream of the device, and this work ends after the step.
+ * The Cells have no device memory then: their cudaMemcpy and cudaMemset use the
+ * default stream, which waits for other streams, and a Cell's arrival waits for
+ * them; the work held here ends only after the step.
  */
 #include "ckmulticast.h"
 #include "ckdyn.h"
