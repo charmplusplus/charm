@@ -101,6 +101,8 @@
  *
  * -livegroup: a group that is not [migratable] exists, so a request that adds
  * PEs must be refused.
+ * -latehandler: PE 0 registers a Converse handler before the first request, which
+ * adds a PE and must be refused.
  * -fixed: Main creates a group that refuses a change of the PEs
  * (ckRescaleRefusal); the first request must be refused with its reason.
  *
@@ -281,7 +283,7 @@ class Main : public CBase_Main {
   int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1, lateCharePe = -1;
   CProxy_Worker worker;
   CkGroupID keptMap, unusedMap;  // used only by the arrays made at the end
-  bool quiet = false, chain = false, run = false, section = false, fixed = false, live = false, early = false, gotEarly = false;
+  bool quiet = false, chain = false, run = false, section = false, fixed = false, live = false, early = false, gotEarly = false, lateHandler = false;
   bool again = false, once = false, cookiesOld = true;
   bool objLoads = false;
   std::string ckptDir;  // -ckpt, until it is written
@@ -301,6 +303,10 @@ class Main : public CBase_Main {
 public:
   Main(CkArgMsg *m) {
     for (int i = 1; i < m->argc; i++) {
+      if (!strcmp(m->argv[i], "-latehandler")) {
+        lateHandler = true;
+        continue;
+      }
       if (!strcmp(m->argv[i], "-stalemap")) {
         staleMap = true;
         continue;
@@ -681,6 +687,7 @@ public:
   }
 
   void request() {
+    if (lateHandler) CmiRegisterHandler([](void *m) { CmiFree(m); });
     std::vector<char> keep(CkNumPes(), 1);
     const Change &c = lists[requested++];
     if (dyn && !c.leave.empty()) dynSection();
@@ -873,6 +880,15 @@ public:
       expectPes = CkNumPes();
       lists.erase(lists.begin());
       requested = heardFrom = 0;
+      return;
+    }
+    if (lateHandler) {
+      if (r.outcome != CK_RESCALE_REFUSED ||
+          !strstr(r.text, "a Converse handler was registered after the start function"))
+        CkAbort("shrink: the request was not refused for the handler\n");
+      expectPes = CkNumPes();
+      lists.clear();
+      requested = 0;
       return;
     }
     const std::vector<int> &leave = lists.at(carried).leave;

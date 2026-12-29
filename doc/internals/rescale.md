@@ -151,7 +151,7 @@ A request refused at the request changes nothing. One refused or superseded at a
 | the request drops PEs: a `CkMulticastMgr` group section, a section whose client runs on a PE that is unavailable at the step, or a CkDyn section | at the step, summed over the PEs (`kRescaleTrees`) | P49 |
 | the request drops PEs, or any request under `+rescale_test_evacuate`: an element on a PE unavailable at the step, after its migrations | at the step, after the postponements (`rescaleAtStep`) | P54 |
 | the request drops PEs: a singleton chare, or the id of one, on a PE that leaves or changes its number, that is, at or above the first PE dropped | at the step, after the postponements: the highest PE with one (`RescaleStepData::singletonPe`) | P73 |
-| the request adds PEs: fewer processes wait to join than it asks for, or a group or nodegroup has no migration constructor | on PE 0 | P26 |
+| the request adds PEs: fewer processes wait to join than it asks for, a group or nodegroup has no migration constructor, or PE 0 has registered a Converse handler after startup (`CmiRescaleJoinRefusal()`) | on PE 0 | P26 |
 | the request removes or adds PEs, and a group or nodegroup returns a reason from `ckRescaleRefusal()` (TRAM's streamers, allGather, Barrier, `threadCollideMgr`, `distributedCollideClient`, `TempAwareRefineLB`, and the map of an open CkIO read session with a list of PEs do) | on PE 0 | P26 |
 | the request removes or adds PEs, and the program is linked with a trace module (`-tracemode`), also under `+traceoff` | on PE 0 (`_traces` is not empty) | P69 |
 | the request removes or adds PEs in a GPU build (`CMK_GPU`) | on PE 0 | M36 |
