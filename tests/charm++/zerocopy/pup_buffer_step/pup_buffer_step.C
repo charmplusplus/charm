@@ -31,7 +31,10 @@
  *   atsync0  the element calls AtSync(0) twice, joining two steps; the test's
  *            CentralLB NextPeLB moves it to the next PE at the first, and the
  *            second, which it has joined already, orders it again in the
- *            window: the run must abort with the same message.
+ *            window: the run must abort with a message of cell M124. A step
+ *            resumed together (the default) waits for the arrival, so the
+ *            message is the one for a resume that waits; under
+ *            +LBNoSyncResume it is the one for data still arriving.
  *   inline_migrate  Main moves the element with migrateMe; once it has
  *            arrived with parked gets, the Probe on its new PE calls its
  *            [inline] entry method moveNow, which runs at once and calls
