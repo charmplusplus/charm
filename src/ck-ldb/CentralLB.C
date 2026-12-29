@@ -1594,8 +1594,9 @@ void CentralLB::MigrationDoneImpl (int balancing)
   migrates_completed = 0;
   migrates_expected = -1;
   // clear load stats
-  // A step that takes PEs in keeps them for the step that follows it (ResumeAfterRescale).
-  if (balancing && !lbmgr->stepRescaleAdds()) lbmgr->ClearLoads();
+  // A step that carries a rescale request clears them after the rescale, whose
+  // time would count as load (ResumeAfterRescale).
+  if (balancing && lbmgr->stepRescale() == 0) lbmgr->ClearLoads();
 #if CMK_CUDA
   // Every PE of the process read this round's GPU loads before its stats left
   // (gpuLoadsReady), so the next round can build its own. From every PE: each
@@ -1710,7 +1711,7 @@ void CentralLB::ResumeAfterRescale(int balancing, int finishedSeq, bool addedPes
     InvokeLB();
     return;
   }
-  if (balancing && lbmgr->stepRescaleAdds()) lbmgr->ClearLoads();
+  if (balancing) lbmgr->ClearLoads();
   ResumeClients(balancing);
 #endif
 }

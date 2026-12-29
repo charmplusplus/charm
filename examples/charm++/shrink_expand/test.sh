@@ -42,7 +42,9 @@ if [ "$mode" = resize ]; then
     cport=$(sed -n 's/.*listening on port \([0-9]*\),.*/\1/p' coord.out)
     [ -n "$cport" ] || sleep 0.1
   done
-  set -- "$@" +coordinator 127.0.0.1:$cport
+  # Under a launcher the processes may run on other nodes than this script.
+  chost=127.0.0.1; [ -z "$TESTRUN_LAUNCHER" ] || chost=$(hostname)
+  set -- "$@" +coordinator "$chost:$cport"
 fi
 "$@" ++server-port 0 > "$out" 2>&1 &
 spid=$!
@@ -109,10 +111,10 @@ resize)
   rescales=3
   expect "^client: rescale: CARRIED_OUT seq=1 " rescale 1 10 60
   # the same options as the job: it must not start a CCS server too
-  $JOIN ++server-port 0 +coordinator 127.0.0.1:$cport +newcomer > join.out 2>&1 &
+  $JOIN ++server-port 0 +coordinator "$chost:$cport" +newcomer > join.out 2>&1 &
   jpid=$!
   # refused until the new process has registered
-  while line=$(./client 127.0.0.1 "$port" rescale 2 all 60)
+  while line=$(./client "$host" "$port" rescale 2 all 60)
         echo "$line" | grep -q "REFUSED.*0 processes wait to join"; do
     kill -0 $jpid 2>/dev/null || { cat join.out; echo "test.sh: the new process has exited"; rc=1; break; }
     sleep 0.1

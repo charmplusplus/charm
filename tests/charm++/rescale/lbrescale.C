@@ -119,6 +119,10 @@
  * which the moves the step buffered leave. The request must be postponed
  * once (the moves waited for ReadyMigrate(true)) and then carried out.
  *
+ * -slowstep: at the request's step a MigrationDone function on every PE takes
+ * 100 ms, as a slow rescale would. The next step must not count it as load, or
+ * it leaves the dropped PE empty.
+ *
  * -avail N: Main makes PE N unavailable with set_avail_vector before the
  * first step. Every census must find PE N empty, and at the end PE 0's
  * vector must still be the program's.
@@ -238,6 +242,7 @@ class Main : public CBase_Main {
   // refusal; -avail's PE and the vector the program set.
   bool keepMid = true, pinned = false, pinnedOnly = false, keepAll = false, evacuating = false;
   bool readyLate = false;
+  bool slowStep = false;
   bool dropLater = false;
   std::vector<int> dropPes;
   int tail = 0, availOff = -1, emptiedStep = -1, pinnedStep = -1;
@@ -307,6 +312,7 @@ public:
       else if (!strcmp(a, "-pinned")) pinned = true;
       else if (!strcmp(a, "-pinnedonly")) pinned = pinnedOnly = true;
       else if (!strcmp(a, "-readylate")) readyLate = true;
+      else if (!strcmp(a, "-slowstep")) slowStep = true;
       else if (!strcmp(a, "-droplater")) dropLater = true;
       else if (!strcmp(a, "-avail") && i + 1 < m->argc) availOff = atoi(m->argv[++i]);
       else if (!strcmp(a, "-keepall")) keepAll = true;
@@ -357,6 +363,7 @@ public:
     }
     cellProxy.doneInserting();
     tallyProxy = CProxy_Tally::ckNew();
+    if (slowStep) tallyProxy.slowRequestStep();
     if (readyLatePe >= 0)
       tallyProxy[readyLatePe].requestStepHook(readyLateFirst, cellsOn(readyLatePe));
     CkPrintf("lbrescale: %d PEs, %d cells, a step every %d iterations, %d requests\n",
@@ -1073,6 +1080,13 @@ public:
       if (hookRan || LBManager::Object()->stepRescale() == 0) return;
       hookRan = true;
       for (int i = first; i < first + count; i++) cellProxy[i].open();
+    });
+  }
+
+  void slowRequestStep() {
+    LBManager::Object()->AddMigrationDoneFn([] {
+      const double start = CkWallTimer();
+      while (LBManager::Object()->stepRescale() != 0 && CkWallTimer() - start < 0.1) {}
     });
   }
 
