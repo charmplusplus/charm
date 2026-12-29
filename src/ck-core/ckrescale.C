@@ -285,12 +285,14 @@ void _ckRescalePointHandler(void *msg) {
   }
 }
 
-// PE 0's readonlies, groups and nodegroups, in the order of a checkpoint.
+// PE 0's readonlies, groups and nodegroups, in the order of a checkpoint, and
+// homes to compare.
 static void pupState(PUP::er &p) {
   CkPupSectionHomes(p);
   CkPupROData(p);
   CkPupGroupData(p);
   CkPupNodeGroupData(p);
+  CkLocationRescaleCompareHomes(p);
 }
 
 // PE 0, after its resets and before anything else runs: sends the state to

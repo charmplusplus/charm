@@ -146,6 +146,9 @@
  * -run: the iterations go on while the next request waits for processes to
  * join, with at most one line of output per second.
  *
+ * -stalemap, with a process that joins: CountMap does not compute the number of
+ * PEs again on the PEs that stay. The PE that joins must abort.
+ *
  * -early: Main sends a message to an Extra that it inserts only after the
  * second load balancing step. The first request must be postponed until then,
  * and the message must arrive.
@@ -200,6 +203,7 @@
 /* readonly */ bool copies;
 /* readonly */ bool atResume;  // members contribute in ResumeFromSync, too
 /* readonly */ bool half;
+/* readonly */ bool staleMap;
 /* readonly */ CkGroupID mcastId;
 /* readonly */ CProxySection_Cell sectionProxy;
 
@@ -300,7 +304,7 @@ class Main : public CBase_Main {
   double printed = -1;     // when -run printed last
   int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1, lateCharePe = -1;
   CProxy_Worker worker;
-  CkGroupID keptMap;
+  CkGroupID keptMap, unusedMap;  // used only by the arrays made at the end
   bool quiet = false, chain = false, run = false, section = false, fixed = false, live = false, early = false, gotEarly = false;
   bool again = false, once = false, cookiesOld = true;
   bool objLoads = false;
@@ -321,6 +325,10 @@ class Main : public CBase_Main {
 public:
   Main(CkArgMsg *m) {
     for (int i = 1; i < m->argc; i++) {
+      if (!strcmp(m->argv[i], "-stalemap")) {
+        staleMap = true;
+        continue;
+      }
       if (!strcmp(m->argv[i], "-early")) {
         early = true;
         continue;
@@ -498,6 +506,7 @@ public:
     CkArrayOptions counted(ROWS, COLUMNS);
     counted.setMap(CProxy_CountMap::ckNew());
     grid = CProxy_Grid::ckNew(counted);
+    unusedMap = CProxy_CountMap::ckNew();
     if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
     if (lateCharePe >= 0) branches[lateCharePe].makeLateChare();
     if (pendingCount) branches[0].countPending();
@@ -531,7 +540,7 @@ public:
   // At -ckpt: no request is left, and no iteration is running.
   void pup(PUP::er &p) {
     p | lists; p | latesOf; p | lateNodes; p | fresh; p | requested; p | carried;
-    p | it; p | expectPes; p | made; p | numExtras; p | keptMap; p | numDemands; p | freshCounts;
+    p | it; p | expectPes; p | made; p | numExtras; p | keptMap; p | unusedMap; p | numDemands; p | freshCounts;
   }
 
   void writeCheckpoint() {
@@ -675,7 +684,7 @@ public:
         return;
       }
       quiet = true;
-      waiting = 4;
+      waiting = 5;
       slots.count();
       extras.count();
       grid.count();
@@ -691,6 +700,9 @@ public:
       CkArrayOptions kept(KEPTS);
       kept.setMap(keptMap);
       CProxy_Kept::ckNew(kept);
+      CkArrayOptions counted(KEPTS / 4, COLUMNS);
+      counted.setMap(unusedMap);
+      CProxy_Counted::ckNew(counted);
       CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
       return;
     }
@@ -893,6 +905,11 @@ public:
   void propMade() { numProps++; }
   void keptCount(int n) {
     if (n != KEPTS) CkAbort("shrink: %d Kepts, expected %d\n", n, KEPTS);
+    waiting--;
+  }
+  void countedCount(int n) {
+    if (n != KEPTS / 4 * COLUMNS)
+      CkAbort("shrink: %d Counteds, expected %d\n", n, KEPTS / 4 * COLUMNS);
     waiting--;
   }
   void workerAnswered(int pe) {
@@ -1195,7 +1212,9 @@ public:
   int procNum(int, const CkArrayIndex &idx) override {
     return (idx.data()[0] * COLUMNS + idx.data()[1]) % pes;
   }
-  void rescaleReset() override { pes = CkNumPes(); }
+  void rescaleReset() override {
+    if (!staleMap) pes = CkNumPes();
+  }
   void pup(PUP::er &p) override {
     CBase_CountMap::pup(p);
     if (p.isUnpacking()) pes = CkNumPes();
@@ -1231,6 +1250,16 @@ public:
                CkCallback(CkReductionTarget(Main, keptCount), mainProxy));
   }
   Kept(CkMigrateMessage *) {}
+};
+
+class Counted : public CBase_Counted {
+public:
+  Counted() {
+    int one = 1;
+    contribute(sizeof(int), &one, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, countedCount), mainProxy));
+  }
+  Counted(CkMigrateMessage *) {}
 };
 
 class Mapped : public CBase_Mapped {
