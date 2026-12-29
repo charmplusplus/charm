@@ -1,0 +1,9 @@
+mainmodule ckpt_ckloop {
+  readonly CProxy_Main mainProxy;
+
+  mainchare [migratable] Main {
+    entry Main(CkArgMsg *m);
+    entry void loops();
+    entry void checkpointed();
+  };
+};

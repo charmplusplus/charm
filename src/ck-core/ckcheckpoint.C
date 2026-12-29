@@ -532,6 +532,7 @@ void CkPupMainChareData(PUP::er &p, CkArgMsg *args)
 		if(entryMigCtor!=-1) {
 			Chare* obj;
 			if (p.isUnpacking()) {
+				CkPupScope scope(CK_PUP_MAIN_CTOR);
 				DEBCHK("MainChare PUP'ed: name = %s, idx = %d, size = %d\n", entry->name, i, entry->size);
 				obj = CkAllocateChare(chareIdx);
 				_mainTable[i]->setObj(obj);
@@ -549,6 +550,7 @@ void CkPupMainChareData(PUP::er &p, CkArgMsg *args)
 			}
 			else 
 			 	obj = (Chare *)_mainTable[i]->getObj();
+			CkPupScope scope(chareIdx);
 			obj->virtual_pup(p);
 		}
 	}
@@ -587,14 +589,10 @@ void CkPupChareData(PUP::er &p)
 	// present or not, must land at index i: CkCreateLocalChare appends the
 	// restored chare, and a chare deleted before the checkpoint is appended
 	// as an empty slot.
-	if (p.isUnpacking() && CkpvAccess(chare_objs).size() != (size_t)i)
-	  CkAbort("Restart: chare slot %d of PE %d would land at index %zu: a chare "
-	          "was created on this PE while its singleton chares were being "
-	          "restored (for example by a singleton chare's migration constructor "
-	          "or pup) [combo P51]. Create it after the restart callback.\n",
-	          i, CkMyPe(), CkpvAccess(chare_objs).size());
+	if (p.isUnpacking()) CkEnforce(CkpvAccess(chare_objs).size() == (size_t)i);
 	if(pup_flag)
 	{
+	  CkPupScope scope(chare_type);
 	  if (p.isUnpacking()) {
 		  int migCtor = _chareTable[chare_type]->migCtor;
 		  if(migCtor==-1) {
@@ -630,13 +628,7 @@ void CkPupChareData(PUP::er &p)
 	// A virtual id holds its index i in vidblocks, so as for chare_objs every
 	// entry lands at index i on unpack, a deleted chare's as an empty entry.
 	if (p.isUnpacking()) {
-	  if (CkpvAccess(vidblocks).size() != (size_t)i)
-	    CkAbort("Restart: virtual id %d of PE %d would land at index %zu: a chare "
-	            "was created on this PE while its singleton chares were being "
-	            "restored (for example by a singleton chare's migration "
-	            "constructor or pup) [combo P51]. Create it after the restart "
-	            "callback.\n",
-	            i, CkMyPe(), CkpvAccess(vidblocks).size());
+	  CkEnforce(CkpvAccess(vidblocks).size() == (size_t)i);
 	  CkpvAccess(vidblocks).push_back(pup_flag ? new VidBlock() : NULL);
 	}
 	if(pup_flag)
@@ -703,7 +695,6 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
   }
   p|tmpInfo;
 
-  // Before the objects are restored: one of them may create a group.
   if (p.isUnpacking()) numObjects = nextGroupNumber(tmpInfo, place, numPlaces);
 
   for (i = 0; i < numGroups; i++) 
@@ -712,6 +703,7 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
       continue;
 
     CkGroupID gID = tmpInfo[i].gID;
+    CkPupScope scope(_entryTable[tmpInfo[i].MigCtor]->chareIdx);
     if (p.isUnpacking()) {
       int eIdx = tmpInfo[i].MigCtor;
       if (eIdx == -1) {

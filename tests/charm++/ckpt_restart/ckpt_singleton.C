@@ -35,8 +35,7 @@
 //                                           from PE 1
 //   ... -nested                             a restored chare's migration
 //                                           constructor creates a chare: must
-//                                           abort ("while its singleton chares
-//                                           were being restored")
+//                                           abort (P77)
 //   ./ckpt_singleton +p3 +restart singleton.log [-own-ids]
 //                                           a different PE count does not
 //                                           restore singleton chares: the first

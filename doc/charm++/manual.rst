@@ -4033,6 +4033,14 @@ will:
 
 -  Call your ckJustMigrated method
 
+A ``pup`` method or a migration constructor must not create a chare, group,
+nodegroup or chare array, nor insert an array element. The rule holds for
+every kind of object and in every run, at a migration, a checkpoint and a
+restart; the program aborts at the creation (``[combo P77]``). Create the
+object in an entry method or in ``ckJustMigrated`` instead; after a restart, in
+the restart callback. The one exception: a mainchare's migration constructor
+may create singleton chares.
+
 ``ckAboutToMigrate`` and ``ckJustMigrated`` are hooks for the element's own
 needs; the default versions do nothing. ``ckAboutToMigrate`` runs on the old
 processor before the first pup call: use it to release what cannot migrate
@@ -10190,9 +10198,9 @@ singleton chares (``CProxy_Foo::ckNew``); their constructors run after
 the restart has completed, and when the restart uses the checkpoint's
 number of PEs they get ids distinct from those of the restored ones. It
 must not create groups, nodegroups or chare arrays: create those in the
-restart callback. A singleton chare's own migration constructor or PUP
-routine must not create chares at all; the restart aborts if one does
-(create it after the restart callback instead).
+restart callback. This is the one exception to the rule that no object is
+created in a migration constructor or a ``pup`` method
+(:numref:`arraymigratable`).
 
 The checkpoint must be recorded at a synchronization point in the
 application, to ensure a consistent state upon restart. One easy way to

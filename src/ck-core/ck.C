@@ -35,6 +35,8 @@ CkpvDeclare(Vidblockmap, vmap);      // remote VidBlock to notify upon deletion
 CkpvDeclare(int, currentChareIdx);
 #endif
 
+CkpvDeclare(int, _ckPupChareType);
+
 CkpvDeclare(void *, _ckCurrentMsg);  // see CkCurrentMessage (charm++.h)
 CkpvDeclare(int, _ckCurrentEp);
 bool _ckCoroFakeMigrate = false;     // +ck_fakemigrate (parsed in init.C), read by ckcoro.h
@@ -123,6 +125,8 @@ void _initChareTables()
   CkpvInitialize(int, currentChareIdx);
   CkpvAccess(currentChareIdx) = -1;
 #endif
+  CkpvInitialize(int, _ckPupChareType);
+  CkpvAccess(_ckPupChareType) = CK_PUP_NONE;
 
   CkpvInitialize(ObjectStack, runningObjs);
   CkpvInitialize(ArrayObjMap, array_objs);
@@ -895,8 +899,18 @@ static inline void _invokeEntry(int epIdx,envelope *env,void *obj)
 
 /********************* Creation ********************/
 
+void _ckCreateInPupAbort(const char *kind)
+{
+  const int type = CkpvAccess(_ckPupChareType);
+  CkAbort("A %s is created in the pup method or the migration constructor of %s "
+          "[combo P77]. Create it in an entry method; after a restart, in the "
+          "restart callback or later.\n",
+          kind, type == CK_PUP_MAIN_CTOR ? "a mainchare" : _chareTable[type]->name);
+}
+
 void CkCreateChare(int cIdx, int eIdx, void *msg, CkChareID *pCid, int destPE)
 {
+  if (CkpvAccess(_ckPupChareType) != CK_PUP_MAIN_CTOR) _ckCheckCreate("chare");
   CkAssert(cIdx == _entryTable[eIdx]->chareIdx);
   envelope *env = UsrToEnv(msg);
   _CHECK_USED(env);
@@ -1126,6 +1140,7 @@ int _getGroupIdx(int numNodes,int myNode,int numGroups)
 
 CkGroupID CkCreateGroup(int cIdx, int eIdx, void *msg)
 {
+  _ckCheckCreate("group");
   CkAssert(cIdx == _entryTable[eIdx]->chareIdx);
   envelope *env = UsrToEnv(msg);
   env->setMsgtype(BocInitMsg);
@@ -1139,6 +1154,7 @@ CkGroupID CkCreateGroup(int cIdx, int eIdx, void *msg)
 
 CkGroupID CkCreateNodeGroup(int cIdx, int eIdx, void *msg)
 {
+  _ckCheckCreate("nodegroup");
   CkAssert(cIdx == _entryTable[eIdx]->chareIdx);
   envelope *env = UsrToEnv(msg);
   env->setMsgtype(NodeBocInitMsg);

@@ -844,6 +844,7 @@ static CkArrayID CkCreateArray(CkArrayMessage* m, int ctor, CkArrayOptions opts)
 CkArrayID CProxy_ArrayBase::ckCreateArray(CkArrayMessage* m, int ctor,
                                           const CkArrayOptions& opts)
 {
+  _ckCheckCreate("chare array");
   return CkCreateArray(m, ctor, opts);
 }
 
@@ -854,12 +855,14 @@ CkArrayID CProxy_ArrayBase::ckCreateEmptyArray(CkArrayOptions opts)
 
 void CProxy_ArrayBase::ckCreateEmptyArrayAsync(CkCallback cb, CkArrayOptions opts)
 {
+  _ckCheckCreate("chare array");
   CkSendAsyncCreateArray(0, cb, opts, (CkArrayMessage*)CkAllocSysMsg());
 }
 
 void CProxy_ArrayBase::ckInsertIdx(CkArrayMessage* m, int ctor, int proposedPe,
                                    const CkArrayIndex& idx)
 {
+  _ckCheckCreate("chare array element");
   if (m == NULL)
     m = (CkArrayMessage*)CkAllocSysMsg();
   m->array_ep() = ctor;

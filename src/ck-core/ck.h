@@ -196,6 +196,29 @@ inline void _CldNodeEnqueue(int node, void *msg, int infofn) {
 #define _CldEnqueueWithinNode CldEnqueueWithinNode
 #endif
 
+// The type of the object whose pup method or migration constructor the runtime
+// is running on this PE; -1: none. No object may be created meanwhile (P77),
+// except singleton chares in a mainchare's migration constructor (P50).
+enum { CK_PUP_NONE = -1, CK_PUP_MAIN_CTOR = -2 };
+CkpvExtern(int, _ckPupChareType);
+
+class CkPupScope {
+  const int saved;
+public:
+  explicit CkPupScope(int chareType) : saved(CkpvAccess(_ckPupChareType)) {
+    CkpvAccess(_ckPupChareType) = chareType;
+  }
+  ~CkPupScope() { CkpvAccess(_ckPupChareType) = saved; }
+  CkPupScope(const CkPupScope &) = delete;
+  CkPupScope &operator=(const CkPupScope &) = delete;
+};
+
+// Called where a program creates an object. kind: "chare", "group", ...
+void _ckCreateInPupAbort(const char *kind);
+inline void _ckCheckCreate(const char *kind) {
+  if (CkpvAccess(_ckPupChareType) != CK_PUP_NONE) _ckCreateInPupAbort(kind);
+}
+
 #ifndef CMK_CHARE_USE_PTR
 CkpvExtern(std::vector<void *>, chare_objs);
 #endif
