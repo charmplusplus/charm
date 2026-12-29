@@ -15152,6 +15152,13 @@ program destroys them when it learns of the request, in the callback of
 the next step after their destroy callbacks. It creates them again after the
 rescale.
 
+With ``+rescalable``, start a disk checkpoint (``CkStartCheckpoint``) only
+between load balancing steps, after a barrier, and wait for its callback before
+the next ``AtSync``. A step that carries a request and finds a checkpoint in
+progress aborts the run (``[combo P76]``). A checkpoint can be written after a
+rescale as before one. PE numbers that the program stored are its own to correct, as after the
+rescale.
+
 Removing PEs. A request removes the PEs whose entry in ``keep`` is zero.
 For example, on PE 0 of a run with at least two PEs, this removes the
 last one:

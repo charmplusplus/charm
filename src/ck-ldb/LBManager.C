@@ -1750,6 +1750,7 @@ void LBManager::rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer,
                         ? (int)CkLocalElements(d->left, sizeof(d->left), &buffered)
                         : 0;
   v[kRescaleBuffered] = (int)buffered;
+  v[kRescaleCheckpoint] = CkDiskCheckpointInProgress();
   d->leftPe = v[kRescaleLeft] > 0 ? CkMyPe() : INT_MAX;
   d->singletonPe = CkLocalSingletons() > 0 ? CkMyPe() : -1;
 }
@@ -2013,6 +2014,8 @@ bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* 
                "the next step (0: the request expired)\n", seq, step, rescale_pending.seq);
     return false;
   }
+  // Not for a request that has expired: its callback may have started the checkpoint.
+  if (v[kRescaleCheckpoint] > 0) _ckRescaleCheckpointAbort();
   char buf[sizeof(CkRescaleReply::text)];
   char when[64];
   snprintf(when, sizeof(when), "at step %d", step);

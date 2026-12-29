@@ -67,6 +67,16 @@
  * is to carry the first request has counted them. The rescale point must be
  * postponed, and the next step must refuse the request.
  *
+ * -ckpt=<dir>: after the last rescale Main writes a disk checkpoint, and the run
+ * goes on. A run in as many processes with +restart <dir> goes on from the
+ * checkpoint: every branch of the group and the nodegroup must have the value it
+ * had, new Extras are inserted, and iterations and the counts at the end follow.
+ *
+ * -ckptstep=<dir>: Main starts a disk checkpoint and then the step that is to
+ * carry the first request, without waiting for the checkpoint. The run must abort.
+ * -ckptlate=<dir>: the same, with a checkpoint started after the step has made
+ * its counts.
+ *
  * -allgather: a group of the allGather library exists, which refuses a change
  * of the PEs.
  *
@@ -116,6 +126,7 @@
 /* readonly */ CProxy_Extra extras;
 /* readonly */ CProxy_Demand demands;
 /* readonly */ CProxy_Slot slots;
+/* readonly */ CProxy_Grid grid;
 /* readonly */ int numCells;
 /* readonly */ bool startup;
 /* readonly */ bool loops;
@@ -129,6 +140,9 @@ static const int KEPTS = 16;
 static const int MORE_LATES = 3;
 static const int TWINS = 7;
 static const int SLOTS = 40;  // indices of Slots
+static const int ROWS = 3, COLUMNS = 5;  // of the Grid
+
+static const char *stepDir = nullptr;  // PE 0: -ckptstep, -ckptlate
 
 static CmiInt8 valueAfter(int index, int it) {
   CmiInt8 v = index + 1;
@@ -188,6 +202,7 @@ class Main : public CBase_Main {
   struct Change {
     std::vector<int> leave;
     int join;
+    void pup(PUP::er &p) { p | leave; p | join; }
   };
   std::vector<Change> lists;
   std::vector<int> latesOf;  // the Late groups made on each PE
@@ -209,6 +224,8 @@ class Main : public CBase_Main {
   int asyncCalls = 0;  // -wasasync: calls of CkLBSetAsync still to make
   bool dynAsked = false;
   bool objLoads = false;
+  std::string ckptDir;  // -ckpt, until it is written
+  bool restarted = false, ckptLate = false;
 
   void part() {
     if (--waiting == 0) next();
@@ -283,6 +300,15 @@ public:
         CProxy_AllGather::ckNew(1, (int)allGatherType::ALL_GATHER_RING, 0);
         continue;
       }
+      if (!strncmp(m->argv[i], "-ckpt=", 6)) {
+        ckptDir = m->argv[i] + 6;
+        continue;
+      }
+      if (!strncmp(m->argv[i], "-ckptstep=", 10) || !strncmp(m->argv[i], "-ckptlate=", 10)) {
+        ckptLate = m->argv[i][5] == 'l';
+        stepDir = strdup(m->argv[i] + 10);
+        continue;
+      }
       if (!strncmp(m->argv[i], "-latechare=", 11)) {
         lateCharePe = atoi(m->argv[i] + 11);
         continue;
@@ -315,8 +341,10 @@ public:
     opts.setBounds(SLOTS).setStart(CkArrayIndex1D(SLOTS)).setEnd(CkArrayIndex1D(SLOTS));  // none is created yet
     slots = CProxy_Slot::ckNew(opts);
     demands = CProxy_Demand::ckNew(DEMANDS);
+    grid = CProxy_Grid::ckNew(ROWS, COLUMNS);
     if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
     if (lateCharePe >= 0) branches[lateCharePe].makeLateChare();
+    if (ckptLate) branches[0].checkpointLate();
     if (fixed) CProxy_Fixed::ckNew();
     keptMap = CProxy_KeptMap::ckNew();
     if (objLoads) {
@@ -327,6 +355,40 @@ public:
     if (kind == DYN_SECTION) CkDynCreateManagers();
     else if (kind != NO_SECTION) branches[homePe].makeSection(kind);
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
+  }
+
+  Main(CkMigrateMessage *) : restarted(true) {}
+  // At -ckpt: no request is left, and no iteration is running.
+  void pup(PUP::er &p) {
+    p | lists; p | latesOf; p | lateNodes; p | fresh; p | requested; p | carried;
+    p | it; p | expectPes; p | made; p | numExtras; p | keptMap; p | numDemands; p | freshCounts;
+  }
+
+  void writeCheckpoint() {
+    CkStartCheckpoint(ckptDir.c_str(), CkCallback(CkIndex_Main::written(), thisProxy));
+    ckptDir.clear();
+  }
+
+  // After the checkpoint, and at the restart
+  void written() {
+    if (!restarted) {
+      after = 4;
+      next();
+      return;
+    }
+    if (CkNumPes() != expectPes) CkAbort("shrink: restarted on %d PEs, not %d\n", CkNumPes(), expectPes);
+    lastIt = it + 60;
+    waiting = 2;
+    branches.checkMark();
+    nodeBranches.checkMark();
+  }
+  void marksChecked() {
+    if (--waiting > 0) return;
+    extras.beginInserting();
+    slots.beginInserting();
+    for (int k = 0; k < EXTRAS * CkNumPes(); k++) extras(98, k % CkNumPes(), k, 1, 2, 3).insert();
+    numExtras += EXTRAS * CkNumPes();
+    CkStartQD(CkCallback(CkIndex_Main::inserted(), thisProxy));
   }
 
   void inserted() {
@@ -378,10 +440,17 @@ public:
       return;
     }
     if (carried == lists.size() && after++ == 4) {
+      if (!ckptDir.empty()) {
+        branches.mark();
+        nodeBranches.mark();
+        CkStartQD(CkCallback(CkIndex_Main::writeCheckpoint(), thisProxy));
+        return;
+      }
       quiet = true;
-      waiting = 3;
+      waiting = 4;
       slots.count();
       extras.count();
+      grid.count();
       // Every PE has made one in each round it was there for.
       numLate = lateNow();
       branches.pingLate();
@@ -475,8 +544,11 @@ public:
 
   void balanceNow() {
     if (it % 2 == 0) return;
+    if (stepDir != nullptr && !ckptLate && requested > carried)
+      CkStartCheckpoint(stepDir, CkCallback(CkCallback::ckExit));
     cells.balance();
     extras.balance();
+    grid.balance();
   }
 
   void census(int *n, int len) {
@@ -543,6 +615,10 @@ public:
 
   void slotCount(int n) {
     if (n != 2 * (int)made) CkAbort("shrink: %d Slots, expected %d\n", n, 2 * (int)made);
+    waiting--;
+  }
+  void gridCount(int n) {
+    if (n != ROWS * COLUMNS) CkAbort("shrink: %d of the Grid, expected %d\n", n, ROWS * COLUMNS);
     waiting--;
   }
   void demandMade() {
@@ -672,6 +748,28 @@ public:
     n[CkMyPe()] = 1;
     for (int i = thisIndex % 2; i < DEMANDS; i += 2) demands[i].poke();
     contribute(n, CkReduction::sum_int, CkCallback(CkReductionTarget(Main, census), mainProxy));
+  }
+};
+
+class Grid : public CBase_Grid {
+  int v;
+
+public:
+  Grid() : v(100 * thisIndex.x + thisIndex.y) {
+    usesAtSync = true;
+    usesAutoMeasure = false;
+  }
+  Grid(CkMigrateMessage *) { usesAutoMeasure = false; }
+  void pup(PUP::er &p) { p | v; }
+  void UserSetLBLoad() override { setObjTime(0); }
+  void balance() { AtSync(); }
+  void ResumeFromSync() {}
+  void count() {
+    if (v != 100 * thisIndex.x + thisIndex.y)
+      CkAbort("shrink: Grid(%d,%d) has %d\n", thisIndex.x, thisIndex.y, v);
+    int one = 1;
+    contribute(sizeof(int), &one, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, gridCount), mainProxy));
   }
 };
 
@@ -832,13 +930,36 @@ public:
 
 class Branch : public CBase_Branch {
   std::vector<CProxy_Late> late;
-  int start = -1;
+  int start = -1, marked = -1;
 
 public:
   Branch() : start(CkMyPe()) { listen(); }
   Branch(CkMigrateMessage *m) : CBase_Branch(m) {}
+  // On a PE that joins, the state is PE 0's: only the restart takes it.
   void pup(PUP::er &p) {
-    if (p.isUnpacking()) listen();
+    int pe = CkMyPe();
+    p | pe; p | late; p | start; p | marked;
+    if (!p.isUnpacking()) return;
+    if (pe != CkMyPe()) {
+      late.clear();
+      start = marked = -1;
+    }
+    listen();
+  }
+  void mark() { marked = 7 * CkMyPe() + 3; }
+  void checkMark() {
+    if (marked != 7 * CkMyPe() + 3) CkAbort("shrink: branch %d has the mark %d\n", CkMyPe(), marked);
+    contribute(CkCallback(CkReductionTarget(Main, marksChecked), mainProxy));
+  }
+  // -ckptlate, on PE 0
+  void checkpointLate() { LBManager::Object()->AddMigrationDoneFn(checkpointAfterCounts); }
+  static void checkpointAfterCounts() {
+    static bool made = false;
+    if (made || LBManager::Object()->stepRescale() == 0) return;
+    made = true;
+    CcdCallOnCondition(CcdSCHEDLOOP, [](void *) {
+      CkStartCheckpoint(stepDir, CkCallback(CkCallback::ckExit));
+    }, nullptr);
   }
   void listen() {
     CkRescaleOnRequest(CkCallback(CkIndex_Branch::announced(nullptr), CkMyPe(), thisgroup));
@@ -914,9 +1035,18 @@ public:
 };
 
 class NodeBranch : public CBase_NodeBranch {
+  int marked = -1;
+
 public:
   NodeBranch() {}
   NodeBranch(CkMigrateMessage *m) : CBase_NodeBranch(m) {}
+  void pup(PUP::er &p) { p | marked; }
+  void mark() { marked = 5 * CkMyNode() + 2; }
+  void checkMark() {
+    if (marked != 5 * CkMyNode() + 2)
+      CkAbort("shrink: node branch %d has the mark %d\n", CkMyNode(), marked);
+    contribute(CkCallback(CkReductionTarget(Main, marksChecked), mainProxy));
+  }
   void ping(int) {
     if (thisIndex != CkMyNode())
       CkAbort("shrink: NodeBranch %d on node %d\n", thisIndex, CkMyNode());
