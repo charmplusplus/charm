@@ -51,6 +51,7 @@ mainmodule lbrescale {
     entry void makePersistent(bool counter);
     entry void dropPersistent();
     entry void requestStepHook(int first, int count);
+    entry void slowRequestStep();
     entry void asyncHere();
     entry void requestHere();
     entry void parkGets();
