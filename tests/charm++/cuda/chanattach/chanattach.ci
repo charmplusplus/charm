@@ -1,0 +1,30 @@
+mainmodule chanattach {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_F f;
+  readonly CProxy_Spin sp;
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry void quiet();
+    entry void ev(int kind, int a, int b);
+    entry void wrong(int tag, int index, double expected, double got);
+  };
+
+  group Spin {
+    entry Spin();
+    entry void spin();
+    entry void letGo();
+  };
+
+  array [1D] F {
+    entry F();
+    entry void setup();
+    entry void take(CkChannel ch);
+    entry void put(int tag);
+    entry void move(int pe);
+    entry void attachMove(int pe);
+    entry void where();
+    entry void arrived(CkDataMsg* m);
+    entry void sent();
+  };
+};

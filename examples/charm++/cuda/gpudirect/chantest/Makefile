@@ -78,7 +78,7 @@ test: all test-abort test-batch
 	$(call run, ./$(TARGET) +p2 -Z -m 2)
 	$(call run, ./$(TARGET) +p2 -Y)
 	$(call run, ./$(TARGET) +p2 -B)
-	$(call one_process,-K)
+	$(call run, ./$(TARGET) +p2 -K)
 	$(call one_process,-G)
 
 # The modes that must abort, each with its message (grep -E).

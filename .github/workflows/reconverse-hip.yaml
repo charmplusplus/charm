@@ -236,6 +236,12 @@ jobs:
         run: |
           make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/migmanifest \
             OPTS="-g"
+      - name: chanattach compiles
+        # A device channel's attach() and the migration hold it takes;
+        # running it needs GPUs and three processes.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/chanattach \
+            OPTS="-g"
       - name: gpumapnone compiles
         # +gpumap none with devices selected by the program.
         run: |

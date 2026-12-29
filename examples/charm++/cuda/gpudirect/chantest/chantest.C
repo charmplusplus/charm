@@ -73,16 +73,16 @@
 // the receiver's unseenBytes() reports as SIZE_MAX at its new home), and put 3
 // must still wait for put 2's release.
 //
-// -K (one process, +p2) reaches a reply sent after a blind acknowledgement
-// that followed one from the sender's copy. The receiver migrates, and the
-// sender's live copy acknowledges with put 2's size (the receiver's buffer is
-// held untaken by put 2); the sender migrates; the receiver tells the main
-// chare and spins on a flag; the sender attaches and migrates at once (attach
-// takes no migration hold), and its pack sets the flag, so the receiver
-// answers the attach only after the sender's copy has left that PE, and the
-// answer finds no copy; after quiescence the receiver migrates again, and its
-// closing goes to that PE and is acknowledged blind. Put 3's resolve must then
-// name put 2 as the put holding the buffer, or the sender ends a credit short.
+// -K reaches a reply sent after a blind acknowledgement that followed one
+// from the sender's copy. The receiver migrates, and the sender's live copy
+// acknowledges with put 2's size (the receiver's buffer is held untaken by
+// put 2); the sender migrates; the sender attaches and migrates at once: the
+// migration waits for the attach's answer (attach() holds the element), so
+// the receiver has answered a copy that then leaves its PE; after quiescence
+// the receiver migrates again, and its closing goes to that PE and is
+// acknowledged blind. Put 3's resolve must then name put 2 as the put holding
+// the buffer, or the sender ends a credit short. A pack of the sender before
+// the answer fails the run.
 //
 // -G (one process, +p2) has a staged put's DONE reach the sender before the
 // credit of the put ahead of it, with a put made in between. Element 0's
@@ -103,7 +103,7 @@
 // In every other mode put 3 must be complete at the quiescence after put 2's
 // release, and put 4 at the next: the buffer is free. Each phase also ends at
 // quiescence if its event is lost, with an abort naming the phase and the
-// event it waited for (not during -K's and -G's spins, whose PEs take no part
+// event it waited for (not during -G's spins, whose PEs take no part
 // in the detection). No timer decides anything.
 //
 // Run with 2 PEs: +p2 in one process (copies on the device), or two processes
@@ -150,8 +150,6 @@ enum ScriptEvent { EV_SENT = 1, EV_TAKEN = 2, EV_HELD = 3, EV_MIGRATED = 4, EV_S
 static const int kHeldTag = 2;     // the put element 0 keeps without taking it
 static const int kStagedTag = 3;   // -G: the staged put read at put 2's release, kept too
 
-// -K: set by element 1's pack; element 0 spins on it on the other PE of the process.
-static std::atomic<int> k_sender_packed{0};
 // -G: set by element 0 once it keeps put 3's note (element 1 spins on it), and
 // by element 1 once put 4 is made (element 0 spins on it).
 static std::atomic<int> g_staged_kept{0}, g_put4_made{0};
@@ -295,9 +293,6 @@ public:
           fillers > 0 || ng_sender || batch_puts != 0)
         CkAbort("chantest: -H, -Z, -Y, -B, -K and -G run alone (with -s and -m)");
       if (script_moves < 1) CkAbort("chantest: -m takes 1 or more migrations");
-      if (script_mode == 'K' && CkNumNodes() != 1)
-        CkAbort("chantest: -K needs both PEs in one process (+p2): element 0 spins on a flag that element 1's pack "
-                "sets in this process's memory, so it refuses to run with %d processes\n", CkNumNodes());
       if (script_mode == 'G' && CkNumNodes() != 1)
         CkAbort("chantest: -G needs both PEs in one process (+p2): each element spins on a flag the other sets in "
                 "this process's memory, and between processes a release credits through shared memory, not by the "
@@ -306,7 +301,7 @@ public:
       if (script_mode == 'G') script_moves = 2;   // the receiver migrates away and back
       if (script_mode == 'K')
         CkPrintf("[chantest] -K: element 0 keeps put %d's note untaken; the receiver migrates, then the sender; the "
-                 "sender attaches and migrates before the answer; the receiver migrates again, acknowledged blind\n",
+                 "sender attaches and migrates, after the answer; the receiver migrates again, acknowledged blind\n",
                  kHeldTag);
       else if (script_mode == 'G')
         CkPrintf("[chantest] -G: element 0 keeps put %d's note untaken while the receiver migrates twice; put %d "
@@ -569,11 +564,11 @@ public:
   }
   // -K, phase 3. 1: the receiver (element 0) migrates; the sender's live copy
   // acknowledges its closing with put 2's size, so the buffer is held untaken by
-  // put 2. 2: the sender (element 1) migrates. 3: the receiver reports, then
-  // spins (scriptSpin). 4: the sender attaches and migrates; its pack ends the
-  // spin, so the answer to the attach finds no copy on the PE it left. 5:
-  // quiescence (scriptQuiet): that answer is handled. 6: the receiver migrates
-  // again; its closing goes to the PE the sender left and is acknowledged blind.
+  // put 2. 2: the sender (element 1) migrates. 3: the sender attaches and
+  // migrates; the migration waits for the answer, so the receiver has answered
+  // a copy that leaves its PE. 4: quiescence (scriptQuiet). 5: the receiver
+  // migrates again; its closing goes to the PE the sender left and is
+  // acknowledged blind.
   void scriptAdvanceK() {
     const int full = (int)(sizeof(double) * block_size);
     switch (s_kstep) {
@@ -588,19 +583,14 @@ public:
       case 2:
         if (s_moves < 2) return;
         s_kstep = 3;
-        elem_proxy[0].scriptSpin();
-        return;
-      case 3:
-        if (!s_spinning) return;
-        s_kstep = 4;
         elem_proxy[1].scriptAttachMigrate();
         return;
-      case 4:
+      case 3:
         if (s_moves < 3) return;
-        s_kstep = 5;
+        s_kstep = 4;
         scriptWatch();
         return;
-      case 6:
+      case 5:
         if (s_moves < 4) return;
         if (s_unseen != -1)
           CkAbort("[chantest] FAIL: -K: the receiver arrived with unseenBytes() %d, not SIZE_MAX: its second closing "
@@ -615,18 +605,17 @@ public:
   void scriptAwaited(char* buf, size_t n) const {
     static const char* const k_steps[] = {
       "", "the receiver's first migration to land", "the sender's migration to land",
-      "element 0's report that it spins", "the sender's migration after its attach to land", "",
-      "the receiver's second migration to land"};
+      "the sender's migration after its attach to land", "", "the receiver's second migration to land"};
     if (s_phase == 1) snprintf(buf, n, "put 1's source-done and element 0's take of it");
     else if (s_phase == 2) snprintf(buf, n, "put 2's source-done and element 0's report that it keeps the note");
-    else if (s_phase == 3 && script_mode == 'K' && s_kstep >= 1 && s_kstep <= 6) snprintf(buf, n, "%s", k_steps[s_kstep]);
+    else if (s_phase == 3 && script_mode == 'K' && s_kstep >= 1 && s_kstep <= 5) snprintf(buf, n, "%s", k_steps[s_kstep]);
     else if (s_phase == 3) snprintf(buf, n, "migration %d of %d to land", s_moves_started, scriptMovesWanted());
     else snprintf(buf, n, "nothing (phase %d)", s_phase);
   }
   void scriptQuiet() {
     s_qd_out = false;
-    if (s_phase == 3 && script_mode == 'K' && s_kstep == 5) {
-      s_kstep = 6;
+    if (s_phase == 3 && script_mode == 'K' && s_kstep == 4) {
+      s_kstep = 5;
       elem_proxy[0].scriptMigrate();
       scriptWatch();
       return;
@@ -707,7 +696,7 @@ class Elem : public CBase_Elem {
   std::vector<char> held_note;
   bool holding = false, held_taken = false;
   int held_tag = 0, held_bytes = 0;
-  bool k_leaving = false;   // -K, element 1: its next pack ends element 0's spin (not pupped)
+  bool k_leaving = false;   // -K, element 1: its next pack must find its attach answered (not pupped)
   bool g_releasing = false; // -G, element 0: inside the release of put 2 (not pupped)
 
 public:
@@ -720,15 +709,11 @@ public:
   Elem(CkMigrateMessage* m) {}
 
   void pup(PUP::er& p) {
-    if (p.isPacking() && k_leaving) {
-      // -K: element 0 answers the attach only after this. The pack and the
-      // deletion of this copy run in one call on this PE, so the answer, which
-      // this PE handles after that call, finds no copy here.
-      if (peer_ch.isAttached())
-        CkAbort("[chantest] FAIL: -K: element 1's attach was answered before it left PE %d; the answer must find no "
-                "copy there\n", CkMyPe());
-      k_sender_packed.store(1, std::memory_order_release);
-    }
+    // -K: attach() holds the element until the answer, so the pack finds this
+    // copy resolved.
+    if (p.isPacking() && k_leaving && !peer_ch.isAttached())
+      CkAbort("[chantest] FAIL: -K: element 1 left PE %d before its attach was answered: attach() must hold the "
+              "element until then (cell M132 migrateMeCkChannel)\n", CkMyPe());
     p|peer;
     p|home_pe;
     p|n_put; p|n_done; p|n_recv; p|moves; p|finished; p|owed_to;
@@ -942,20 +927,18 @@ public:
     if (script_mode == 'G' && tag == 4) g_put4_made.store(1, std::memory_order_release);   // ends element 0's spin
   }
   void scriptMigrate() { migrateMe(1 - CkMyPe()); }
-  // Report, then spin until the other PE of the process sets the flag. -K,
-  // element 0: element 1's pack; the attach's resolve, queued here meanwhile,
-  // is answered after it. -G, element 1: element 0 keeps put 3's note; put 3's
-  // DONE and the request for put 4 are then both queued here.
+  // -G, element 1: report, then spin until element 0, on the other PE of the
+  // process, keeps put 3's note; put 3's DONE and the request for put 4 are
+  // then both queued here.
   void scriptSpin() {
     if (script_mode == 'G' && thisProxy[peer].ckLocal() != NULL)
       CkAbort("[chantest] FAIL: -G: element 0 is on PE %d with element 1, whose PE must handle put %d's DONE while "
               "element 0 waits\n", CkMyPe(), kStagedTag);
-    std::atomic<int>& flag = (script_mode == 'G') ? g_staged_kept : k_sender_packed;
     main_proxy.scriptEvent(EV_SPINNING, 0);
-    while (!flag.load(std::memory_order_acquire)) {}
+    while (!g_staged_kept.load(std::memory_order_acquire)) {}
   }
-  // -K, element 1: the resolve goes to element 0, and the element leaves
-  // before the answer (attach takes no migration hold). Nothing after the call.
+  // -K, element 1: the resolve goes to element 0; the migration waits for the
+  // answer (attach() holds the element).
   void scriptAttachMigrate() {
     peer_ch.attach();
     k_leaving = true;
