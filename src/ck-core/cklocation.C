@@ -4447,6 +4447,7 @@ void CkLocMgr::rescaleReset()
     e.pe = CkMyPe();
     e.epoch = cache->getEpoch(e.id);
     e.life = rec->getLife();
+    insertID(rec->getIndex(), e.id);
     const int home = homePe(rec->getIndex());
     if (home == CkMyPe())
     {
@@ -4475,7 +4476,13 @@ void CkLocMgr::rescaleHomeInformed() { _ckRescaleHomeNotice(-1); }
 void CkLocationRescaleReset()
 {
   // Before any manager records a location again.
-  if (CkMyRank() == 0) ck::objid::locTable().rescaleReset(_ckRescaleOldNode());
+  if (CkMyRank() == 0)
+  {
+    ck::objid::locTable().rescaleReset(_ckRescaleOldNode());
+    // A PE that kept an index bound to a dead id would send with that id, which the
+    // index's new home cannot trace to the index.
+    ck::objid::indexTable().forgetAll();
+  }
   const int numGroups = CkpvAccess(_groupIDTable)->size();
   int i;
   CKLOCMGR_LOOP(mgr->rescaleReset(););

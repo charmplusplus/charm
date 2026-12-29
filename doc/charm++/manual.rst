@@ -7915,6 +7915,33 @@ internal to the runtime system and is not used in the calculation of
 processor numbers. procNum may return -1 for an index the map has no PE
 for; ``insert()`` of such an index must then be given a PE.
 
+procNum must return the same PE for an index on every PE. A map that calls
+``CkNumPes()`` in procNum, as BlockMap does, or that never uses the number of
+PEs, needs nothing more when the program is rescaled (section
+:numref:`sec:shrinkexpand`). A map that keeps the number in a member, or a table
+computed from it, must compute it again in ``rescaleReset()``, which the
+runtime calls on every PE that stays, once for each array that uses the map:
+
+.. code-block:: c++
+
+    class CyclicMap : public CBase_CyclicMap {
+      int pes = CkNumPes();
+    public:
+      CyclicMap() {}
+      CyclicMap(CkMigrateMessage *m) : CBase_CyclicMap(m) {}
+      int procNum(int, const CkArrayIndex &idx) override {
+        return idx.data()[0] % pes;
+      }
+      void rescaleReset() override { pes = CkNumPes(); }
+      void pup(PUP::er &p) override {
+        CBase_CyclicMap::pup(p);
+        if (p.isUnpacking()) pes = CkNumPes();  // a new PE, or a restart
+      }
+    };
+
+It is not called for a map that no array uses yet, so create such a map
+after the rescale.
+
 Once you’ve instantiated a custom map object, you can use it to control
 the location of a new array’s elements using the setMap method of the
 CkArrayOptions object described above. For example, if you’ve declared a
@@ -15147,7 +15174,8 @@ rescale with
 
 ``keep`` has ``CkNumPes()`` entries, nonzero for each PE that stays, or
 is ``NULL`` (every PE stays). ``targetNumPes`` must be the number of PEs
-kept, and PE 0 must stay ("Removing PEs", below). The call returns the
+kept plus the number of PEs to add, and PE 0 must stay ("Removing PEs",
+below). The call returns the
 request's number (1, 2, ...). The rescale is carried out at the end of
 the next load balancing step of a centralized balancer (a ``CentralLB``,
 for example ``+balancer GreedyRefineCentralLB``), after the step's
@@ -15395,6 +15423,11 @@ processes that wait. A request whose target is the number of PEs kept plus
   migration constructor (``group [migratable]``) and a ``pup`` routine; a
   request that adds PEs is refused otherwise. In a branch's ``pup`` with
   ``p.isUnpacking()`` true, compute again what belongs to the PE.
+- A custom array map that keeps the number of PEs, or something computed
+  from it, overrides ``rescaleReset()`` to compute it again on the PEs that
+  stay (section :numref:`array map`): its ``pup`` runs on the new PE only.
+  Without the override the PEs can disagree about where elements are, and
+  messages are lost without an error.
 - It gets array elements at once: after the step that carries the request,
   when the new PEs are there, another balancing step runs before the
   elements receive ``ResumeFromSync``. It uses the loads measured before

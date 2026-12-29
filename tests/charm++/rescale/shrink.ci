@@ -27,6 +27,8 @@ mainmodule shrink {
     entry void inserted();
     entry void halfDone();
     entry void earlyArrived();
+    entry void reusedArrived();
+    entry void gridPinged();
     entry void ioOpened(Ck::IO::FileReadyMsg *m);
     entry void ioReady(Ck::IO::SessionReadyMsg *m);
     entry [reductiontarget] void sum(CmiInt8 s);
@@ -87,12 +89,14 @@ mainmodule shrink {
   };
   array [2D] Grid {
     entry Grid();
+    entry void ping();
     entry void balance();
     entry void count();
   };
   array [6D] Extra {
     entry Extra();
     entry void early();
+    entry void reused();
     entry void balance();
     entry void count();
   };
@@ -102,6 +106,9 @@ mainmodule shrink {
   nodegroup [migratable] LateNode {
     entry LateNode();
     entry [exclusive] void ping();
+  };
+  group [migratable] CountMap : CkArrayMap {
+    entry CountMap();
   };
   group [migratable] LoadsMap : CkArrayMap {
     entry LoadsMap();
@@ -131,6 +138,9 @@ mainmodule shrink {
     entry void make(int round, CProxy_Fresh fresh);
     entry void pingLate();
     entry void ping(int it);
+    entry void insertReused();
+    entry void pingGrid();
+    entry void pingReused();
     entry void announced(CkDataMsg *m);
     entry void makeLateChare();
     entry void checkpointLate();
