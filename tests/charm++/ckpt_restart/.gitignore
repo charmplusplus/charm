@@ -4,5 +4,6 @@ ref.chk
 ckpt_plain_main
 ckpt_singleton
 ckpt_ckio
+ckpt_groupid
 ckio.log/
 ckpt_ckio.dat

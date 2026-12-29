@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC=../../../bin/charmc $(OPTS)
 
-all: ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio
+all: ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio ckpt_groupid
 	rm -rf log/
 
 # GreedyLB comes from CommonLBs; RotateLB is built into the load balancing manager.
@@ -28,6 +28,12 @@ ckpt_ckio: ckpt_ckio.decl.h ckpt_ckio.C
 
 ckpt_ckio.decl.h: ckpt_ckio.ci
 	$(CHARMC) ckpt_ckio.ci
+
+ckpt_groupid: ckpt_groupid.decl.h ckpt_groupid.C
+	$(CHARMC) -language charm++ ckpt_groupid.C -o ckpt_groupid
+
+ckpt_groupid.decl.h: ckpt_groupid.ci
+	$(CHARMC) ckpt_groupid.ci
 
 # Windows CI sets RUN_PROCS= (no multi-process runs there), which makes the
 # two-process lines single-process ones.
@@ -106,6 +112,7 @@ endif
 	$(MAKE) test-plain-main
 	$(MAKE) test-singleton
 	$(MAKE) test-ckio
+	$(MAKE) test-groupid
 
 # charm#4468: ckpt_plain_main's mainchare is not [migratable], so the restart
 # does not restore it, and the checkpoint callback then targets a mainchare
@@ -197,6 +204,27 @@ endif
 endif
 	-rm -rf ckio.log ckpt_ckio.dat
 
+# Groups and nodegroups created on every PE before a checkpoint and after the
+# restart, on the same, more and fewer PEs. The lines with their own process
+# count run in the plain pass only (see test).
+test-groupid: ckpt_groupid
+	-rm -rf groupid.log
+	$(call run, ./ckpt_groupid +p4 )
+	-sync
+	$(call run, ./ckpt_groupid +p4 +restart groupid.log )
+	$(call run, ./ckpt_groupid +p6 +restart groupid.log )
+	$(call run, ./ckpt_groupid +p2 +restart groupid.log )
+	-rm -rf groupid.log
+ifneq ($(RUN_PROCS),)
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+	TESTRUN_PROCS=3 $(call run, ./ckpt_groupid +p3 )
+	-sync
+	TESTRUN_PROCS=3 $(call run, ./ckpt_groupid +p3 +restart groupid.log )
+	TESTRUN_PROCS=2 $(call run, ./ckpt_groupid +p4 +restart groupid.log )
+	-rm -rf groupid.log
+endif
+endif
+
 # Checkpoint on $(P) PEs, restart on $(P) and $(P)/2 PEs; then on $(P)/2, restart on $(P).
 testp: all
 	-rm -rf log ref.chk
@@ -245,6 +273,6 @@ smptest:
 	@echo "ckpt_restart: no separate smptest (make test covers 1 and 2 processes)"
 
 clean:
-	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio charmrun \
+	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio ckpt_groupid charmrun \
 	  ref.chk abort-plain-main.out abort-singleton.out distlb-restart.out ckpt_ckio.dat
-	rm -rf log/ plain_main.log singleton.log ckio.log
+	rm -rf log/ plain_main.log singleton.log ckio.log groupid.log

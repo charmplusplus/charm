@@ -14,6 +14,7 @@ More documentation goes here...
 #endif
 #include <string.h>
 #include <atomic>
+#include <climits>
 #include <sstream>
 using std::ostringstream;
 #include <errno.h>
@@ -654,9 +655,26 @@ void CkPupChareData(PUP::er &p)
 
 typedef void GroupCreationFn(CkGroupID groupID, int constructorIdx, envelope *env);
 
+// The number that this place (PE or process) gives to the next group it creates
+// after a restart: past those in the restored ids that _getGroupIdx can make here
+// (for PE 0 the ids themselves), also when the number of places has changed.
+static unsigned int nextGroupNumber(const std::vector<GroupInfo> &groups, int place,
+                                    int numPlaces)
+{
+  int next = 1;
+  const int first = place == 0 ? 0 : -_getGroupIdx(numPlaces, place, 0);
+  const int count = place == 0 ? INT_MAX : -_getGroupIdx(numPlaces, 1, 0);
+  for (const GroupInfo &g : groups)
+  {
+    const int number = (place == 0 ? g.gID.idx : -g.gID.idx) - first;
+    if (number >= next && number < count) next = number + 1;
+  }
+  return next;
+}
+
 static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *objectTable,
                               unsigned int &numObjects, int constructionMsgType,
-                              GroupCreationFn creationFn
+                              GroupCreationFn creationFn, int place, int numPlaces
                              )
 {
   int numGroups = 0, i;
@@ -685,7 +703,6 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
   }
   p|tmpInfo;
 
-  int maxGroup = 0;
   for (i = 0; i < numGroups; i++) 
   {
     if (!tmpInfo[i].present)
@@ -705,9 +722,6 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
       {
         creationFn(gID, eIdx, env);
       }
-      if(gID.idx > maxGroup)
-          maxGroup = gID.idx;
-
       CkFreeSysMsg(m);
     }   // end of unPacking
     IrrGroup *gobj = objectTable->find(gID).getObj();
@@ -717,19 +731,14 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
     gobj->virtual_pup(p);
   }
 
-  if (p.isUnpacking()) {
-    if(CkMyPe()==0)
-      numObjects = maxGroup+1;
-    else
-      numObjects = 1;
-  }
+  if (p.isUnpacking()) numObjects = nextGroupNumber(tmpInfo, place, numPlaces);
 }
 
 void CkPupGroupData(PUP::er &p
   )
 {
         CkPupPerPlaceData(p, CkpvAccess(_groupIDTable), CkpvAccess(_groupTable),
-                          CkpvAccess(_numGroups), BocInitMsg, &CkCreateLocalGroup
+                          CkpvAccess(_numGroups), BocInitMsg, &CkCreateLocalGroup, CkMyPe(), CkNumPes()
                          );
 }
 
@@ -738,7 +747,7 @@ void CkPupNodeGroupData(PUP::er &p
 {
           CkPupPerPlaceData(p, &CksvAccess(_nodeGroupIDTable),
                             CksvAccess(_nodeGroupTable), CksvAccess(_numNodeGroups),
-                            NodeBocInitMsg, &CkCreateLocalNodeGroup
+                            NodeBocInitMsg, &CkCreateLocalNodeGroup, CkMyNode(), CkNumNodes()
                            );
 }
 
