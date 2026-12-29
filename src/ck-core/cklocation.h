@@ -92,11 +92,12 @@ struct CkLocEntry {
 PUPbytes(CkLocEntry);
 
 bool _ckRescaleMoved();  // ckrescale.h
-// The PE a map names. After a rescale that changed the PEs a map may still name
-// one that has left; every PE wraps it to the same one.
+extern bool _restarted;  // ckcheckpoint.h
+// The PE a map names. After a rescale that changed the PEs, or a restart, a map may
+// still name one that is not there any more; every PE wraps it to the same one.
 inline int _ckRescaleWrapPe(int pe)
 {
-  return pe >= CkNumPes() && _ckRescaleMoved() ? pe % CkNumPes() : pe;
+  return pe >= CkNumPes() && (_ckRescaleMoved() || _restarted) ? pe % CkNumPes() : pe;
 }
 #include "cklocnode.h"
 #include "CkLocation.decl.h"

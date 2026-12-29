@@ -232,6 +232,8 @@ public:
 
   CkCheckpointWriteMgr(CkMigrateMessage* m) : CBase_CkCheckpointWriteMgr(m) {}
 
+  bool busy() const { return inProgress; }
+
   void Checkpoint(const char* dirname, CkCallback cb, bool requestStatus = false,
                   int writersPerNode = 0)
   {
@@ -337,6 +339,11 @@ public:
     }
   }
 };
+
+bool CkDiskCheckpointInProgress()
+{
+  return CProxy_CkCheckpointWriteMgr(_sysChkptWriteMgr).ckLocalBranch()->busy();
+}
 
 /**
  * There is only one Checkpoint Manager in the whole system

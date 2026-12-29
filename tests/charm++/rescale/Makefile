@@ -204,6 +204,19 @@ define expands
 	rm -f shrink.out
 endef
 
+# As expands, but exits with a nonzero status and prints $(4).
+define expandaborts
+	@LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat shrink.out; echo "shrink $(3) in $(1) processes and $(2) that join: expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(4)" shrink.out; then \
+	  cat shrink.out; echo "shrink $(3) in $(1) processes and $(2) that join: abort message missing"; exit 1; \
+	else \
+	  echo "shrink $(3) in $(1) processes and $(2) that join aborted as expected (exit $$rc)"; \
+	fi
+	rm -f shrink.out
+endef
+
 # giveup in $(1) processes, one PE each, with mode and options $(2): exits with
 # status 0 and prints $(3).
 define gives_up
@@ -305,6 +318,7 @@ LB_READYLATE = Warning: rescale request 1 postponed at LB step 0 (1 of 10): 7 mo
 # The P54 refusal at step $(1), $(2) elements in all, naming Cell(8) on PE 2.
 lb_pinned = $(LB_REFUSED)at step $(1), an element is on a PE that is unavailable at the step ($(2) in all): Cell(8) of array [0-9]* on PE 2, which is not migratable \[combo P54\]
 COMMA := ,
+CKPT_IN_STEP = a disk checkpoint is in progress at the load balancing step.*\[combo P76\]
 EXPAND_OPTS = +balancer GreedyRefineCentralLB
 SHRINK_OPTS = +rescalable $(EXPAND_OPTS)
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
@@ -525,6 +539,18 @@ endif
 	$(call expands,2,1,-ckloop :1 $(EXPAND_OPTS),3)
 	$(call expands,2,2,-next :2 1 $(EXPAND_OPTS),3)
 	$(call expands,4,2,-startup :2 $(EXPAND_OPTS),6)
+	@# disk checkpoints: one in the step that carries a request aborts; restarts from one written after a rescale
+	@rm -rf shrink.ckpt
+	$(call expandaborts,2,1,-ckptstep=shrink.ckpt :1 $(EXPAND_OPTS),$(CKPT_IN_STEP))
+	$(call shrinkaborts,3,-ckptstep=shrink.ckpt 1 $(SHRINK_OPTS),$(CKPT_IN_STEP))
+	$(call shrinkaborts,3,-ckptlate=shrink.ckpt 1 $(SHRINK_OPTS),$(CKPT_IN_STEP))
+	@rm -rf shrink.ckpt
+	$(call shrinks,4,-ckpt=shrink.ckpt 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,+restart shrink.ckpt $(SHRINK_OPTS),3)
+	@rm -rf shrink.ckpt
+	$(call expands,2,1,-ckpt=shrink.ckpt :1 $(EXPAND_OPTS),3)
+	$(call shrinks,3,+restart shrink.ckpt $(SHRINK_OPTS),3)
+	@rm -rf shrink.ckpt
 endif
 	$(call lbaborts,2,$(LB) -requestinmain,$(LB_NOT_STARTUP))
 	$(call lbaborts,2,$(LB) -requestoffpe0,$(LB_OFF_PE0))
@@ -571,7 +597,7 @@ smptest: all
 clean:
 	rm -rf rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
 	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out \
-	  shrink shrink.o shrink.decl.h shrink.def.h shrink.out \
+	  shrink shrink.o shrink.decl.h shrink.def.h shrink.out shrink.ckpt \
 	  shrink_traced shrink_traced.* \
 	  badmap badmap.o badmap.decl.h badmap.def.h badmap.out \
 	  giveup giveup.o giveup.decl.h giveup.def.h giveup.out giveup.ckpt
