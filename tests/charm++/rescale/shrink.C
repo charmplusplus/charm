@@ -149,6 +149,15 @@
  * -early: Main sends a message to an Extra that it inserts only after the
  * second load balancing step. The first request must be postponed until then,
  * and the message must arrive.
+ *
+ * In a GPU build every Cell also has device memory that moves with it and is
+ * checked in every iteration and after every step.
+ *
+ * -gpucallback (GPU build): when PE 0 hears of the first request it registers a
+ * hapiAddCallback behind work that ends only after the step that carries the
+ * request. The rescale point must be postponed, and the callback must arrive.
+ * The Cells have no device memory then: a cudaMemcpy or cudaFree can wait for
+ * the work of every stream of the device, and this work ends after the step.
  */
 #include "ckmulticast.h"
 #include "ckdyn.h"
@@ -158,10 +167,15 @@
 #include "LBManager.h"
 #include "shrink.decl.h"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <set>
 #include <string>
 #include <vector>
+#if CMK_GPU
+#include "hapi.h"
+#include <unistd.h>
+#endif
 
 /* readonly */ CProxy_Main mainProxy;
 /* readonly */ CProxy_Cell cells;
@@ -180,6 +194,7 @@
 /* readonly */ bool copies;
 /* readonly */ bool atResume;  // members contribute in ResumeFromSync, too
 /* readonly */ bool half;
+/* readonly */ bool gpuCallback;
 /* readonly */ CkGroupID mcastId;
 /* readonly */ CProxySection_Cell sectionProxy;
 
@@ -272,7 +287,7 @@ class Main : public CBase_Main {
   int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1, lateCharePe = -1;
   CProxy_Worker worker;
   CkGroupID keptMap;
-  bool quiet = false, chain = false, run = false, section = false, fixed = false, live = false, early = false, gotEarly = false;
+  bool quiet = false, chain = false, run = false, section = false, fixed = false, live = false, early = false, gotEarly = false, gotGpu = false;
   bool again = false, once = false, cookiesOld = true;
   bool objLoads = false;
   std::string ckptDir;  // -ckpt, until it is written
@@ -294,6 +309,10 @@ public:
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-early")) {
         early = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-gpucallback")) {
+        gpuCallback = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-startup")) {
@@ -532,6 +551,7 @@ public:
   void ioReady(Ck::IO::SessionReadyMsg *m) { delete m; }
 
   void earlyArrived() { gotEarly = true; }
+  void gpuDone() { gotGpu = true; }
 
   void next() {
     if (quiet) {
@@ -844,6 +864,9 @@ public:
       CkAbort("shrink: %d postponements, expected 1\n", r.postponements);
     if (CkNumPes() != expectPes || CkNumNodes() != expectPes)
       CkAbort("shrink: %d PEs, expected %d\n", CkNumPes(), expectPes);
+    if (gpuCallback && carried == 0 && (r.postponements == 0 || !gotGpu))
+      CkAbort("shrink: %d postponements, GPU callback %s\n", r.postponements,
+              gotGpu ? "arrived" : "not arrived");
     if (early && carried == 0 && (r.postponements == 0 || !gotEarly))
       CkAbort("shrink: %d postponements, early message %s\n", r.postponements,
               gotEarly ? "arrived" : "not arrived");
@@ -878,7 +901,6 @@ static void sectionSumHere(void *m) {
 }
 
 #if CMK_GPU
-#include "hapi.h"
 // Device memory that moves with its Cell through the device pup.
 class DeviceCopy {
   static const int N = 4096;
@@ -888,12 +910,14 @@ class DeviceCopy {
 public:
   ~DeviceCopy() { if (d != nullptr) hapiCheck(hapiFree(d)); }
   void set(CmiInt8 v) {
+    if (gpuCallback) return;
     alloc();
     std::vector<CmiInt8> h(N);
     for (int i = 0; i < N; i++) h[i] = v + i;
     hapiCheck(hapiMemcpy(d, h.data(), N * sizeof(CmiInt8), hapiMemcpyHostToDevice));
   }
   void check(CmiInt8 v, int cell) const {
+    if (gpuCallback) return;
     std::vector<CmiInt8> h(N);
     hapiCheck(hapiMemcpy(h.data(), d, N * sizeof(CmiInt8), hapiMemcpyDeviceToHost));
     for (int i = 0; i < N; i++)
@@ -902,6 +926,7 @@ public:
                 CkMyPe(), i, (long long)h[i], (long long)(v + i));
   }
   void pup(PUP::er &p) {
+    if (gpuCallback) return;
     alloc();
     if (p.isUnpacking()) hapiCheck(hapiMemset(d, 0xA5, N * sizeof(CmiInt8)));
     p(d, N, PUP::PUPMode::DEVICE);
@@ -1255,8 +1280,34 @@ public:
     made = true;
     CcdCallOnCondition(CcdSCHEDLOOP, [](void *) { CProxy_Worker::ckNew(CkMyPe()); }, nullptr);
   }
+  // -gpucallback
+#if CMK_GPU
+  static void holdStream(void *open) {
+    while (!((std::atomic<bool> *)open)->load()) usleep(100);
+  }
+  void startGpuCallback() {
+    static bool made = false;
+    if (made || CkMyPe() != 0) return;
+    made = true;
+    hapiStream_t stream;
+    hapiCheck(hapiStreamCreateWithFlags(&stream, hapiStreamNonBlocking));
+    hapiCheck(hapiLaunchHostFunc(stream, holdStream, &gpuOpen));
+    hapiAddCallback(stream, CkCallback(CkIndex_Main::gpuDone(), mainProxy));
+    LBManager::Object()->AddMigrationDoneFn([] {
+      if (LBManager::Object()->stepRescale() != 0) gpuStepDone = true;
+    });
+  }
+  // Ends the work in the iteration after the step that carried the request.
+  void endGpuWork() { if (gpuStepDone) gpuOpen = true; }
+  static bool gpuStepDone;
+  static std::atomic<bool> gpuOpen;
+#else
+  void startGpuCallback() { CkAbort("shrink: -gpucallback needs a GPU build\n"); }
+  void endGpuWork() {}
+#endif
   void announced(CkDataMsg *m) {
     delete m;
+    if (gpuCallback) startGpuCallback();
     mainProxy.heard(CkMyPe(), (int)CkRescaleLeavingPes().size());
   }
   void make(int round, CProxy_Fresh fresh) {
@@ -1318,6 +1369,7 @@ public:
     for (CProxy_Late &l : late) l.ping();
   }
   void ping(int it) {
+    if (gpuCallback) endGpuWork();
     const double t = CkWallTimer();
     while (startup && it == 0 && CkWallTimer() - t < 0.2) {}
     int one = 1;
@@ -1325,6 +1377,11 @@ public:
                CkCallback(CkReductionTarget(Main, branchCount), mainProxy));
   }
 };
+
+#if CMK_GPU
+bool Branch::gpuStepDone = false;
+std::atomic<bool> Branch::gpuOpen(false);
+#endif
 
 class NodeBranch : public CBase_NodeBranch {
   int marked = -1;

@@ -26,7 +26,6 @@ long CkArrayHeldMessages();  // ckarray.C: this PE's
 extern CmiSpanningTreeInfo *_topoTree;
 #if CMK_GPU
 int CkDeviceChannelCount();
-void hapiRefreshTopologyCache();
 #endif
 
 int _ckRescalePointHandlerIdx;
@@ -404,9 +403,6 @@ void CkRescaleResume() {
     CpvAccess(_qd)->rescaleReset();
     CkpvAccess(_ckReductionCounts) = CkReductionCounts();
     CkResetMigrationCounts();
-#if CMK_GPU
-    hapiRefreshTopologyCache();
-#endif
     // The rest of its state comes from PE 0 (_ckRescaleStateHandler).
     if (joined) return;
 #if CMK_LBDB_ON

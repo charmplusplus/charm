@@ -15300,8 +15300,24 @@ run of one process, refuses the request.
   collision detection (threaded, or with a client made by
   ``CollideDistributedClient``), and a CkIO read session made with a list of
   PEs, until it is closed.
-- In a GPU build (``cuda`` or ``hip``) and in an AMPI program, a request that
-  removes or adds PEs is refused (``[combo M36]``, ``[combo P72]``).
+- In an AMPI program, a request that removes or adds PEs is refused
+  (``[combo P72]``).
+- In a GPU build (``cuda`` or ``hip``), a program can be rescaled with these
+  restrictions. They are those of the first version; some are planned to be
+  lifted.
+
+  - Each process sees one GPU (``srun --gpus-per-task=1``, or
+    ``CUDA_VISIBLE_DEVICES`` or ``HIP_VISIBLE_DEVICES`` set for each
+    process). A run with ``+rescalable`` in which a process sees more
+    aborts at startup (``[combo P81]``).
+  - ``+gpushm`` cannot be used with ``+rescalable``; the run aborts at
+    startup (``[combo P80]``).
+  - GPU channels (``CkChannel``) and regions of device memory are
+    destroyed before the step and made again after it, like all regions
+    and persistent channels.
+  - While a callback given to ``hapiAddCallback`` has not been sent, the
+    request is postponed. A callback that is due after the step can
+    therefore postpone it at every step.
 - With ``+LBCentPE``, the PE it names must stay; otherwise the request
   is refused.
 - Tracing. A request that removes or adds PEs is refused when the program is

@@ -17,6 +17,7 @@ mainmodule shrink {
   readonly bool cross;
   readonly bool copies;
   readonly bool half;
+  readonly bool gpuCallback;
   readonly bool atResume;
   readonly CkGroupID mcastId;
   readonly CProxySection_Cell sectionProxy;
@@ -27,6 +28,7 @@ mainmodule shrink {
     entry void inserted();
     entry void halfDone();
     entry void earlyArrived();
+    entry void gpuDone();
     entry void ioOpened(Ck::IO::FileReadyMsg *m);
     entry void ioReady(Ck::IO::SessionReadyMsg *m);
     entry [reductiontarget] void sum(CmiInt8 s);

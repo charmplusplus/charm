@@ -598,6 +598,21 @@ test: rescale lbrescale shrink giveup badmap
 endif
 
 # A rescalable run has one PE per process; test checks the refusal of two.
+# A GPU build (cuda or hip) with --enable-shrinkexpand on a machine with a GPU,
+# which all processes share. CI has none. The last line needs two GPUs.
+gputest: export CUDA_VISIBLE_DEVICES = 0
+gputest: export HIP_VISIBLE_DEVICES = 0
+gputest: shrink
+	$(call shrinks,4,3 1 $(SHRINK_OPTS),2)
+	$(call shrinks,3,-gpucallback 1 $(SHRINK_OPTS),2)
+	$(call expands,2,1,:1 $(EXPAND_OPTS),3)
+	$(call expands,3,1,1:1 $(EXPAND_OPTS),3)
+	$(call shrinkaborts,2,1 $(SHRINK_OPTS) +gpushm,rescalable with +gpushm is not supported yet \[combo P80\])
+	CUDA_VISIBLE_DEVICES=0$(COMMA)1 HIP_VISIBLE_DEVICES=0$(COMMA)1 $(MAKE) gputest2
+
+gputest2: shrink
+	$(call shrinkaborts,2,1 $(SHRINK_OPTS),sees 2 GPUs.*\[combo P81\])
+
 smptest: all
 
 clean:

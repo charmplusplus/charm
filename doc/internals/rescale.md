@@ -133,6 +133,15 @@ A request whose target is above the number of PEs kept takes in that many of the
 - **Cost.** PE 0 sends the state to each new PE, and every process, old or new, exchanges messages with every other one to set up the connections (`meetNewPeers`; the Converse chapter): O(P) messages per process. Adding PEs is not meant for very large runs.
 - **What it does not have.** What a program registers while it runs, outside a group's `pup`, is missing on it: callbacks of `CkRescaleOnRequest`, CCS handlers (`CcsRegisterHandler` with a `CkCallback`; Converse's table per PE), Converse handlers. A callback in the CCS table is also not renumbered on the PEs that stay. A process is refused when the number of Converse handlers it registered differs from process 0's, which includes those registered in mainchares; the new process prints the reason.
 
+### GPU builds
+
+A process that stays keeps its device context, streams and device memory. One that joins runs `hapiInit` as a job of one process before it registers with the coordinator, so it maps itself to the first device it sees. An element's device memory moves with it in the step's migrations, as in any step. The restrictions of this first version:
+
+- **One visible GPU per process** (P81). With more, a process that joins would take device 0, also when another process has it. `_checkRescalableGpu` (`init.C`) aborts before `hapiInit`. Processes may share a GPU.
+- **No `+gpushm`** (P80), whose shared segment and event slots are laid out for the processes of a host at the start. The same function aborts.
+- **No device channel or device region at the step** (M30, M32): they hold PE numbers and network registrations.
+- **No pending completion callback.** `hapiAddCallback` counts each one with quiescence detection until it is sent, so entry 6 of the vote (`entry method messages`) postpones the rescale point; it needs no count of its own.
+
 ## The request and the load balancing step
 
 `CkRescaleRequest(targetNumPes, keep, reply)` (declared in `ckrescale.h`, defined with the rest of the request in `src/ck-ldb/LBManager.C`) runs on PE 0 after startup; it aborts elsewhere and before `_initdone`. It numbers the request (`seq` = 1, 2, ...) and returns the number. `reply` receives one `CkDataMsg` holding a `CkRescaleReply` (outcome, `seq`, step, the number of postponements, text), with the final outcome: carried out, superseded or refused. A postponement sends no reply; PE 0 prints a line for it (below).
@@ -153,7 +162,6 @@ A request refused at the request changes nothing. One refused or superseded at a
 | the request adds PEs: fewer processes wait to join than it asks for, or a group or nodegroup has no migration constructor | on PE 0 | P26 |
 | the request removes or adds PEs, and a group or nodegroup returns a reason from `ckRescaleRefusal()` (TRAM's streamers, allGather, Barrier, `threadCollideMgr`, `distributedCollideClient`, `TempAwareRefineLB`, and the map of an open CkIO read session with a list of PEs do) | on PE 0 | P26 |
 | the request removes or adds PEs, and the program is linked with a trace module (`-tracemode`), also under `+traceoff` | on PE 0 (`_traces` is not empty) | P69 |
-| the request removes or adds PEs in a GPU build (`CMK_GPU`) | on PE 0 | M36 |
 | the request removes or adds PEs in an AMPI program | on PE 0 (`ampiPeMgr::ckRescaleRefusal`) | P72 |
 
 A request refused at the request is not announced and does not supersede a pending one. The exit, once started, refuses the request at its next step. The three counts of the persistent family and the channels are entry 5 of the vote, and the section trees entry 8, so state created after the step's reduction postpones the rescale point and the next step refuses the request.
