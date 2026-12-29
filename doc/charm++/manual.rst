@@ -11711,9 +11711,11 @@ sender as an entry method parameter. The sender keeps its copy (for example
 ``peer = ch;``) and calls ``CkPut`` on it. The first put attaches the sender
 (it looks up the receiver's buffer and how to reach it); ``attach`` does that
 at once instead, for example in the sender's ``ckJustMigrated``, so that its
-first put after a migration does not wait for the lookup. Until the answer
-comes, the sending element does not migrate: a migration asked meanwhile waits
-for it. A channel has one sender: a second array element that
+first put after a migration does not wait for the lookup. Until the answer to
+a lookup comes, the attach's or a put's, the sending element does not migrate:
+a migration asked meanwhile waits for it. The lookup is a message to the
+receiving element, so do not attach or put after that element is deleted: no
+answer comes, and the sender stays where it is. A channel has one sender: a second array element that
 attaches while the first one's puts may still follow aborts, naming both
 elements. Give each sender its own channel:
 

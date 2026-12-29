@@ -264,18 +264,26 @@ delivers it wherever the owning element lives. The
 event names the sending element (location manager and id, recorded by
 `noteHolder` at the first put or attach) for the one-sender check.
 
-A request made by a put is covered by the put's migration hold, which lasts
-until the put's source is done and so past the answer. `attach()` takes the
-same hold (`CkMigrationHoldKind::DeviceChannel`, `attach_held`) before it
-sends its request, and `noteAnswered` releases it when every request of the
-copy has an answer (`unanswered` reaches 0): a resolution in `onResolved`,
-used or stale, or the destroy news of a NOACK closing. The copy's requests are
-then all handled before it can leave. Without the hold, an element that
-attached and migrated at once made a second request from its new PE; if the
-receiver handled the first one last, `replyResolve` made the copy that had
-left the current sender, so credits and closings went to a token nobody
-held. `retire()` releases the hold of a copy that is assigned over or
-destroyed, and a copy unpacked from a pup starts with neither.
+Every request holds the sending element in place until its answer.
+`requestResolve` takes a migration hold (`CkMigrationHoldKind::DeviceChannel`,
+`request_held`; the record is found by the holder's id, `holderRecord`, since a
+request from a staged put or a credit is sent from a Converse handler) before
+it sends the request, if the copy holds none yet, and `noteAnswered` releases
+it when every request of the copy has an answer (`unanswered` reaches 0): a
+resolution in `onResolved`, used or stale, or the destroy news of a NOACK
+closing. The copy's requests are then all handled before it can leave. A
+put's own hold does not cover its request: a staged put's ends at the
+receiver's DONE, which can come before the answer (the announce can reach the
+receiver's new PE while the request waits at its old one). Without the hold,
+an element that attached, or whose staged put was read, and that then
+migrated made a second request from its new PE; if the receiver handled the
+first one last, `replyResolve` made the copy that had left the current
+sender, so credits and closings went to a token nobody held. `retire()`
+releases the hold of a copy that is assigned over or destroyed, and a copy
+unpacked from a pup starts with neither. A request to a receiving element that
+was deleted is buffered by the location manager and never answered, so the
+sender keeps the hold (the manual's rule against messages to a deleted element
+covers it).
 
 `ckDeviceChannelControl` is `[expedited]`, and the resolve and the announce
 (`requestResolve`, `deviceChannelAnnounceReadyFn`) are sent with
@@ -514,7 +522,10 @@ At the new home:
 (`noteMigrationHold` on `sender_rec`) for every put, released when the
 put's source is done: `onSrcDone` for a direct or pulled put, the DONE of a
 staged put. So a sending element does not migrate with a put in flight or
-unread. Its copy travels by pup and arrives unresolved with no token; the next
+unread. A resolve request holds it too, until its answer (Resolution, above).
+The sending element is the running object, or the element the runtime is
+calling in `ckJustMigrated` or `ResumeFromSync` (`chanActiveRec`, through
+`CkPostCurrentObject`). Its copy travels by pup and arrives unresolved with no token; the next
 put or `attach` resolves. The copy keeps `direct_issued`: a direct put's source
 is done once its bytes are in the receiver's buffer, so the element may migrate
 before the receiver takes the put, and the reply's `taken_seq` (as of the
@@ -767,25 +778,33 @@ channel per neighbour and iteration parity;
 `benchmarks/charm++/cuda/gpudirect/channel` measures latency and rate against
 `nocopydevice` sends.
 
-`tests/charm++/cuda/chanattach` checks `attach()`'s migration hold (cell M132
+`tests/charm++/cuda/chanattach` checks the request hold (cell M132
 migrateMeCkChannel), in three processes of two PEs (`+pe 6`). The receiver
 migrates, PE 2 (its old PE) spins on a flag, and the sender attaches, so its
 request waits on PE 2; it then calls `migrateMe` and sends itself a message,
-queued behind the migration. With the hold the message runs on the old PE, and
-the main chare ends the spin; the answer releases the hold, the sender
-migrates, and puts 2 to 4 must complete with their data checked (`-variant 1`:
-the receiver migrates once more before put 3). Without the hold the message
-runs on the new PE and the run fails. Under the hold an answer finds no sender
-copy (`device_channel_resolved_bridge` drops it) only when the copy was
-destroyed or assigned over before its answer; no test reaches that case.
+queued behind the migration. With the hold the message runs on the old PE with
+the migration deferred (`pendingMigrateTo`), and the main chare ends the spin;
+the answer releases the hold, the sender migrates, and puts 2 to 4 must
+complete with their data checked. Without the hold the message runs on the new
+PE and the run fails, naming the cell; a run whose request did not wait on PE
+2 aborts with "did not reach the case" instead. `-variant 1`: the receiver
+migrates once more before put 3. `-variant 2`: the sender attaches in its
+`ckJustMigrated`, which must raise its migration holds. `-variant 3`: the
+receiver destroys its channel after migrating, so the answer is the NOACK
+closing, which must release the hold; the sender lands with `isDestroyed()`.
+Under the hold an answer finds no sender copy (`device_channel_resolved_bridge`
+drops it) only when the copy was destroyed or assigned over before its answer;
+no test reaches that case. `chantest -G` reports whether put 4 was queued, and
+says it did not reach the case when put 3's DONE was handled after put 4 was
+made (possible under `+randomized_msgq`).
 
 `doc/release-testing.md`, run 6, is where these run before a release:
 `chantest -a +pe 2`, 25 times per layout with `CHARM_CHANNEL_STATS=1`, in one
 process (tier 0), two processes on one host seeing both GPUs (tier 1), two
 processes on one host each seeing only its own GPU (tier 2, with staged puts
 read through the registration request), and two hosts with one process each
-(tier 2 between hosts). Run 6 also runs `chanattach` and `chanattach
--variant 1` three times each, in three processes on one node.
+(tier 2 between hosts). Run 6 also runs `chanattach` with `-variant 0` to `3`
+three times each, in three processes on one node.
 
 ## Where in the source
 

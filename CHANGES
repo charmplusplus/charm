@@ -297,8 +297,9 @@ Since beta1:
   yet, with no error reported: after the sending element migrates, or
   when a release credit is handled after a later staged put's DONE. A
   sender no longer waits forever after an untaken zero-byte put, or
-  after it migrates right after attach(): attach() now holds the
-  sending element in place until it is answered (#4726).
+  after it migrates right after attach() or a staged put: a sending
+  element now stays in place until its lookups are answered, also when
+  it attaches or puts in ckJustMigrated (#4726).
 
 - Fixed, SDAG: a message buffered for a when keeps its three
   references when the element migrates. Before, the when body's delete

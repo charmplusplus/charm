@@ -1714,7 +1714,8 @@ void CkChannel::startDestroy(const CkCallback& cb, bool hold) {
   for (const Queued& q : pulls) dropAnnounce(q.ev);
   pulls.clear();
   // A closing already out (a migration's) is acknowledged first; the sender is
-  // then detached, and learns of the destroy at its next attach.
+  // then detached, and learns of the destroy at its next attach (if this
+  // element still exists: a request to a deleted one is never answered).
   if (sender_known && !sender_closed && !closing_sent) sendClosing(NULL);
   destroyCheck();
 }
