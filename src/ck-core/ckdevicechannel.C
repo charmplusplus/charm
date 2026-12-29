@@ -41,10 +41,11 @@ static bool deviceChannelDebug() {
   return on;
 }
 
-// The element whose entry method is running, or NULL (a group, the main
-// chare, a Converse handler).
+// The element whose entry method is running, or that the runtime is calling
+// (ckJustMigrated, ResumeFromSync: CkPersistentScope), or NULL (a group, the
+// main chare, a Converse handler).
 static CkLocRec* chanActiveRec() {
-  Chare* obj = CkActiveObj();
+  Chare* obj = CkPostCurrentObject();
   return (obj && obj->ckInitialized) ? obj->getCkLocRec() : NULL;
 }
 
