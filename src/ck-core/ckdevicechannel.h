@@ -252,7 +252,8 @@ private:
   void open();                 // export the buffer; assign the channel id
   void noteHolder();           // the sending element, at the first put or attach
   void noteAnswered();         // a resolve request of this copy was answered
-  void releaseAttachHold();
+  void releaseRequestHold();
+  CkLocRec* holderRecord() const;
   void startDestroy(const CkCallback& cb, bool hold);
   void destroyCheck();
   void sendDestroyed(int pe, uint64_t token);   // an attach after the destroy: the sender learns of it
@@ -354,7 +355,7 @@ private:
   CkGroupID holder_mgr;     //   releases the element's hold even if this copy is gone
   bool holder_known;
   int unanswered;           // resolve requests this copy sent that have no answer yet
-  bool attach_held;         // attach() holds the element until they are all answered
+  bool request_held;        // the sending element is held until they are all answered
   // Teardown (destroy()).
   bool destroying;          // owner: destroy() called; the sender's detach (its closing ack) or a read awaited
   bool destroyed;           // owner: torn down; a sender's copy: told the owner destroyed the channel
