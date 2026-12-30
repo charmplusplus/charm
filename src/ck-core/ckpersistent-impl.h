@@ -245,6 +245,8 @@ struct CkPersistentObj {
   // negative balance is owed by the counter, or the region for a target
   // without one (stagedOwed). Kept apart per origin, so that messages of an
   // origin no destroy asked cannot make up for another's. Travels with the owner.
+  // An array's destruction erases its elements' positive balances
+  // (CkPersistentArrayGone).
   std::unordered_map<CkOriginRec, int64_t, CkOriginRecHash, CkOriginRecEq> msgBal;
   // Message mode: it stopped waiting for the origins of an array that was
   // destroyed (CkPersistentArrayGone, sendDetaches), so a late message is
@@ -310,6 +312,9 @@ bool CkPersistentMessageMode();
 // For tests: the bytes of the header of a put or get by message, which one
 // message's limit leaves room for, with 1 KiB more (M121).
 size_t CkPersistentMsgHeaderBytes();
+// For tests: the message balances (msgBal entries) of the records on the
+// calling PE (Message mode).
+size_t CkPersistentMsgBalancesHere();
 // For tests: called on the origin's PE once an origin object has answered an
 // owner's count request, with the object and the owner (CkTarget::ready is
 // then false for the owner's targets).

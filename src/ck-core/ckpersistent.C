@@ -3808,8 +3808,9 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
 // The array's destruction has reached this PE: no reply or acknowledgement
 // comes from its elements (CkPersistentElementDeleted detached their handles),
 // so destroys and arrivals of owners here stop waiting for them, and owners
-// forget the targets they made for them (and note the array, for its late
-// messages: noteOriginsGone). An owner waiting for an element's count
+// forget the targets they made for them and the balances of their messages
+// applied (and note the array, for its late messages: noteOriginsGone). An
+// owner waiting for an element's count
 // reply aborts.
 void CkPersistentArrayGone(CkArrayID aid) {
   if (g_exited.load(std::memory_order_relaxed)) return;
@@ -3834,6 +3835,14 @@ void CkPersistentArrayGone(CkArrayID aid) {
       }
     }
     if (erased) noteOriginsGone(po);
+    // Message mode: a positive balance of one of its elements counts messages
+    // applied here that no detach reply will report. A negative one counts
+    // messages a reply reported that are still on their way: a destroy waits
+    // for them, and their arrival clears it.
+    for (auto it = po->msgBal.begin(); it != po->msgBal.end();) {
+      if (it->second > 0 && inArray(it->first.origin)) it = po->msgBal.erase(it);
+      else ++it;
+    }
     // M120: a get through a target of that array whose region's destroy has not
     // reached the origin (an entry not ended) may be lost. One whose destroy did
     // is not checked: a destroy the program waited for waited for the get
@@ -4197,6 +4206,13 @@ CkPersistentMigrationCounts& CkPersistentMigrationCountsHere() { return pe().cou
 bool CkPersistentMessageMode() { return g_messages; }
 
 size_t CkPersistentMsgHeaderBytes() { return sizeof(DataHdr); }
+
+size_t CkPersistentMsgBalancesHere() {
+  if (!CkpvInitialized(persistentPe) || CkpvAccess(persistentPe) == nullptr) return 0;
+  size_t n = 0;
+  for (const auto& kv : pe().byInc) n += kv.second->msgBal.size();
+  return n;
+}
 
 void CkPersistentUseDeviceOpsForTest(const CmiDeviceOps* ops) {
 #if CMK_GPU

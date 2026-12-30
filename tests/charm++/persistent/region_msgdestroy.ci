@@ -56,20 +56,23 @@ mainmodule region_msgdestroy {
     entry void go();
   };
 
-  // origin_deleted, origin_deleted_migrated: DOwner[0] (PE 0, then PE 2 in
-  // the second) owns the region and counter; GOrigin[1] (PE 1) puts.
+  // origin_deleted, origin_deleted_migrated, origin_deleted_applied:
+  // DOwner[0] (PE 0, then PE 2 in the second, PE 2 and PE 1 in the third)
+  // owns the region and counter; GOrigin[1] (PE 1) puts.
   array [1D] DOwner {
     entry DOwner(CkArrayID a);
     entry void tear();
     entry void fired(CkDataMsg *m);
+    entry void dropOrigins();
+    entry void hop();
     entry void destroyed();
   };
 
   // array_gone_migrated, detach_gone_migrated, teardown_gone_migrated:
   // GOwner[0] (PE 0) owns regions R1 (its target for GOrigin[1], PE 1) and
   // R2, and migrates to the last PE (another process); in the other two
-  // modes through PE 2. GOrigin[1] is also the origin of origin_deleted and
-  // origin_deleted_migrated.
+  // modes through PE 2. GOrigin[1] is also the origin of origin_deleted,
+  // origin_deleted_migrated and origin_deleted_applied.
   array [1D] GOwner {
     entry GOwner(CkArrayID a);
     entry void tear();

@@ -86,6 +86,17 @@
  * The 4 messages, which PE 0 forwards after tear() returns, reach DOwner[0]
  * on PE 2 and are dropped there. Checked as origin_deleted.
  *
+ * origin_deleted_applied (+p3): as origin_deleted, but GOrigin[1]'s 4 puts
+ * are applied first: C's round fires, and DOwner[0]'s record keeps a balance
+ * of +4 for GOrigin[1], which its deletion never reports. Then Tally[1] and
+ * Tally[2] destroy A's branches on PEs 1 and 2 (GOrigin[1] deleted), and
+ * DOwner[0] destroys A's branch on PE 0 directly, which erases that balance
+ * (CkPersistentArrayGone; checked with CkPersistentMsgBalancesHere: 1
+ * before, 0 after). DOwner[0] then migrates to PE 2 and on to PE 1, and there
+ * destroys R and C, which wait for nothing (no origin record is left).
+ * Checked: 4 applied, none dropped, both destroy callbacks come, and no
+ * region, counter or destroy is left on PE 1 (CkPersistentLiveCount 0).
+ *
  * array_gone_migrated (+p4, two processes): GOwner[0] (PE 0) owns a region
  * R1 whose target GOrigin[1] (PE 1, array A) holds, and a region R2 that stays
  * live until the end. GOwner[0]'s tear() spins until GOrigin[1] has put 4
@@ -151,18 +162,20 @@ enum {
   ArrayGoneMigrated,
   DetachGoneMigrated,
   TeardownGoneMigrated,
+  OriginDeletedApplied,
   NModes
 };
 static const char* const modeNames[NModes] = {
     "counter_first",          "region_first",          "lost_count",          "origin_deleted",
     "origin_deleted_migrated", "counter_first_migrated", "origins_gone_migrated", "array_gone_migrated",
-    "detach_gone_migrated",   "teardown_gone_migrated"};
+    "detach_gone_migrated",   "teardown_gone_migrated", "origin_deleted_applied"};
 static bool goneModes() {
   return mode == ArrayGoneMigrated || mode == DetachGoneMigrated || mode == TeardownGoneMigrated;
 }
 static bool fifo = false;  // -fifo: the scheduler's queue is FIFO (no +randomized_msgq)
 static const int W_INTS = 16;
 static bool originDeletedModes() { return mode == OriginDeleted || mode == OriginDeletedMigrated; }
+static bool dOwnerModes() { return originDeletedModes() || mode == OriginDeletedApplied; }
 static std::atomic<int> putsIssued{0}, yReplied{0};
 // counter_first, region_first, goneModes, originDeletedModes: the handshake
 static std::atomic<int> taken{0}, tearSpins{0};
@@ -202,8 +215,8 @@ class Main : public CBase_Main {
     delete m;
     if (mode < 0)
       CkAbort("region_msgdestroy: give counter_first, region_first, counter_first_migrated, "
-              "origins_gone_migrated, lost_count, origin_deleted, origin_deleted_migrated, array_gone_migrated, "
-              "detach_gone_migrated or teardown_gone_migrated\n");
+              "origins_gone_migrated, lost_count, origin_deleted, origin_deleted_migrated, origin_deleted_applied, "
+              "array_gone_migrated, detach_gone_migrated or teardown_gone_migrated\n");
     if (!CkPersistentMessageMode()) CkAbort("region_msgdestroy: run it with +region_messages\n");
     mainProxy = thisProxy;
     if (goneModes()) {
@@ -215,7 +228,8 @@ class Main : public CBase_Main {
         return;
       }
     } else {
-      const bool three = mode == CounterFirstMigrated || mode == OriginsGoneMigrated || mode == OriginDeletedMigrated;
+      const bool three = mode == CounterFirstMigrated || mode == OriginsGoneMigrated ||
+                         mode == OriginDeletedMigrated || mode == OriginDeletedApplied;
       pes = mode == LostCount ? 4 : three ? 3 : 2;
       if (CkNumPes() < pes || CkNodeOf(pes - 1) != CkNodeOf(0)) {
         CkPrintf("region_msgdestroy: skipped: needs PEs 0 to %d in one process\nregion_msgdestroy: PASS\n", pes - 1);
@@ -233,7 +247,7 @@ class Main : public CBase_Main {
       CProxy_GOwner o = CProxy_GOwner::ckNew();
       o[0].insert(a.ckGetArrayID(), 0);
       o.doneInserting();
-    } else if (originDeletedModes()) {
+    } else if (dOwnerModes()) {
       CProxy_GOrigin a = CProxy_GOrigin::ckNew();
       a[1].insert(1);
       a.doneInserting();
@@ -280,7 +294,7 @@ class Main : public CBase_Main {
     CkPrintf("region_msgdestroy: applied %llu (to a destroying counter %llu) dropped %llu\n",
              (unsigned long long)v[kApplied], (unsigned long long)v[kToDestroying], (unsigned long long)v[kDropped]);
     const bool allDropped = goneModes() || originDeletedModes();
-    const uint64_t applied = mode == LostCount ? 6 : allDropped ? 0 : 2;
+    const uint64_t applied = mode == LostCount ? 6 : mode == OriginDeletedApplied ? G_PUTS : allDropped ? 0 : 2;
     const uint64_t dropped = allDropped ? G_PUTS : 0;
     if (v[kApplied] != applied || v[kDropped] != dropped) CkAbort("region_msgdestroy: FAIL: message counts\n");
     if ((mode == CounterFirst || mode == RegionFirst || mode == CounterFirstMigrated) && fifo && v[kToDestroying] < 1)
@@ -299,11 +313,11 @@ class Tally : public CBase_Tally {
     uint64_t v[kN] = {c.msgApplied, c.msgDropped, c.msgToDestroying};
     contribute(sizeof(v), v, CkReduction::sum_ulong_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
-  // detach_gone_migrated, teardown_gone_migrated, originDeletedModes: the
-  // array's destruction reaches this PE (2, or 1) first. On PE 1 it deletes
-  // GOrigin[1]; in originDeletedModes all its puts were sent before.
+  // detach_gone_migrated, teardown_gone_migrated, dOwnerModes: the array's
+  // destruction reaches this PE (2, or 1) first. On PE 1 it deletes
+  // GOrigin[1]; in dOwnerModes all its puts were sent before.
   void killArray(CkArrayID a) {
-    if (originDeletedModes() && CkMyPe() == 1 && CkPersistentMigrationCountsHere().msgSent != (uint64_t)G_PUTS)
+    if (dOwnerModes() && CkMyPe() == 1 && CkPersistentMigrationCountsHere().msgSent != (uint64_t)G_PUTS)
       CkAbort("region_msgdestroy %s: FAIL: GOrigin[1] is deleted before its %d puts were sent\n", modeNames[mode],
               G_PUTS);
     CProxy_CkArray(a).ckLocalBranch()->ckDestroy();
@@ -508,7 +522,7 @@ class Y : public CBase_Y {
   }
 };
 
-/* origin_deleted, origin_deleted_migrated */
+/* origin_deleted, origin_deleted_migrated, origin_deleted_applied */
 
 static std::atomic<int> destroysCalled{0};  // origin_deleted_migrated: on PE 2
 
@@ -525,7 +539,7 @@ class DOwner : public CBase_DOwner {
     reg.addPiece(0, W_INTS * sizeof(int));
     C = CkCounter(G_PUTS, CkCallback(CkIndex_DOwner::fired(NULL), thisProxy[thisIndex]));
     origins[1].take(reg.target(0, C, CkOrigin(origins[1])));
-    thisProxy[thisIndex].tear();
+    if (mode != OriginDeletedApplied) thisProxy[thisIndex].tear();  // there: after the round (fired)
   }
   DOwner(CkMigrateMessage*) {}
   void pup(PUP::er& p) override {
@@ -563,8 +577,39 @@ class DOwner : public CBase_DOwner {
     ckMigrate(2);  // the element has left
     spinUntil(destroysCalled, 1, "DOwner[0]'s destroys on PE 2");
   }
+  // origin_deleted_applied, on PE 0 once C's round has fired (the 4 puts
+  // applied): A's destruction reaches PEs 1 and 2 first (GOrigin[1] is
+  // deleted), then this PE, which erases GOrigin[1]'s balance of +4
+  void dropOrigins() {
+    if (CkPersistentMigrationCountsHere().msgApplied != (uint64_t)G_PUTS)
+      CkAbort("region_msgdestroy %s: FAIL: C fired with %llu puts applied\n", modeNames[mode],
+              (unsigned long long)CkPersistentMigrationCountsHere().msgApplied);
+    tally[1].killArray(aid);  // deletes GOrigin[1]
+    tally[2].killArray(aid);
+    spinUntil(goneEarly, 2, "A's destruction on PEs 1 and 2");
+    const size_t before = CkPersistentMsgBalancesHere();
+    CProxy_CkArray(aid).ckLocalBranch()->ckDestroy();
+    const size_t after = CkPersistentMsgBalancesHere();
+    if (before != 1 || after != 0)
+      CkAbort("region_msgdestroy %s: FAIL: message balances on PE 0: %zu before A's destruction there, %zu after "
+              "(want 1, 0)\n", modeNames[mode], before, after);
+    ckMigrate(2);  // the element has left
+  }
+  // origin_deleted_applied, on PE 2: on to PE 1
+  void hop() { ckMigrate(1); }
   void ckJustMigrated() override {
     ArrayElement::ckJustMigrated();
+    if (mode == OriginDeletedApplied) {
+      if (CkMyPe() == 2) {
+        thisProxy[thisIndex].hop();
+        return;
+      }
+      if (CkMyPe() != 1 || CkPersistentMsgBalancesHere() != 0)
+        CkAbort("region_msgdestroy %s: FAIL: DOwner[0] on PE %d with %zu message balances\n", modeNames[mode],
+                CkMyPe(), CkPersistentMsgBalancesHere());
+      destroyBoth();  // no origin record: R's destroy waits for no reply
+      return;
+    }
     if (mode != OriginDeletedMigrated || CkMyPe() != 2)
       CkAbort("region_msgdestroy %s: FAIL: DOwner[0] migrated to PE %d\n", modeNames[mode], CkMyPe());
     destroyBoth();  // A is gone here: R's destroy sends GOrigin[1] no detach
@@ -580,12 +625,19 @@ class DOwner : public CBase_DOwner {
   }
   void fired(CkDataMsg* m) {
     delete m;
+    if (mode == OriginDeletedApplied) {
+      thisProxy[thisIndex].dropOrigins();
+      return;
+    }
     CkAbort("region_msgdestroy %s: FAIL: C's round fired: a put of the deleted origin was applied\n",
             modeNames[mode]);
   }
   void destroyed() {
     if (++destroys < 2) return;
     if (mode == OriginDeletedMigrated) CProxy_CkArray(aid)[0].ckDestroy();  // A's last branch
+    if (mode == OriginDeletedApplied && CkPersistentLiveCount() != 0)
+      CkAbort("region_msgdestroy %s: FAIL: %d regions, counters or destroys left on PE %d\n", modeNames[mode],
+              CkPersistentLiveCount(), CkMyPe());
     mainProxy.done();
   }
 };
@@ -682,9 +734,10 @@ class GOrigin : public CBase_GOrigin {
   GOrigin(CkMigrateMessage*) {}
   void pup(PUP::er& p) override { p | done; }
   // puts while its owner's tear() spins, so their messages queue behind it
+  // (origin_deleted_applied: at once)
   void take(CkTarget t) {
     taken.store(1, std::memory_order_release);
-    spinUntil(tearSpins, 1, "GOwner[0]'s tear");
+    if (mode != OriginDeletedApplied) spinUntil(tearSpins, 1, "GOwner[0]'s tear");
     int buf[W_INTS];
     for (int k = 0; k < W_INTS; k++) buf[k] = k;
     for (int i = 0; i < G_PUTS; i++)

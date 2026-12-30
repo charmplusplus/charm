@@ -1522,7 +1522,12 @@ their `.local` or `.done` fired, so its messages still in flight are applied
 if they come before the region's Converse destroy begins and dropped at the
 owner, wherever it has migrated, if they come later (`dataLate`; tests `region_msgdestroy
 origin_deleted`, and `origin_deleted_migrated`, where the owner migrates
-between the origin's deletion and the destroy).
+between the origin's deletion and the destroy). Where the array's
+destruction reaches the owner's PE, `CkPersistentArrayGone` erases its
+elements' positive balances, messages applied that no reply will report, so
+they do not travel with every later migration of the owner; a negative one
+stays, since the messages it owes are on their way and their arrival clears
+it (test `region_msgdestroy origin_deleted_applied`).
 A message applied here
 adds its contribution to the counter's `expected` (`handleOwnerData`), since
 `CmiCounterLanded` counts the contribution `CmiCounterContribute` made; both
