@@ -20,6 +20,8 @@
  *      (flat % CkNumPes()); each inserted element must be created on that PE
  *      and have a homePe that names a PE, and step 4 messages every element
  *      by index from PE 0 instead of broadcasting;
+ *      cases marked BOUNDS insert flat indices 0..4 into an array that has bounds
+ *      (setBounds) and no end, whose homes must be RRMap's hash;
  *   2a. (cases marked SHARE) a second 2D array of 4x4 elements is created
  *      with the same map group, and every element of the first array checks
  *      that its homePe has not changed;
@@ -71,8 +73,9 @@ static const char* mapNames[] = {"RRMap",   "DefaultArrayMap", "FastArrayMap",
 
 // INSERT: insert five elements past the initial range (step 2); INSERTPE: the
 // same with an explicit PE. SHARE: check homePe after a second array registers
-// with the same map group (step 2a).
-enum CaseMode { PLAIN = 0, INSERT = 1, SHARE = 2, INSERTPE = 3 };
+// with the same map group (step 2a). BOUNDS: as INSERT, into an array with bounds
+// and no end.
+enum CaseMode { PLAIN = 0, INSERT = 1, SHARE = 2, INSERTPE = 3, BOUNDS = 4 };
 
 struct arraymaps_case
 {
@@ -96,6 +99,7 @@ struct arraymaps_case
 #define D1E 1, INSERTPE, 37, 1, 1
 #define D2E 2, INSERTPE, 5, 7, 1
 #define D3E 3, INSERTPE, 3, 4, 5
+#define D2B 2, BOUNDS, 0, 7, 1
 static const arraymaps_case cases[] = {
     {RR, D1}, {RR, D2}, {RR, D3},
     {DEFAULT, D1}, {DEFAULT, D2}, {DEFAULT, D3},
@@ -111,6 +115,7 @@ static const arraymaps_case cases[] = {
     {PROP, D1P}, {PROP, D2}, {PROP, D3}, {PROP, D2I}, {PROP, D3I}, {PROP, D1E},
     // PropMap arrays created empty, inserted into with a PE.
     {PROP, 2, INSERTPE, 0, 7, 1}, {PROP, 1, INSERTPE, 0, 1, 1},
+    {RR, D2B}, {DEFAULT, D2B}, {FAST, D2B}, {HILBERT, D2B},
     {CLD, D1}, {CLD, D2}, {CLD, D3},
     {CONFIGRR, D1},
     {FILE1D, D1P}, {FILE1D, D1E},
@@ -151,7 +156,10 @@ static int initialCount(int c)
   for (int d = 0; d < cases[c].dims; d++) n *= cases[c].ext[d];
   return n;
 }
-static bool inserts(int c) { return cases[c].mode == INSERT || cases[c].mode == INSERTPE; }
+static bool inserts(int c)
+{
+  return cases[c].mode == INSERT || cases[c].mode == INSERTPE || cases[c].mode == BOUNDS;
+}
 // Inserted with an explicit PE: INSERTPE cases, and CldMap, which names no PE.
 static bool insertsWithPe(int c)
 {
@@ -200,6 +208,11 @@ void arraymaps_elt<CBase>::checkPlacement(bool initial)
   if (file && !initial && home != hashed)
     CkAbort("arraymaps: %s %dD element %d: homePe %d, expected %d\n",
             arraymaps_mapName(caseId), arraymaps_dims(caseId), flat, home, hashed);
+  // RRMap's hash, which these maps use when the array has no end.
+  const int rrHash = (int)((this->thisIndexMax.hash() + 739) % 1280107 % CkNumPes());
+  if (cases[caseId].mode == BOUNDS && home != rrHash)
+    CkAbort("arraymaps: %s %dD element %d, bounds only: homePe %d, expected %d\n",
+            arraymaps_mapName(caseId), arraymaps_dims(caseId), flat, home, rrHash);
   if (arraymaps_checkHome(caseId, initial))
   {
     if (home != CkMyPe())
@@ -393,6 +406,7 @@ void arraymaps_driver::startCase(void)
                             (short)x[5]);
   }
   // Inserted indices extend the first dimension.
+  if (c.mode == BOUNDS) opts = CkArrayOptions();
   if (inserts(caseId))
   {
     if (c.dims == 1) opts.setBounds(x[0] + NINSERT);

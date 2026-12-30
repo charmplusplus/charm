@@ -473,6 +473,7 @@ private:
   CkArrayIndex maxIndex;
   uint64_t products[2 * CK_ARRAYINDEX_MAXLEN];
   bool productsInit;
+  int numArrays = 0;
 
 public:
   RRMap(void)
@@ -502,6 +503,13 @@ public:
       }
     }
   }  // End of indexInit
+
+  int registerArray(const CkArrayIndex& numElements, CkArrayID aid)
+  {
+    const int idx = numArrays++;
+    if (numElements.dimension == 0) dynamicIns[idx] = true;
+    return idx;
+  }
 
   int procNum(int arrayHdl, const CkArrayIndex& i)
   {
@@ -553,6 +561,7 @@ public:
     CkArrayMap::pup(p);
     p | maxIndex;
     p | productsInit;
+    p | numArrays;
     PUParray(p, products, 2 * CK_ARRAYINDEX_MAXLEN);
   }
 };
@@ -4430,8 +4439,9 @@ void CkLocationRescaleReset()
   CKLOCMGR_LOOP(mgr->rescaleReset(););
 }
 
-// Up to 64 indices spread evenly over the extent, the last one included: a block
-// map's answers for the elements on PE 0 can be right when others are wrong.
+// Up to 64 indices spread over the extent, the last one included: a block map's
+// answers for the elements on PE 0 can be right when others are wrong. Their
+// distances vary: a cyclic map's answers for the multiples of one stride can agree.
 void CkLocMgr::rescaleHomes(std::vector<int>& homes, size_t* next)
 {
   if (!compressor) return;  // hashed homes do not depend on the map
@@ -4443,6 +4453,7 @@ void CkLocMgr::rescaleHomes(std::vector<int>& homes, size_t* next)
   for (CmiUInt8 i = 0; i < n; i++)
   {
     CmiUInt8 at = n > 1 ? i * (size - 1) / (n - 1) : 0;
+    if (i + 1 < n) at += i * i % ((i + 1) * (size - 1) / (n - 1) - at);
     CkArrayIndex idx = bounds;
     for (int d = bounds.dimension - 1; d >= 0; d--)
     {
