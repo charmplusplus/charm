@@ -14,7 +14,6 @@
 #else
 #include "searchEngine.decl.h"
 #endif
-#include "cmipool.h"
 
 #define SIZEINT  sizeof(size_t)
 #define MAXSTACKSIZE 409600
@@ -326,14 +325,6 @@ public:
     }
 };
 
-#ifdef USE_CMIPOOL
-#define mymalloc  CmiPoolAlloc
-#define myfree    CmiPoolFree
-#else
-#define mymalloc  malloc
-#define myfree    free
-#endif
-
 #ifdef SE_FIXED_STATE
 class StateStack {
    char* mystack;
@@ -345,7 +336,7 @@ class StateStack {
        while(cur - mystack + size >maxsize)
            maxsize *= 2;
        //CkPrintf("maxsize=%d, top=%d, top=%d\n", maxsize, cursize() + size + SIZEINT,  cursize());
-       char* newstack = (char*)mymalloc(maxsize);
+       char* newstack = (char*)malloc(maxsize);
        memcpy(newstack, mystack, cursize());
        cur = newstack + cursize();
        free_stack();
@@ -359,7 +350,7 @@ public:
    }                        
    inline void set(int size) {
        maxsize = size;
-       mystack = cur = (char*)mymalloc(maxsize);
+       mystack = cur = (char*)malloc(maxsize);
    }
    inline void set(SearchNodeMsg *m) {
        mystack = m->objectDump;
@@ -372,7 +363,7 @@ public:
        delete msg;
    }
    inline void free_stack() {
-       if(!msgstack) myfree(mystack);
+       if(!msgstack) free(mystack);
    }
    inline int empty() const {  return cur == mystack; }
    inline char *top() const { return cur; }
@@ -410,7 +401,7 @@ class StateStack {
        while(cur - mystack + size + SIZEINT >maxsize)
            maxsize *= 2;
        //CkPrintf("State stack expand: maxsize=%d, top=%d, top=%d\n", maxsize, cursize() + size + SIZEINT,  cursize());
-       char* newstack = (char*)mymalloc(maxsize);
+       char* newstack = (char*)malloc(maxsize);
        memcpy(newstack, mystack, cursize());
        cur = newstack + cursize();
        free_stack();
@@ -425,7 +416,7 @@ public:
     }                        
    inline void set(int size) {
      maxsize = size;
-     mystack = cur = (char*)mymalloc(maxsize);
+     mystack = cur = (char*)malloc(maxsize);
    }
    inline void set(SearchNodeMsg *m) {
      mystack = m->objectDump;
@@ -438,7 +429,7 @@ public:
         delete msg;
    }
    inline void free_stack() {
-       if(!msgstack) myfree(mystack);
+       if(!msgstack) free(mystack);
    }
    inline char* push(int size)
    {
