@@ -1,0 +1,29 @@
+mainmodule ckpt_groupid {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Maker makers;
+
+  mainchare [migratable] Main {
+    entry Main(CkArgMsg *m);
+    entry void made(CkGroupID gid, CkGroupID nid, int value);
+    entry void destroy();
+    entry void write();
+    entry void written();
+    entry void check();
+    entry [reductiontarget] void checked();
+  };
+  // Creates groups and nodegroups from its PE.
+  group [migratable] Maker {
+    entry Maker();
+    entry void make(int firstValue);
+  };
+  group [migratable] G {
+    entry G(int value);
+    entry void check(int expected);
+    entry void destroy();
+  };
+  nodegroup [migratable] N {
+    entry N(int value);
+    entry [exclusive] void check(int expected);
+    entry void destroy();
+  };
+};
