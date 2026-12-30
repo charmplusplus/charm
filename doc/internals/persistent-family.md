@@ -1528,7 +1528,9 @@ adds its contribution to the counter's `expected` (`handleOwnerData`), since
 `CmiCounterLanded` counts the contribution `CmiCounterContribute` made; both
 start again at 0 at the owner's arrival (`expected` is not packed, and
 `CmiCounterCreateFrom` starts the landed count at 0), so the landed count is
-compared with what is owed as in direct mode.
+compared with what is owed as in direct mode (test `region_async
+-local-get-msgs`: a counter with messages applied waits at its destroy for a
+`.local` get).
 
 **A counter destroyed before its region.** The manual allows destroying a
 region and its counter in either order without waiting. Converse completes a

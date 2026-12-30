@@ -59,5 +59,8 @@ mainmodule region_async {
     entry void gotLateLocal(CkDataMsg *m);
     entry void gotGone();
     entry void getGone(CkArrayID d);
+    entry void afterSignals();
+    entry void checkHeld();
+    entry void mineDone();
   };
 };

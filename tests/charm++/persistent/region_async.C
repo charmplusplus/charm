@@ -84,6 +84,20 @@
  * as its array is destroyed: the deletion stops that destroy waiting for the
  * reply it drops, so the destroy completes (its callback, checked) and the run
  * reaches quiescence; the counter never fires.
+ * -local-get-msgs (layout of -delete-origin-get, nothing deleted): O[0]
+ * makes a counter `mine` (of kSig + 2, so it never fires) and a counter-only
+ * target of it for itself, signals itself kSig times through it, and once
+ * those are applied (kSig contributions, each counted in mine's expected)
+ * gets from D[0] with .local(&mine) while Tally's branch keeps PE 2 busy,
+ * then destroys mine. The destroy's detach to O[0] itself is handled at once;
+ * once its reply, a Converse message to PE 1, is handled, mine's destroy
+ * compares its landed count (kSig) with expected kSig + 1 .local issued and
+ * waits (localHeld rises by 1). O[0]'s checkHeld waits for that (sending
+ * itself again), then releases PE 2, and the get's reply lands; mine's
+ * destroy callback checks that the reply came first. Checked after
+ * quiescence: nothing dropped, one reply received. Without the expected
+ * count of applied messages the destroy completes before the get's reply
+ * and its callback aborts.
  * -destroy-get (PEs 0 and 1 in one process): Tally's branch keeps PE 0 busy
  * (D[0] is neither deleted nor answering, so O[0] hears nothing of its
  * region's destroy) while O[0] on PE 1 gets through the target and destroys
@@ -120,17 +134,19 @@
 /*readonly*/ int noStop;
 /*readonly*/ int prio;
 /*readonly*/ int delKind;  // -delete 0, -delete-get 1, -reinsert 2, -delete-origin-get 3, -destroy-get 4,
-                          // -gone-get 5, -reinsert-get 6, -delete-origin-get-local 7
+                          // -gone-get 5, -reinsert-get 6, -delete-origin-get-local 7, -local-get-msgs 8
 
 static const int W = 64;  // ints per piece
 static const int K = 8;   // -delete: puts into the deleted owner
+static const int kSig = 3;  // -local-get-msgs: signals O[0] sends itself through mine's target
 static std::atomic<int> putsIssued{0}, ownerHeld{0}, newOwner{0}, originGone{0};
 
 static int f(int j, int i, int r, int k) { return j * 1000003 + i * 1009 + r * 31 + k; }
 static int g(int i, int r, int k) { return i * 7919 + r * 104729 + k; }
 static int nextPe() { return (CkMyPe() + 1) % CkNumPes(); }
 static bool byBalancer() { return lbAsync || noStop; }  // -lbasync, -nostop: the balancer migrates
-static bool originGet() { return delKind == 3 || delKind == 7; }  // -delete-origin-get, -delete-origin-get-local
+// -delete-origin-get, -delete-origin-get-local, -local-get-msgs: O[0] on PE 1 gets from D[0] on PE 2
+static bool originGet() { return delKind == 3 || delKind == 7 || delKind == 8; }
 
 // The counts Main checks, in this order.
 enum {
@@ -187,6 +203,7 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[a], "-delete-get")) deleteMode = true, delKind = 1;
       else if (!strcmp(m->argv[a], "-delete-origin-get")) deleteMode = true, delKind = 3;
       else if (!strcmp(m->argv[a], "-delete-origin-get-local")) deleteMode = true, delKind = 7;
+      else if (!strcmp(m->argv[a], "-local-get-msgs")) deleteMode = true, delKind = 8;
       else if (!strcmp(m->argv[a], "-reinsert")) deleteMode = true, delKind = 2;
       else if (!strcmp(m->argv[a], "-reinsert-get")) deleteMode = true, delKind = 6;
       else if (!strcmp(m->argv[a], "-destroy-get")) deleteMode = true, delKind = 4;
@@ -260,7 +277,14 @@ class Main : public CBase_Main {
       CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
       return;
     }
-    if (originGet()) {
+    if (delKind == 8) {
+      const uint64_t replies = v[kReplies] - ringReplies;
+      CkPrintf("region_async: -local-get-msgs: dropped %llu, replies received %llu\n",
+               (unsigned long long)v[kDropped], (unsigned long long)replies);
+      if (v[kDropped] != 0 || replies != 1)
+        CkAbort("region_async: FAIL: -local-get-msgs: dropped %llu, replies %llu (want 0, 1)\n",
+                (unsigned long long)v[kDropped], (unsigned long long)replies);
+    } else if (originGet()) {
       const uint64_t replies = v[kReplies] - ringReplies;
       CkPrintf("region_async: %s: dropped %llu, replies received %llu%s\n",
                delKind == 7 ? "-delete-origin-get-local" : "-delete-origin-get", (unsigned long long)v[kDropped],
@@ -554,7 +578,9 @@ class E : public CBase_E {
 class O : public CBase_O {
   CkTarget t;
   int got[W];
-  CkCounter mine;  // -delete-origin-get-local: the get's .local
+  CkCounter mine;  // -delete-origin-get-local, -local-get-msgs: the get's .local
+  CkTarget self;   // -local-get-msgs: mine's counter-only target, O[0] its own origin
+  uint64_t appliedBase = 0, heldBase = 0, repliesBase = 0;  // -local-get-msgs: this PE's counts before
 
  public:
   O() {}
@@ -562,7 +588,41 @@ class O : public CBase_O {
   // -delete-origin-get-local: its array is destroyed with the get's reply
   // not yet come; the deletion has dropped the get, so the destroy completes
   ~O() {
-    if (mine.valid()) mine.destroy(CkCallback(CkIndex_Main::mineDestroyed(), mainProxy));
+    if (delKind == 7 && mine.valid()) mine.destroy(CkCallback(CkIndex_Main::mineDestroyed(), mainProxy));
+  }
+  // -local-get-msgs: once the kSig signals are applied here, the get, held on
+  // D[0]'s PE until checkHeld, and mine's destroy
+  void afterSignals() {
+    if (CkPersistentMigrationCountsHere().msgApplied - appliedBase < (uint64_t)kSig) {
+      thisProxy[thisIndex].afterSignals();
+      return;
+    }
+    tally[2].spinGet();
+    while (ownerHeld.load(std::memory_order_acquire) == 0) {
+    }
+    const CkPersistentMigrationCounts& k = CkPersistentMigrationCountsHere();
+    heldBase = k.localHeld;
+    repliesBase = k.msgReplies;
+    CkGet(got, sizeof(got), t, CkPutOpts().local(&mine));
+    mine.destroy(CkCallback(CkIndex_O::mineDone(), thisProxy[thisIndex]));
+    thisProxy[thisIndex].checkHeld();
+  }
+  // once mine's destroy waits for the get (localHeld), releases D[0]'s PE
+  void checkHeld() {
+    const uint64_t held = CkPersistentMigrationCountsHere().localHeld - heldBase;
+    if (held == 0) {  // the destroy's reply not yet handled
+      thisProxy[thisIndex].checkHeld();
+      return;
+    }
+    if (held != 1)
+      CkAbort("region_async: FAIL: -local-get-msgs: %llu counter destroys waited for .local transfers (want 1)\n",
+              (unsigned long long)held);
+    originGone.store(1, std::memory_order_release);  // the get is answered
+  }
+  void mineDone() {
+    if (CkPersistentMigrationCountsHere().msgReplies - repliesBase != 1)
+      CkAbort("region_async: FAIL: -local-get-msgs: mine's destroy completed before the get's reply\n");
+    mainProxy.deletedDone();
   }
   void gotLate() { CkAbort("region_async: FAIL: -delete-origin-get: the get completed at a deleted origin\n"); }
   void gotLateLocal(CkDataMsg* m) {
@@ -585,6 +645,14 @@ class O : public CBase_O {
   // D[0] is made (Tally::reinsert), then puts (-delete-get: gets).
   void takeTarget(CkTarget target, CkArrayID d) {
     t = target;
+    if (delKind == 8) {  // kSig messages applied to mine, then a .local get
+      mine = CkCounter(kSig + 2);
+      self = mine.target(CkOrigin(thisProxy[thisIndex]));
+      appliedBase = CkPersistentMigrationCountsHere().msgApplied;
+      for (int i = 0; i < kSig; i++) CkSignal(self);
+      thisProxy[thisIndex].afterSignals();
+      return;
+    }
     if (originGet()) {  // a get in flight as O's array is destroyed
       if (delKind == 7) mine = CkCounter(1, CkCallback(CkIndex_O::gotLateLocal(NULL), thisProxy[thisIndex]));
       tally[2].spinGet();

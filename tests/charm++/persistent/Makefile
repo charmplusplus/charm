@@ -337,7 +337,10 @@ endif
 #                             flight while the owner migrates
 #   region_sdag priority, region_async -reinsert with +region_messages:
 #                             puts at their action's priority, a put to a
-#                             re-inserted owner; the refusals of M120 (a get
+#                             re-inserted owner; region_async -local-get-msgs:
+#                             a counter's destroy waits for a .local get when
+#                             messages were applied to the counter; the
+#                             refusals of M120 (a get
 #                             that cannot be answered) and M94 (a device
 #                             region of an array element), and its companion
 #                             (a group's device region is not refused); a
@@ -414,6 +417,7 @@ ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origin_deleted_migrated -fifo +region_messages )
 	$(call run, ./region_sdag +p4 priority $(MSGOPT) )
 	$(call run, ./region_async +p2 -reinsert +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -local-get-msgs +region_messages )
 	$(call expect_abort,region_async,-delete-get,deleted before the get reached it (+region_messages) \[combo M120\],+region_messages)
 	$(call expect_abort,region_async,-destroy-get,whose array was destroyed before the get completed (+region_messages) \[combo M120\],+region_messages)
 	$(call expect_abort,region_async,-reinsert-get,$(REINSERT_GET_MSG),+region_messages)
@@ -594,6 +598,7 @@ ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origin_deleted_migrated +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -delete-origin-get +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -delete-origin-get-local +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -local-get-msgs +region_messages +randomized_msgq )
 	$(call expect_abort,region_errors,msg_too_big,$(SIZE_MSG),+region_messages)
 	$(call expect_abort,region_errors,msg_too_big_get,$(SIZE_MSG),+region_messages)
 endif
