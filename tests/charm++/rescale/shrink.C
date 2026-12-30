@@ -104,7 +104,8 @@
  * join, with at most one line of output per second.
  *
  * -stalemap, with a process that joins: CountMap does not compute the number of
- * PEs again on the PEs that stay. The PE that joins must abort.
+ * PEs again on the PEs that stay. The PE that joins must abort, for an index of
+ * an array of 400 without elements, whose first 80 homes are right.
  *
  * -early: Main sends a message to an Extra that it inserts only after the
  * second load balancing step. The first request must be postponed until then,
@@ -152,6 +153,7 @@ static const int MORE_LATES = 3;
 static const int TWINS = 7;
 static const int SLOTS = 40;  // indices of Slots
 static const int ROWS = 2, COLUMNS = 4;  // of the Grid
+static const int WIDE = 400;             // -stalemap: bounds of the array it is about
 
 static const char *stepDir = nullptr;  // PE 0: -ckptstep, -ckptlate
 
@@ -364,6 +366,17 @@ public:
     opts.setBounds(SLOTS).setStart(CkArrayIndex1D(SLOTS)).setEnd(CkArrayIndex1D(SLOTS));  // none is created yet
     slots = CProxy_Slot::ckNew(opts);
     demands = CProxy_Demand::ckNew(DEMANDS);
+    // Arrays that stay empty, with no end, so that PE 0 asks for no home before a rescale.
+    CkArrayOptions noEnd;
+    noEnd.setBounds(ROWS, COLUMNS);
+    CProxy_Counted(CProxy_Counted::ckNew(noEnd)).doneInserting();
+    noEnd.setMap(CProxy_FastArrayMap::ckNew());
+    CProxy_Counted(CProxy_Counted::ckNew(noEnd)).doneInserting();
+    if (staleMap) {
+      CkArrayOptions wide;
+      wide.setBounds(WIDE).setMap(CProxy_CountMap::ckNew());
+      CProxy_Slot(CProxy_Slot::ckNew(wide)).doneInserting();
+    }
     CkArrayOptions counted(ROWS, COLUMNS);
     counted.setMap(CProxy_CountMap::ckNew());
     grid = CProxy_Grid::ckNew(counted);
@@ -883,6 +896,7 @@ public:
   CountMap() {}
   CountMap(CkMigrateMessage *m) : CBase_CountMap(m) {}
   int procNum(int, const CkArrayIndex &idx) override {
+    if (idx.dimension == 1) return idx.data()[0] * pes / WIDE;
     return (idx.data()[0] * COLUMNS + idx.data()[1]) * pes / (ROWS * COLUMNS);
   }
   void rescaleReset() override {

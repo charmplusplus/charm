@@ -687,6 +687,7 @@ public:
     int idx = amaps.size();
     amaps.resize(idx + 1);
     amaps[idx] = new arrayMapInfo(numElements);
+    if (numElements.dimension == 0) dynamicIns[idx] = true;  // for RRMap::procNum
     return idx;
   }
 
@@ -702,7 +703,6 @@ public:
     auto& info = amaps[arrayHdl];
     if (info->_nelems.dimension == 0)
     {
-      dynamicIns[arrayHdl] = true;
       return RRMap::procNum(arrayHdl, i);
     }
 
@@ -4415,7 +4415,7 @@ void CkLocationRescaleReset()
     // index's new home cannot trace to the index.
     ck::objid::indexTable().forgetAll();
   }
-  // By number: a map's rescaleReset() may create a group.
+  // By number, so that the loop does not depend on what a map's rescaleReset() does.
   const size_t numGroups = CkpvAccess(_groupIDTable)->size();
   for (size_t g = 0; g < numGroups; g++)
   {
@@ -4428,7 +4428,7 @@ void CkLocationRescaleReset()
 
 // Up to 64 indices spread evenly over the extent, the last one included: a block
 // map's answers for the elements on PE 0 can be right when others are wrong.
-void CkLocMgr::rescaleCompareHomes(PUP::er& p)
+void CkLocMgr::rescaleHomes(std::vector<int>& homes, size_t* next)
 {
   if (!compressor) return;  // hashed homes do not depend on the map
   const bool shorts = bounds.dimension > 3;
@@ -4449,21 +4449,31 @@ void CkLocMgr::rescaleCompareHomes(PUP::er& p)
       at /= extent(d);
     }
     const int mine = homePe(idx);
-    int home = mine;
-    p | home;
+    if (next == nullptr)
+    {
+      homes.push_back(mine);
+      continue;
+    }
+    const int home = homes.at((*next)++);
     if (home != mine)
       CkAbort("Rescale: PE %d has joined, and its array map %s gives index %s the home PE %d, "
               "but PE 0's gives PE %d. A map that keeps the number of PEs, or something computed "
-              "from it, must compute it again in rescaleReset() (manual, \"Array Map\") "
-              "[combo P26]\n",
+              "from it, must compute it again in rescaleReset(), and its pup must restore the "
+              "rest of its state on the new PE (manual, \"Array Map\") [combo P26]\n",
               CkMyPe(), _chareTable[CkpvAccess(_groupTable)->find(mapID).getcIdx()]->name,
               idx2str(idx), mine, home);
   }
 }
 
-void CkLocationRescaleCompareHomes(PUP::er& p)
+void CkLocationRescaleGetHomes(std::vector<int>& homes)
 {
-  CKLOCMGR_LOOP(mgr->rescaleCompareHomes(p););
+  CKLOCMGR_LOOP(mgr->rescaleHomes(homes, nullptr););
+}
+
+void CkLocationRescaleCheckHomes(std::vector<int>& homes)
+{
+  size_t next = 0;
+  CKLOCMGR_LOOP(mgr->rescaleHomes(homes, &next););
 }
 
 // Life tags (section 3.5): unique per creation in the run, so the home can tell a

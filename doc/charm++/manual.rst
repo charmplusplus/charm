@@ -7850,7 +7850,9 @@ procNum must return the same PE for an index on every PE. A map that calls
 PEs, needs nothing more when the program is rescaled (section
 :numref:`sec:shrinkexpand`). A map that keeps the number in a member, or a table
 computed from it, must compute it again in ``rescaleReset()``, which the
-runtime calls on every PE that stays, also for a map that no array uses yet:
+runtime calls on every PE that stays, also for a map that no array uses yet.
+``rescaleReset()`` computes only the map's own data; it must not create a
+group or an array:
 
 .. code-block:: c++
 
@@ -7873,8 +7875,10 @@ Without it, the PEs disagree about where elements are after PEs were added.
 A PE that joins compares the answers of its maps with those of PE 0, for up
 to 64 indices spread evenly over the bounds of each array (its size, or what
 ``setBounds`` gives), and aborts when one differs. So a map can be asked for
-any index within the bounds, also one whose element was never created. A map
-that no array uses yet is not compared.
+any index within the bounds, also one whose element was never created. Not
+compared are a map that no array uses yet, and a map used only by arrays
+without bounds. Create such a map after the rescale if it has no
+``rescaleReset()``.
 
 Once you’ve instantiated a custom map object, you can use it to control
 the location of a new array’s elements using the setMap method of the

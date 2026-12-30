@@ -113,8 +113,8 @@ static const arraymaps_case cases[] = {
     {PROP, 2, INSERTPE, 0, 7, 1}, {PROP, 1, INSERTPE, 0, 1, 1},
     {CLD, D1}, {CLD, D2}, {CLD, D3},
     {CONFIGRR, D1},
-    {FILE1D, D1P},
-    {READFILE, D1P}, {READFILE, D2}, {READFILE, D3},
+    {FILE1D, D1P}, {FILE1D, D1E},
+    {READFILE, D1P}, {READFILE, D2}, {READFILE, D3}, {READFILE, D1E},
 };
 static const int nCases = sizeof(cases) / sizeof(cases[0]);
 
@@ -194,6 +194,12 @@ void arraymaps_elt<CBase>::checkPlacement(bool initial)
   if (home < 0 || home >= CkNumPes())
     CkAbort("arraymaps: %s %dD element %d: homePe %d is not a PE\n",
             arraymaps_mapName(caseId), arraymaps_dims(caseId), flat, home);
+  // An index past the end of a map's file has a hashed home.
+  const bool file = cases[caseId].map == FILE1D || cases[caseId].map == READFILE;
+  const int hashed = (int)(this->thisIndexMax.hash() % (CkHashCode)CkNumPes());
+  if (file && !initial && home != hashed)
+    CkAbort("arraymaps: %s %dD element %d: homePe %d, expected %d\n",
+            arraymaps_mapName(caseId), arraymaps_dims(caseId), flat, home, hashed);
   if (arraymaps_checkHome(caseId, initial))
   {
     if (home != CkMyPe())
