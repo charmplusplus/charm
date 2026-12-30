@@ -4,9 +4,9 @@ Each Charm++ feature works alone; the work is in the pairs (a transfer in flight
 
 ## 0. Which combinations are supported
 
-A combination of runtime features is supported when a real program needs it, or when it lies on a path that most programs take. A test written to exercise the combination is not by itself a reason. The programs that count are the applications and libraries that use Charm++ today (ChaNGa, NAMD, SpECTRE, Charm.jl, charm4py, ParaTreeT, LeanMD) and, inside the runtime, CkIO and AMPI.
+A combination of runtime features is supported when a real program needs it, or when it lies on a path that most programs take. A test written to exercise the combination is not by itself a reason. The programs that count are the applications and libraries that use Charm++ today (for example ChaNGa, NAMD, SpECTRE, Charm.jl, charm4py, ParaTreeT, LeanMD and Quinoa) and, inside the runtime, CkIO and AMPI.
 
-Any other combination is refused. The runtime aborts with a message that names the cell (`[combo Mnnn]`) and the workaround, or, when a check would cost too much, the manual states the rule and the cell is "rule-unchecked" (section 1).
+Any other combination that has been decided is refused. The runtime aborts with a message that names the cell (`[combo Mnnn]` or `[combo Pnnn]`) and the workaround, a request that has a reply channel gets a reply that refuses it, or, when a check would cost too much, the manual states the rule and the cell is "rule-unchecked" (section 1). A pair that has not been decided yet has the status "not considered, unchecked" and runs unguarded.
 
 **A failure or review finding that involves a combination.** The first question is whether a stricter rule removes it without forbidding a program structure that a reasonable program uses. The decision compares:
 
@@ -16,13 +16,13 @@ Any other combination is refused. The runtime aborts with a message that names t
 4. the rule: its text for the manual, how it is checked, the workaround, and which program structures it forbids;
 5. the fix: the mechanism it adds (state, messages, holds), its size, the cells and tests it adds, and how often the area has needed fixes.
 
-A fix on a path that is already supported is made in the pull request that finds it (rule F2). A new hold, buffer, protocol message or state flag added to make a combination work is agreed with the maintainers before it is written.
+A defect on a path that is already supported is handled by rule F2. A new hold, buffer, protocol message or state flag added to make a combination work is agreed with the maintainers before it is written; section 2's tie-break of F3 with F4 applies within this, so a hold that no application needs yet is added only on that agreement.
 
-**Until 9.0 is released**, no combination becomes newly supported; only defects on supported paths are fixed. **After 9.0**, each combination is considered on its merit by the questions above, with one cross-cutting feature at a time in each runtime area.
+**Until 9.0 is released**, no combination becomes newly supported, apart from the cells that the experimental rescale for 9.0 needs (charm#4717 and #4734; section 4); otherwise only defects on supported paths are fixed. **After 9.0**, each combination is considered on its merit by the questions above, with one cross-cutting feature at a time in each runtime area.
 
 **Two kinds of run.** They set different priorities, and a combination that crosses them gets a fallback or a refusal, not new mechanism.
 
-- *Supercomputer runs.* Persistent and one-sided communication, zero-copy transfers, asynchronous load balancing and MetaLB are supported together. Strict rules are acceptable on dynamic structure: migrateMe at arbitrary times, arrays created at run time (bound or not), sections, insertion.
+- *Supercomputer runs.* The combinations to support first are those of persistent and one-sided communication, zero-copy transfers, asynchronous load balancing and MetaLB; section 4 gives the present status of each. Strict rules are acceptable on dynamic structure: migrateMe at arbitrary times, arrays created at run time (bound or not), sections, insertion.
 - *Cloud runs* (rescale, for example on AWS). One-sided and persistent communication fall back to messages around a rescale or an asynchronous load-balancing step, or the combination is refused.
 
 ## 1. Status words
