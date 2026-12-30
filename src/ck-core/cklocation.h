@@ -1110,8 +1110,8 @@ inline CmiUInt8 CkLocCache::key(const CmiUInt8 id) const
 /// elements that are here, and every location manager resets (rescaleReset). See
 /// doc/internals/rescale.md, "Location managers".
 void CkLocationRescaleReset();
-/// Homes of some elements of PE 0: packed there, and compared on a PE that joins
-/// with the homes that its own array maps give.
+/// Homes of some indices of each array: packed on PE 0, and compared on a PE that
+/// joins with the homes that its own array maps give.
 void CkLocationRescaleCompareHomes(PUP::er& p);
 
 #endif /*def(thisHeader)*/

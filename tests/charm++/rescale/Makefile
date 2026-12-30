@@ -507,6 +507,7 @@ endif
 	$(call expands,2,1,-destroygroup 1:1 $(EXPAND_OPTS),2)
 	$(call expands,2,1,-livegroup :1 $(EXPAND_OPTS),2,REFUSED=1)
 	$(call expands,2,1,-latehandler :1 $(EXPAND_OPTS),2,REFUSED=1)
+	$(call expandaborts,4,1,-stalemap :1 $(EXPAND_OPTS),array map CountMap gives index)
 	$(call expands,2,1,-early :1 $(EXPAND_OPTS),3)
 	$(call expands,3,1,-objloads 2:1 $(EXPAND_OPTS),3)
 	$(call expands,1,3,:3 1$(COMMA)2$(COMMA)3 $(EXPAND_OPTS),1)
@@ -518,7 +519,6 @@ endif
 	$(call expands,4,2,-startup :2 $(EXPAND_OPTS),6)
 	@# disk checkpoints: one in the step that carries a request aborts; restarts from one written after a rescale
 	@rm -rf shrink.ckpt
-	$(call expandaborts,3,1,-stalemap :1 $(EXPAND_OPTS),array map CountMap gives element)
 	$(call expandaborts,2,1,-ckptstep=shrink.ckpt :1 $(EXPAND_OPTS),$(CKPT_IN_STEP))
 	$(call shrinkaborts,3,-ckptstep=shrink.ckpt 1 $(SHRINK_OPTS),$(CKPT_IN_STEP))
 	$(call shrinkaborts,3,-ckptlate=shrink.ckpt 1 $(SHRINK_OPTS),$(CKPT_LATE))

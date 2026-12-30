@@ -181,7 +181,7 @@ always taken from `g_hooks`.
 | `reduce(global, reducer_id, views, n, builder)` | `ckdynForeignReduce` | combining contributions to the foreign reducer |
 | `future(global, pe, id, view)` | `CkDynMgr::deposit` | a value for a binding future arrives |
 | `section_joined(bd, handle, sid)` | `sectionJoin` | a member received its section's creation multicast; optional (NULL: not called) |
-| `map_proc_num(bd, handle, aid, ndims, index)` | `ArrayMapDyn::procNum` | the array manager asks where an index lives |
+| `map_proc_num(bd, handle, aid, ndims, index)` | `ArrayMapDyn::procNum` | the array manager asks where an index lives; compute the answer from the current number of PEs at each call, because there is no hook for `rescaleReset()` |
 | `resume_from_sync(bd, handle)` | `ArrayElemDyn::ResumeFromSync` | after a load balancing step, only for elements created with `CKDYN_MSG_USESATSYNC` |
 | `error(global, what)` | `bindingError` | before CkDyn aborts on the binding's behalf |
 

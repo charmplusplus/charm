@@ -1619,7 +1619,7 @@ public:
     CkpvInitialize(double*, rem);
     DEBC((AA "Creating PropMap\n" AB));
   }
-  PropMap(CkMigrateMessage* m) {}
+  PropMap(CkMigrateMessage* m) { CkpvInitialize(double*, rem); }
   int registerArray(const CkArrayIndex& numElements, CkArrayID aid)
   {
     int idx = arrs.size();
@@ -4415,35 +4415,49 @@ void CkLocationRescaleReset()
     // index's new home cannot trace to the index.
     ck::objid::indexTable().forgetAll();
   }
-  for (const CkGroupID& id : *CkpvAccess(_groupIDTable))
+  // By number: a map's rescaleReset() may create a group.
+  const size_t numGroups = CkpvAccess(_groupIDTable)->size();
+  for (size_t g = 0; g < numGroups; g++)
+  {
+    const CkGroupID id = (*CkpvAccess(_groupIDTable))[g];
     if (auto* map = dynamic_cast<CkArrayMap*>(CkpvAccess(_groupTable)->find(id).getObj()))
       map->rescaleReset();
+  }
   CKLOCMGR_LOOP(mgr->rescaleReset(););
 }
 
+// Up to 64 indices spread evenly over the extent, the last one included: a block
+// map's answers for the elements on PE 0 can be right when others are wrong.
 void CkLocMgr::rescaleCompareHomes(PUP::er& p)
 {
-  int n = std::min((int)hash.size(), 64);
-  p | n;
-  auto it = hash.begin();
-  for (int i = 0; i < n; i++)
+  if (!compressor) return;  // hashed homes do not depend on the map
+  const bool shorts = bounds.dimension > 3;
+  auto extent = [&](int d) { return (CmiUInt8)(shorts ? bounds.indexShorts[d] : bounds.index[d]); };
+  CmiUInt8 size = 1;
+  for (int d = 0; d < bounds.dimension; d++) size *= extent(d);
+  const CmiUInt8 n = std::min(size, (CmiUInt8)64);
+  for (CmiUInt8 i = 0; i < n; i++)
   {
-    CkArrayIndex idx;
-    int home = -1;
-    if (!p.isUnpacking())
+    CmiUInt8 at = n > 1 ? i * (size - 1) / (n - 1) : 0;
+    CkArrayIndex idx = bounds;
+    for (int d = bounds.dimension - 1; d >= 0; d--)
     {
-      idx = (it++)->second->getIndex();
-      home = homePe(idx);
+      if (shorts)
+        idx.indexShorts[d] = (short)(at % extent(d));
+      else
+        idx.index[d] = (int)(at % extent(d));
+      at /= extent(d);
     }
-    p | idx;
+    const int mine = homePe(idx);
+    int home = mine;
     p | home;
-    if (p.isUnpacking() && homePe(idx) != home)
-      CkAbort("Rescale: PE %d has joined, and its array map %s gives element %s the home PE %d, "
+    if (home != mine)
+      CkAbort("Rescale: PE %d has joined, and its array map %s gives index %s the home PE %d, "
               "but PE 0's gives PE %d. A map that keeps the number of PEs, or something computed "
               "from it, must compute it again in rescaleReset() (manual, \"Array Map\") "
               "[combo P26]\n",
               CkMyPe(), _chareTable[CkpvAccess(_groupTable)->find(mapID).getcIdx()]->name,
-              idx2str(idx), homePe(idx), home);
+              idx2str(idx), mine, home);
   }
 }
 

@@ -7871,8 +7871,10 @@ runtime calls on every PE that stays, also for a map that no array uses yet:
 
 Without it, the PEs disagree about where elements are after PEs were added.
 A PE that joins compares the answers of its maps with those of PE 0, for up
-to 64 elements of each array that are on PE 0, and aborts when one differs.
-A map that no array uses yet is not compared.
+to 64 indices spread evenly over the size of each array, and aborts when one
+differs. So a map can be asked for any index within the array's size, also
+one whose element was never created. A map that no array uses yet is not
+compared.
 
 Once you’ve instantiated a custom map object, you can use it to control
 the location of a new array’s elements using the setMap method of the
@@ -15376,7 +15378,7 @@ processes that wait. A request whose target is the number of PEs kept plus
   from it, overrides ``rescaleReset()`` to compute it again on the PEs that
   stay (section :numref:`array map`): its ``pup`` runs on the new PE only.
   Without the override the PEs can disagree about where elements are, and
-  messages are lost. A PE that joins compares some elements of each array
+  messages are lost. A PE that joins compares some indices of each array
   and aborts when it finds a difference.
 - It gets array elements at once: after the step that carries the request,
   when the new PEs are there, another balancing step runs before the

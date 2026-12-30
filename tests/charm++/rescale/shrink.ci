@@ -50,7 +50,7 @@ mainmodule shrink {
     entry void demandMade();
     entry void propMade();
     entry [reductiontarget] void keptCount(int n);
-    entry [reductiontarget] void countedCount(int n);
+    entry [reductiontarget] void countedCount(int n, int made[n]);
   };
   array [1D] Cell {
     entry Cell(bool twin);
