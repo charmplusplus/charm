@@ -17337,8 +17337,8 @@ The functions available are as follows:
    This function registers a user event by associating ``EventNum`` to
    ``EventDesc``. If ``EventNum`` is not specified, a globally unique
    event identifier is obtained from the runtime and returned. The
-   string ``EventDesc`` must either be a constant string, or it can be a
-   dynamically allocated string that is **NOT** freed by the program. If
+   runtime keeps its own copy of ``EventDesc``, so the program may free
+   or reuse the string after the call. If
    the ``EventDesc`` contains a substring “\**\*” then the Projections
    Timeline tool will draw the event vertically spanning all PE
    timelines.

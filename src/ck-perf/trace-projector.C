@@ -10,8 +10,8 @@ CkpvStaticDeclare(Trace*, _traceproj);
 class UsrEvent {
 public:
   int e;
-  char *str;
-  UsrEvent(int _e, char* _s): e(_e),str(_s) {}
+  std::string str;  // a copy: read again when the .sts file is written
+  UsrEvent(int _e, const char* _s): e(_e),str(_s) {}
 };
 
 CkpvStaticDeclare(CkVec<UsrEvent *>, usrEventsProjector);
@@ -62,7 +62,7 @@ CkAssert(e==-1 || e>=0);
   // hence automatically assigned events will start from id of 0.
   if (e==-1) event = biggest+1; // automatically assign new event id
   else event = e;
-  CkpvAccess(usrEventsProjector).push_back(new UsrEvent(event,(char *)evt));
+  CkpvAccess(usrEventsProjector).push_back(new UsrEvent(event, evt));
   return event;
 }
 
@@ -90,7 +90,7 @@ extern "C" void writeSts(){
 	 traceWriteSTS(stsfp,CkpvAccess(usrEventsProjector).length());
 	 int i;
 	 for(i=0;i<CkpvAccess(usrEventsProjector).length();i++)
-	      fprintf(stsfp, "EVENT %d %s\n", CkpvAccess(usrEventsProjector)[i]->e, CkpvAccess(usrEventsProjector)[i]->str);
+	      fprintf(stsfp, "EVENT %d %s\n", CkpvAccess(usrEventsProjector)[i]->e, CkpvAccess(usrEventsProjector)[i]->str.c_str());
 	 fprintf(stsfp, "END\n");
 	fclose(stsfp);
 			     
