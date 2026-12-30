@@ -2978,7 +2978,8 @@ static void holdPoll(void*, double)
   std::vector<std::pair<double, CkLocRec*>> due;  // since, record
   for (auto& w : H.waiting)
   {
-    // region and counter work at a step has its own warning (ckpersistent.C stepHoldPoll)
+    // region and counter work, at a step or (+region_messages) outside one, has
+    // its own warning (ckpersistent.C stepHoldPoll)
     if (w.first->holdKinds == (unsigned char)CkMigrationHoldKind::RegionWork) continue;
     if (w.second.warned < 0 ? now - w.second.since < _migrationHoldWarnSeconds
                             : now - w.second.warned < kHoldWarnEvery)
@@ -5342,9 +5343,10 @@ static void ckNotePackSource(void* ctx, const void* src, size_t bytes, void* str
 // The migration to toPe is the one a load-balancing step ordered for an
 // element whose every bound element joined that step with a blocking AtSync
 // (waitForMigration), outside +LBAsync: the only migration of an element with
-// regions, counters or attachments of the persistent family. absent: the
-// arrays whose element of rec did not join the step with a blocking AtSync,
-// when that is why the migration is refused.
+// regions, counters or attachments of the persistent family, except those
+// that +region_messages lets migrate at any time (CkPersistentBeforeMigrate).
+// absent: the arrays whose element of rec did not join the step with a
+// blocking AtSync, when that is why the migration is refused.
 bool CkLocMgr::migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& absent)
 {
 #if CMK_LBDB_ON
@@ -5411,7 +5413,8 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     }
   }
 
-  // regions, counters and attachments migrate only at a blocking AtSync step
+  // regions, counters and attachments migrate only at a blocking AtSync step,
+  // or under +region_messages at any time (CkPersistentBeforeMigrate decides)
   std::vector<int> absent;
   const bool atSyncStep = rec->persistent != nullptr && migratesAtSyncStep(rec, toPe, absent);
   if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec, atSyncStep, absent.data(), (int)absent.size());

@@ -33,11 +33,27 @@
  *              destroy runs on any PE of the node) and the main chare own a
  *              region an array element writes, round after round.
  *
+ * Under +region_messages (make test-messages) an element's puts into its own
+ * region are Charm++ messages at the priority of the counter's action, or
+ * the default priority for a counter whose action has none (Q206): in
+ * priority the put through the counter without a priority is handled after
+ * the fillers at priority -100, so its action sees them all, while the
+ * actions at priority -1000 and 100 run where they do without the option
+ * (the group, chare and main-chare owners stay direct). In dropped the
+ * put's message goes at the action's priority, 100, and the round fires when
+ * it is handled: the entry method that destroys the region and the counter
+ * is sent at that priority after it (and sends itself again until the round
+ * has fired), so it runs after the message and before the action. In
+ * priority the element's three targets are packed and unpacked (CkTarget::pup)
+ * before the puts, as a target sent to its origin is: the copies carry the
+ * actions' priorities.
+ *
  * Must abort (run alone, 2 PEs in one process): ng_wrong_pe, a nodegroup's
  * owner call on another PE of its node than the one that created the region;
  * ng_origin, a target made for a nodegroup.
  */
 #include "region_sdag.decl.h"
+#include "ckpersistent-impl.h"  // CkPersistentMessageMode
 #include <atomic>
 #include <cstring>
 #include <string>
@@ -430,6 +446,18 @@ class Blk : public CBase_Blk {
   std::vector<int> owners;
 
   CkCallback cbOf(int ep) const { return CkCallback(ep, thisProxy[thisIndex]); }
+  // a copy through CkTarget::pup, as an entry method's parameter makes one
+  static CkTarget pupCopy(CkTarget t) {
+    PUP::sizer ps;
+    ps | t;
+    std::vector<char> b(ps.size());
+    PUP::toMem pt(b.data());
+    pt | t;
+    CkTarget u;
+    PUP::fromMem pf(b.data());
+    pf | u;
+    return u;
+  }
   void put(int slot, int round, size_t offset = 0) {
     srcs[slot].resize(B);
     fill(srcs[slot].data(), B, owners[slot], me, round);
@@ -437,10 +465,12 @@ class Blk : public CBase_Blk {
   }
   void priorityDone() {
     if (ranDefault < 0 || ranHigh < 0 || ranLow < 0) return;
-    if (ranDefault != 0 || ranHigh != 0 || ranLow != nFillers)
-      CkAbort("region_sdag: element %d: fillers run before the actions: default %d (expected 0), priority -1000 "
+    // the put without an action priority is a message at the default priority, after the fillers
+    const int pre = CkPersistentMessageMode() ? nFillers : 0;
+    if (ranDefault != pre || ranHigh != 0 || ranLow != nFillers)
+      CkAbort("region_sdag: element %d: fillers run before the actions: default %d (expected %d), priority -1000 "
               "%d (expected 0), priority 100 %d (expected %d)\n",
-              me, ranDefault, ranHigh, ranLow, nFillers);
+              me, ranDefault, pre, ranHigh, ranLow, nFillers);
     mainProxy.event();
   }
 
@@ -562,26 +592,37 @@ public:
     }
   }
 
+  // dropped: destroyQueued's priority
+  static int dropPrio() { return CkPersistentMessageMode() ? 100 : 0; }
   // priority
   void start() {
     if (mode == DROPPED) {
       put(0, 1);
       // after the round fires (before entry methods at priority -100, as in
-      // priority) and before its action at priority 100
+      // priority) and before its action at priority 100; under
+      // +region_messages after the put's message, which goes at the action's
+      // priority
       CkEntryOptions mid;
-      mid.setPriority(0);
+      mid.setPriority(dropPrio());
       thisProxy[me].destroyQueued(&mid);
     }
     if (mode != PRIORITY) return;
     CkEntryOptions opts;
     opts.setPriority(-100);
     for (int f = 0; f < nFillers; f++) thisProxy[me].filler(&opts);
+    for (int s = 0; s < 3; s++) tgt[s] = pupCopy(tgt[s]);
     put(0, 1);
     put(1, 1, 0);
     put(2, 1, 0);
   }
   // dropped: the round has fired and its action is queued
   void destroyQueued() {
+    if (CkPersistentMessageMode() && cLow.round() == 0) {  // the put's message is not handled yet
+      CkEntryOptions mid;
+      mid.setPriority(dropPrio());
+      thisProxy[me].destroyQueued(&mid);
+      return;
+    }
     if (cLow.round() != 1)
       CkAbort("region_sdag: dropped: element %d: the round has not fired (round %u)\n", me, cLow.round());
     CkCallback cb = cbOf(CkIndex_Blk::destroyed());

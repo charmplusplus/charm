@@ -46,8 +46,9 @@
  * no Big): under +gpupool CkRegion::alloc of device memory aborts (refusal
  * P41). Device work the program queued on a region is complete at
  * AtSync (the rule for device regions). It prints "region_device_migrate:
- * skipped: <reason>" and exits 0 when a PE sees no device, or when nodes=N is
- * given and the processes are on another number of hosts.
+ * skipped: <reason>" and exits 0 when a PE sees no device, when nodes=N is
+ * given and the processes are on another number of hosts, and under
+ * +region_messages (M94).
  */
 #include "region_device_migrate.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere; CkPersistentUseMockDeviceForTest
@@ -186,6 +187,12 @@ public:
 #endif
     if (ops() == nullptr) {
       CkPrintf("region_device_migrate: skipped: reconverse has no device operations in this build\n");
+      CkExit();
+      return;
+    }
+    if (CkPersistentMessageMode()) {
+      CkPrintf("region_device_migrate: skipped: under +region_messages an array element's device region is refused "
+               "at its creation (M94, until stage S1b)\n");
       CkExit();
       return;
     }
