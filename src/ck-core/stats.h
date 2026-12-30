@@ -61,6 +61,7 @@ class Stats {
     void recordSendNodeBranch(int x=1) { nodeGroupMsgsCreated += x; }
     void recordProcessNodeBranch(int x=1) { nodeGroupMsgsProcessed += x; }
     UInt getPe(void) const { return pe; }
+    void setPe(UInt p) { pe = p; }
     UInt getCharesCreated(void) const { return charesCreated; }
     UInt getCharesProcessed(void) const { return charesProcessed; }
     UInt getForCharesCreated(void) const { return forCharesCreated; }

@@ -6,6 +6,7 @@
 #ifndef LBMANAGER_H
 #define LBMANAGER_H
 
+#include <algorithm>
 #include <cassert>
 #include <functional>
 #include <map>
@@ -110,6 +111,9 @@ class CkLBArgs
   // Seconds before a stall report (+LBStallReportDelay); negative: 120, 10
   // with +LBDebug.
   double _lb_stallReportDelay;
+  // A rescale request may drop PEs: its step empties them, and the PE count
+  // stays (+rescale_test_evacuate; doc/internals/rescale.md).
+  bool _lb_rescaleTestEvacuate;
 
  public:
   CkLBArgs()
@@ -150,9 +154,11 @@ class CkLBArgs
     _lb_evacuateOnly = false;
     _lb_rescaleMaxPostponements = 10;
     _lb_stallReportDelay = -1.0;
+    _lb_rescaleTestEvacuate = false;
   }
   inline double& stallReportDelay() { return _lb_stallReportDelay; }
   inline int& rescaleMaxPostponements() { return _lb_rescaleMaxPostponements; }
+  inline bool& rescaleTestEvacuate() { return _lb_rescaleTestEvacuate; }
   inline char*& treeLBFile() { return _lb_treeLBFile; }
   inline double& lbperiod() { return _autoLbPeriod; }
   inline int& debug() { return _lb_debug; }
@@ -389,8 +395,12 @@ class LBManager : public CBase_LBManager
   // (RescaleAnnounced) and not finished since, the newest finished one, the
   // current step's.
   int rescale_armed = 0;
+  std::vector<int> rescale_leaving;  // the PEs that the armed request removes
   int rescale_finished = 0;
   int step_rescale = 0;
+  bool step_rescale_drops = false;
+  bool step_rescale_adds = false;
+  bool rescale_follow_up = false;  // the current step follows one that took PEs in
   // PE 0: the request waiting for a step (pending) and the one whose rescale
   // point is ordered (inPoint).
   struct RescaleRequest {
@@ -399,9 +409,15 @@ class LBManager : public CBase_LBManager
     int targetNumPes = 0;
     std::vector<char> keep;  // empty: every PE stays
     int postponements = 0;
+    bool givesUp = false;  // the request has a give-up time
+    bool expired = false;  // ... which passed in its rescale point
+    bool drops() const { return std::count(keep.begin(), keep.end(), 0) > 0; }
   };
   RescaleRequest rescale_pending, rescale_in_point;
   int rescale_next_seq = 1;
+  // PE 0: the newest refused request with a give-up time, until a request is accepted; 0: none.
+  int rescale_unmet = 0;
+  void rescaleRefused(const RescaleRequest& r) { if (r.givesUp) rescale_unmet = r.seq; }
   const char* rescaleRefusal(const RescaleRequest& r, const int* counts, const char* when,
                              char* buf, size_t n);
   int rescalePostpone(int step, const char* cause, const char* remedy);
@@ -435,36 +451,85 @@ class LBManager : public CBase_LBManager
   // No-restart rescale requests (CkRescaleRequest; doc/internals/rescale.md,
   // "The request and the load balancing step"). PE 0 keeps the request; every
   // PE keeps the number of the newest request announced to it.
-  int rescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply);
-  void RescaleAnnounced(int seq);  // entry, every PE
+  int rescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply,
+                     double giveUpAfter);
+  void rescaleGiveUp(int seq);  // PE 0: the request's give-up time has come
+  void RescaleAnnounced(int seq, std::vector<char> keep);  // entry, every PE
+  void RescaleExpired(int seq, bool announced);  // entry, every PE
+  // Entry, PE 0, after a rescale: every PE's elements are known at their homes.
+  void RescaleHomesInformed(CkReductionMsg* m);
   void rescaleFinished(int seq);
   int rescaleArmed() const { return rescale_armed; }
+  const std::vector<int>& rescaleLeaving() const { return rescale_leaving; }
   // PE 0: the request a step whose statistics are built now carries, or 0.
-  int rescaleSeqForStep() const { return rescale_pending.seq; }
+  int rescaleSeqForStep() const { return rescale_follow_up ? 0 : rescale_pending.seq; }
+  // PE 0: ... and what that request does to the PEs, of kRescaleDrops and kRescaleAdds.
+  enum { kRescaleDrops = 1, kRescaleAdds = 2 };
+  int rescaleKindForStep() const;
+  bool stepFollowsRescale() const { return rescale_follow_up; }
+  // Every PE, after the rescale point of a request that added PEs: another step
+  // starts before the elements resume. It carries no request.
+  void rescaleFollowUp()
+  {
+    step_rescale = 0;
+    step_rescale_drops = step_rescale_adds = false;
+    rescale_follow_up = true;
+  }
+  // PE 0: the PEs that stay after the rescale point ordered for a request;
+  // empty when all do.
+  std::vector<char> rescalePointKeep() const;
+  // PE 0: the number of processes that join at it.
+  int rescalePointJoining() const;
+  // On every PE that stayed, after the PEs have changed and before anything else
+  // runs.
+  void rescaleReset();
+  // On a PE that has just joined, whose branch was unpacked from PE 0's in the
+  // middle of the step that carried the request; resumeEpoch and lbIndex (the
+  // current balancer) are PE 0's.
+  void rescaleJoined(int resumeEpoch, int lbIndex);
   // The request the current step carries (from its decision), until this PE's
   // ResumeClients. The step is resumed on every PE together.
-  void setStepRescale(int seq) { step_rescale = seq; }
+  void setStepRescale(int seq, int kind)
+  {
+    step_rescale = seq;
+    step_rescale_drops = kind & kRescaleDrops;
+    step_rescale_adds = kind & kRescaleAdds;
+  }
   int stepRescale() const { return step_rescale; }
+  bool stepRescaleAdds() const { return step_rescale != 0 && step_rescale_adds; }
   // The values every PE contributes at the end of a step that carries a
   // request (CentralLB::RescaleStepDone), summed over the PEs.
   enum RescaleStepValue
   {
-    kRescaleRegions,     // _ckRescaleRefusedState: refused
+    kRescaleRegions,     // _ckRescaleRefusedState: postponed
     kRescaleChannels,
     kRescaleHandles,
+    kRescaleSectionsMade, // sections, if the request changes the PEs: refused
     kRescaleAsync,       // +LBAsync or CkLBSetAsync on the PE: refused
     kRescalePeriod,      // +LBPeriod or SetLBPeriod on the PE: refused
+    kRescaleLeft,        // elements on a PE that a request removes: refused
     kRescaleRounds,      // open reduction rounds, the balancer's own left out: postponed
     kRescaleSections,    // open section contributions: postponed
     kRescaleHolds,       // held migration records: postponed
     kRescaleArrivals,    // moves of elements that joined with AtSync(0) not arrived: postponed
+    kRescaleBuffered,    // ordered moves off an unavailable PE not yet left: postponed
+    kRescaleCheckpoint,  // a disk checkpoint in progress on the process: aborts
     kRescaleValues
   };
-  static void rescaleStepValues(int* values, const IrrGroup* balancer, int pendingArrivals);
+  // A PE's share of the step's values; CentralLB's reducer sums the values
+  // and keeps the element named by the lowest PE (left, leftPe).
+  struct RescaleStepData
+  {
+    int values[kRescaleValues];
+    int leftPe;  // this PE if kRescaleLeft is nonzero, else INT_MAX
+    int singletonPe;  // the highest PE with a singleton chare, or the id of one; -1: none
+    char left[160];
+  };
+  void rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer, int pendingArrivals) const;
   // PE 0, at the end of a step that carries seq, with the values summed over
   // the PEs: true to order the rescale point; otherwise *finished is the
   // request to disarm on every PE (0 for none).
-  bool rescaleAtStep(int seq, const int* values, int step, int* finished);
+  bool rescaleAtStep(int seq, const RescaleStepData& d, int step, int* finished);
   // PE 0: the rescale point ordered by rescaleAtStep was carried out or
   // postponed. Returns the request to disarm on every PE (0 for none).
   int rescalePointDone(int outcome, int step);
@@ -582,6 +647,10 @@ class LBManager : public CBase_LBManager
   void ObjectStop(const LDObjHandle& h) { lbdb_obj->ObjectStop(h); }
   void NonMigratable(LDObjHandle h) { lbdb_obj->NonMigratable(h); }
   void Migratable(LDObjHandle h) { lbdb_obj->Migratable(h); }
+  bool ObjMigratable(const LDObjHandle& h) const
+  {
+    return lbdb_obj->LbObj(h)->ObjData().migratable;
+  }
   void setPupSize(LDObjHandle h, size_t pup_size) { lbdb_obj->setPupSize(h, pup_size); }
   void setGPUPupSize(LDObjHandle h, size_t gpu_pup_size)
   {
@@ -857,6 +926,10 @@ class LBManager : public CBase_LBManager
   // (doc/internals/async-lb.md).
   void set_avail_vector(const char * bitmap);
   void set_avail_vector(const std::vector<char> & bitmap);
+  // PE 0: the vector a step plans from, set_avail_vector's without the PEs
+  // that the pending rescale request drops (+rescale_test_evacuate). Aborts
+  // when no PE is left available [combo P55].
+  void stepAvailVector(std::vector<char> & bitmap) const;
   // The last decision's vector, and its replacement by a decision's (CentralLB).
   const std::vector<char>& decidedAvail() const { return decided_avail; }
   void setDecidedAvail(const char * bitmap);
