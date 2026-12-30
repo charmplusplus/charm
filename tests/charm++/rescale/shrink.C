@@ -107,6 +107,8 @@
  * PEs again on the PEs that stay. The PE that joins must abort, for an index of
  * an array of 400 without elements, whose first 80 homes are right.
  *
+ * -resetgroup: CountMap creates a group in rescaleReset(), which must abort.
+ *
  * -early: Main sends a message to an Extra that it inserts only after the
  * second load balancing step. The first request must be postponed until then,
  * and the message must arrive.
@@ -141,6 +143,7 @@
 /* readonly */ bool startup;
 /* readonly */ bool loops;
 /* readonly */ bool staleMap;
+/* readonly */ bool resetGroup;
 /* readonly */ CkGroupID mcastId;
 /* readonly */ CProxySection_Cell sectionProxy;
 
@@ -253,6 +256,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-stalemap")) {
         staleMap = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-resetgroup")) {
+        resetGroup = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-early")) {
@@ -901,6 +908,7 @@ public:
   }
   void rescaleReset() override {
     if (!staleMap) pes = CkNumPes();
+    if (resetGroup) CProxy_KeptMap::ckNew();
   }
   void pup(PUP::er &p) override {
     CBase_CountMap::pup(p);

@@ -7851,8 +7851,8 @@ PEs, needs nothing more when the program is rescaled (section
 :numref:`sec:shrinkexpand`). A map that keeps the number in a member, or a table
 computed from it, must compute it again in ``rescaleReset()``, which the
 runtime calls on every PE that stays, also for a map that no array uses yet.
-``rescaleReset()`` computes only the map's own data; it must not create a
-group or an array:
+``rescaleReset()`` computes only the map's own data; the job aborts if it
+creates a group or an array:
 
 .. code-block:: c++
 

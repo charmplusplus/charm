@@ -4415,13 +4415,17 @@ void CkLocationRescaleReset()
     // index's new home cannot trace to the index.
     ck::objid::indexTable().forgetAll();
   }
-  // By number, so that the loop does not depend on what a map's rescaleReset() does.
+  // By number: a map's rescaleReset() that creates a group is found below.
   const size_t numGroups = CkpvAccess(_groupIDTable)->size();
   for (size_t g = 0; g < numGroups; g++)
   {
     const CkGroupID id = (*CkpvAccess(_groupIDTable))[g];
     if (auto* map = dynamic_cast<CkArrayMap*>(CkpvAccess(_groupTable)->find(id).getObj()))
       map->rescaleReset();
+    if (CkpvAccess(_groupIDTable)->size() != numGroups)
+      CkAbort("Rescale: rescaleReset() of the array map %s created a group or an array. It may "
+              "only recompute the map's own data (manual, \"Array Map\") [combo P26]\n",
+              _chareTable[CkpvAccess(_groupTable)->find(id).getcIdx()]->name);
   }
   CKLOCMGR_LOOP(mgr->rescaleReset(););
 }
@@ -4454,7 +4458,9 @@ void CkLocMgr::rescaleHomes(std::vector<int>& homes, size_t* next)
       homes.push_back(mine);
       continue;
     }
-    const int home = homes.at((*next)++);
+    if (*next >= homes.size())
+      CkAbort("Rescale: PE %d has joined, and has more arrays than PE 0 told it of\n", CkMyPe());
+    const int home = homes[(*next)++];
     if (home != mine)
       CkAbort("Rescale: PE %d has joined, and its array map %s gives index %s the home PE %d, "
               "but PE 0's gives PE %d. A map that keeps the number of PEs, or something computed "

@@ -14,6 +14,7 @@ mainmodule shrink {
   readonly bool startup;
   readonly bool loops;
   readonly bool staleMap;
+  readonly bool resetGroup;
   readonly CkGroupID mcastId;
   readonly CProxySection_Cell sectionProxy;
   message SectionMsg;

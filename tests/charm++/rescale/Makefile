@@ -484,6 +484,7 @@ endif
 	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
 	$(call shrinks,4,-latechare=3 1 $(SHRINK_OPTS),4)
 	$(call shrinks,3,-latechare=1 1 $(SHRINK_OPTS),3)
+	$(call shrinkaborts,2,-resetgroup 1 $(SHRINK_OPTS),rescaleReset() of the array map CountMap created a group or an array.*\[combo P26\])
 	$(call shrinkaborts,2,-allgather 1 $(SHRINK_OPTS),AllGather does not support that: it is made for the PEs at its creation.*\[combo P26\])
 	$(call shrinkaborts,2,-iosession 1 $(SHRINK_OPTS),BufferNodeMap does not support that: it maps an open CkIO read session.*\[combo P26\])
 	$(call shrinks,6,1$(COMMA)2 1 $(SHRINK_OPTS),3)
