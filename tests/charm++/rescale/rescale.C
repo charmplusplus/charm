@@ -127,6 +127,12 @@
  * 1", "postponed 1", "retry 1", "carried out 1"), and aborts with the last
  * phase when no phase follows within 60 s.
  *
+ * -demand (with -raw; 3 or more processes): the last PE creates the elements of
+ * Demand by sending to them (createhere). In the entry method that orders
+ * rescale 1, Main then sends to them too, so PE 0's requests to create those
+ * with a home on PE 1 wait there during the rescale. PE 1 must still know that
+ * the elements exist: none may be created a second time.
+ *
  * -ckpt DIR (with -raw or -postpone): after rescale 1 has been checked, Main
  * writes a disk checkpoint to DIR and goes on. A run restarted from it with
  * +restart DIR +rescalable carries out the remaining rescales, with
@@ -167,6 +173,7 @@
 /* readonly */ CProxy_Holder holderProxy;  // -hold, -holdwarn
 /* readonly */ CProxy_Sender senderProxy;
 /* readonly */ CProxy_Probe probeProxy;
+/* readonly */ CProxy_Demand demandProxy;
 
 // A multicast to a section, from which each member takes its cookie.
 class SecMsg : public CkMcastBaseMsg, public CMessage_SecMsg {};
@@ -225,6 +232,7 @@ void phaseWatch(void *arg, double) {
 }
 
 const int kHoldBytes = 1 << 16;
+const int kDemands = 24;
 
 long nextValue(long v, int it, int index) {
   return (3 * v + it + index) % 1000003;
@@ -329,6 +337,8 @@ class Main : public CBase_Main {
   int lbSteps = 0, cellMigrations = 0;  // -lb
   int movedCell = -1, movedTo = -1;      // -migratemeearly
   int warningPolls = 0;                  // -holdwarn
+  bool demand = false;                   // -demand
+  int demandsMade = 0, demandsPoked = 0;
   // -ckpt, in the restarted run: the request made at the end, and the number
   // of reduction rounds in which the Tally branches reported it.
   bool afterRestart = false;
@@ -359,6 +369,7 @@ public:
       else if (!strcmp(m->argv[i], "-holddestroy")) mode = HOLD_DESTROY;
       else if (!strcmp(m->argv[i], "-region")) mode = REGION;
       else if (!strcmp(m->argv[i], "-destroyarray")) mode = DESTROY_ARRAY;
+      else if (!strcmp(m->argv[i], "-demand")) demand = true;
       else if (!strcmp(m->argv[i], "-ckpt") && i + 1 < m->argc)
         ckptDir = m->argv[++i];
       else if (!strcmp(m->argv[i], "-iters") && i + 1 < m->argc)
@@ -376,6 +387,10 @@ public:
     mainProxy = thisProxy;
     cellProxy = CProxy_Cell::ckNew(numCells);
     tallyProxy = CProxy_Tally::ckNew();
+    if (demand) {
+      demandProxy = CProxy_Demand::ckNew();
+      tallyProxy[CkNumPes() - 1].pokeDemands();
+    }
     nodeTallyProxy = CProxy_NodeTally::ckNew();
     keeperProxy = CProxy_Keeper::ckNew(CkNumPes() - 1);
     if ((mode == HOLD_WARN || mode == DELAY_MSG || mode == WITHHOLD_GROUP ||
@@ -400,7 +415,7 @@ public:
       CkAbort("rescale -orderinmain: ordering in Main's constructor was not "
               "refused\n");
     }
-    startStep();
+    if (!demand) startStep();  // else demandMade does, when all exist
   }
 
   Main(CkMigrateMessage *m) : CBase_Main(m), restarted(true) {}
@@ -581,6 +596,17 @@ public:
     phase("%s %d", postponesFirst(mode) && postponedSeen && rescales == 0 ? "retry" : "order",
           rescales + 1);
     CkRescaleOrderPoint(CkCallback(CkIndex_Main::rescaled(nullptr), thisProxy));
+    if (demand && rescales == 0)
+      for (int i = 0; i < kDemands; i++) demandProxy[i].poke();
+  }
+
+  void demandMade() {
+    if (++demandsMade > kDemands) CkAbort("rescale -demand: an element that exists was created again\n");
+    if (demandsMade == kDemands) startStep();
+  }
+  void demandPoked() {
+    if (++demandsPoked == 2 * kDemands)
+      CkPrintf("rescale: %d elements created on demand, %d messages\n", demandsMade, demandsPoked);
   }
 
   // Prints the phase and arms the watchdog for it.
@@ -942,6 +968,9 @@ class Tally : public CBase_Tally {
   CkCounter *counter = nullptr;  // -region; not packed
 
 public:
+  void pokeDemands() {
+    for (int i = 0; i < kDemands; i++) demandProxy[i].poke();
+  }
   Tally() : bornPass(CmiRescalePass()) { listen(); }
   Tally(CkMigrateMessage *m) : CBase_Tally(m) {}
 
@@ -1152,6 +1181,13 @@ public:
     for (int i = 0; i < n; i++) source[i] = (char)(i % 251);
     holderProxy[0].recv(n, CkSendBuffer(source.data()));
   }
+};
+
+class Demand : public CBase_Demand {
+public:
+  Demand() { mainProxy.demandMade(); }
+  Demand(CkMigrateMessage *) {}
+  void poke() { mainProxy.demandPoked(); }
 };
 
 class Probe : public CBase_Probe {

@@ -1,0 +1,14 @@
+mainmodule badmap {
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void poke();
+    entry void quiet();
+  };
+  group BadMap : CkArrayMap {
+    entry BadMap();
+  };
+  array [1D] Elem {
+    entry Elem();
+    entry void hello();
+  };
+};

@@ -1,15 +1,24 @@
 mainmodule server {
   readonly CProxy_Main mainProxy;
 
-  mainchare Main {
+  mainchare [migratable] Main {
     entry Main(CkArgMsg* m);
     entry void ready();
     entry void announced(CkDataMsg* m);
+    entry void expired(CkDataMsg* m);
+    entry void written();
+    entry [reductiontarget] void stepped();
+    entry [reductiontarget] void regionsReady();
     entry void quit();
   };
 
   array [1D] Cell {
-    entry Cell();
+    entry Cell(int n);
     entry void step();
+    entry void makeRegion();
+    entry void takeTarget(CkTarget t);
+    entry void dropRegion();
+    entry void dropped();
+    entry void arrived();
   };
 };

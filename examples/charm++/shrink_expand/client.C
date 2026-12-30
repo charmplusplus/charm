@@ -1,16 +1,17 @@
 // A CCS client that sends a rescale request (CCS handler "CkRescaleRequest")
 // to PE 0 of a Charm++ program started with ++server (server.C is one) and
-// prints the reply, a line that starts with CARRIED_OUT, SUPERSEDED or
-// REFUSED. The reply comes when the request is finished, which can take
+// prints the reply, a line that starts with CARRIED_OUT, SUPERSEDED,
+// REFUSED or EXPIRED. The reply comes when the request is finished, which can take
 // several load balancing steps; the client waits up to <timeout> seconds
 // (default 600). The payload is described in the manual, section
 // "No-restart rescale".
 //
-//   ./client <host> <port> rescale <target PEs> [<keep: one 0 or 1 per PE, or all> [timeout]]
+//   ./client <host> <port> rescale <target PEs> [<keep: one 0 or 1 per PE, or all> [timeout [give up after]]]
 //   ./client <host> <port> raw <bytes> [timeout]
 //   ./client <host> <port> quit
 //
-// rescale without a keep list, or with "all", keeps every PE. raw sends
+// rescale without a keep list, or with "all", keeps every PE. <give up after>
+// is the number of seconds after which the rescale is too late. raw sends
 // <bytes> zero bytes to CkRescaleRequest, a malformed payload (a test).
 // Exits with 0 when a reply arrived, 1 otherwise.
 #include <stdio.h>
@@ -23,7 +24,7 @@
 static int usage(const char* prog)
 {
   fprintf(stderr,
-          "usage: %s <host> <port> rescale <target PEs> [<keep, e.g. 1101, or all> [timeout]]\n"
+          "usage: %s <host> <port> rescale <target PEs> [<keep, e.g. 1101, or all> [timeout [give up after]]]\n"
           "       %s <host> <port> raw <bytes> [timeout]\n"
           "       %s <host> <port> quit\n",
           prog, prog, prog);
@@ -63,6 +64,11 @@ int main(int argc, char** argv)
       for (int pe = 0; pe < numPes; pe++) payload[sizeof(head) + pe] = argv[5][pe] != '0';
     }
     if (argc >= 7) timeout = atoi(argv[6]);
+    if (argc >= 8)
+    {
+      const uint32_t giveUp = htonl((uint32_t)atoi(argv[7]));
+      payload.insert(payload.end(), (const char*)&giveUp, (const char*)&giveUp + sizeof(giveUp));
+    }
   }
   else if (strcmp(cmd, "raw") == 0 && argc >= 5)
   {

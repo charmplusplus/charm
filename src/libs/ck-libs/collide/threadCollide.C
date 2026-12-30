@@ -67,6 +67,8 @@ class threadCollideMgr : public CBase_threadCollideMgr
     myPe=CkMyPe();
   }
 
+  const char *ckRescaleRefusal() const { return "its lists are made for the PEs at its creation"; }
+
   /// Maintain contributor lists:
   void registerContributor(threadCollide *chunk,int chunkNo)
   {
