@@ -51,6 +51,7 @@ long long CkCheckpointMigrationWaits()
 {
   return _checkpointMigrationWaits.load(std::memory_order_relaxed);
 }
+void CkResetMigrationCounts() { CkpvAccess(peMigrations) = PeMigrations(); }
 void CkMigrationStarted() { CkpvAccess(peMigrations).started++; }
 void CkMigrationFinished() { CkpvAccess(peMigrations).finished++; }
 void CkMigrationCounts(long long *started, long long *finished)
@@ -198,7 +199,7 @@ static FILE* openCheckpointFile(const char *dirname, const char *basename,
 class CkCheckpointWriteMgr : public CBase_CkCheckpointWriteMgr
 {
 private:
-  const int firstPE = CkNodeFirst(CkMyNode());
+  static int firstPE() { return CkNodeFirst(CkMyNode()); }  // a rescale can change it
   const int nodeSize = CkMyNodeSize();
   int numWriters = CkMyNodeSize();
   int numComplete = 0;
@@ -232,6 +233,8 @@ public:
 
   CkCheckpointWriteMgr(CkMigrateMessage* m) : CBase_CkCheckpointWriteMgr(m) {}
 
+  bool busy() const { return inProgress; }
+
   void Checkpoint(const char* dirname, CkCallback cb, bool requestStatus = false,
                   int writersPerNode = 0)
   {
@@ -248,7 +251,7 @@ public:
     // The writes wait until no array element is inside a migration message or
     // has a migrateMe request queued, since no PE would write it. This node's
     // PEs count first once it has the request, so Write comes after it.
-    for (int pe = firstPE; pe < firstPE + nodeSize; pe++)
+    for (int pe = firstPE(); pe < firstPE() + nodeSize; pe++)
       CProxy_CkCheckpointMgr(_sysChkptMgr)[pe].CountMigrations();
   }
 
@@ -316,7 +319,7 @@ public:
 
   void Write()
   {
-    for (index = firstPE; index < firstPE + numWriters; index++)
+    for (index = firstPE(); index < firstPE() + numWriters; index++)
       CProxy_CkCheckpointMgr(_sysChkptMgr)[index].Checkpoint(dirname.c_str(), cb, requestStatus);
   }
 
@@ -325,7 +328,7 @@ public:
     numComplete++;
 
     // If there's another PE to kick off, do so
-    if (index < firstPE + nodeSize)
+    if (index < firstPE() + nodeSize)
     {
       CProxy_CkCheckpointMgr(_sysChkptMgr)[index].Checkpoint(dirname.c_str(), cb, requestStatus);
       index++;
@@ -337,6 +340,11 @@ public:
     }
   }
 };
+
+bool CkDiskCheckpointInProgress()
+{
+  return CProxy_CkCheckpointWriteMgr(_sysChkptWriteMgr).ckLocalBranch()->busy();
+}
 
 /**
  * There is only one Checkpoint Manager in the whole system
@@ -727,6 +735,40 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
     // if using migration constructor, you'd better have a pup
     gobj->virtual_pup(p);
   }
+}
+
+// The name of a group or nodegroup of this PE, not destroyed, that has no
+// migration constructor, or null.
+const char *CkGroupWithoutMigCtor()
+{
+  auto find = [](const GroupIDTable &ids, GroupTable *table) -> const char * {
+    for (const CkGroupID &id : ids) {
+      TableEntry &ent = table->find(id);
+      if (ent.getObj() == nullptr) continue;
+      const ChareInfo *c = _chareTable[ent.getcIdx()];
+      if (c->migCtor == -1) return c->name;
+    }
+    return nullptr;
+  };
+  const char *name = find(*CkpvAccess(_groupIDTable), CkpvAccess(_groupTable));
+  return name != nullptr ? name
+                         : find(CksvAccess(_nodeGroupIDTable), CksvAccess(_nodeGroupTable));
+}
+
+const char *CkGroupRescaleRefusal(const char **name)
+{
+  auto find = [name](const GroupIDTable &ids, GroupTable *table) -> const char * {
+    for (const CkGroupID &id : ids) {
+      const IrrGroup *obj = table->find(id).getObj();
+      const char *why = obj != nullptr ? obj->ckRescaleRefusal() : nullptr;
+      if (why == nullptr) continue;
+      *name = _chareTable[table->find(id).getcIdx()]->name;
+      return why;
+    }
+    return nullptr;
+  };
+  const char *why = find(*CkpvAccess(_groupIDTable), CkpvAccess(_groupTable));
+  return why != nullptr ? why : find(CksvAccess(_nodeGroupIDTable), CksvAccess(_nodeGroupTable));
 }
 
 void CkPupGroupData(PUP::er &p

@@ -4,6 +4,7 @@ mainmodule ckpt_restart {
   readonly CProxy_UbElem ubProxy;
   readonly CProxy_MapElem mapProxy;
   readonly CProxy_MapElem hilbertProxy;
+  readonly CProxy_MapElem countProxy;
   readonly CProxy_PlainChare chareProxy;
   readonly CProxy_PeGroup groupProxy;
   readonly CProxy_NodeData nodeGroupProxy;
@@ -40,6 +41,10 @@ mainmodule ckpt_restart {
     entry void ping();
     entry void census();
     entry void die();
+  };
+
+  group [migratable] CountMap : CkArrayMap {
+    entry CountMap();
   };
 
   array [2D] MapElem {

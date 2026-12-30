@@ -203,6 +203,7 @@ static void _callWhenIdle(QdMsg *msg)
 {
   DEBUGP(("[%d] callWhenIdle msg:%p \n", CmiMyPe(), msg));
   QdState *state = CpvAccess(_qd);
+  state->waiting(-1);
   switch(msg->getPhase()) {
     case 0 : _handlePhase0(state, msg); break;
     case 1 : _handlePhase1(state, msg); break;
@@ -224,8 +225,10 @@ void _qdHandler(envelope *env)
   DEBUGP(("[%d] _qdHandler msg:%p \n", CmiMyPe(), msg));
   if (_dummy_dq > 0)
     CcdCallFnAfter((CcdVoidFn)_invokeQD,(void *)msg, _dummy_dq*1000); // in ms
-  else
+  else {
+    CpvAccess(_qd)->waiting(1);
     CcdCallOnCondition(CcdPROCESSOR_STILL_IDLE, (CcdCondFn)_callWhenIdle, (void*) msg);
+  }
 }
 
 // when a message is sent or received from an immediate handler from comm

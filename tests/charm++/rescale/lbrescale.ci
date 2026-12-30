@@ -6,6 +6,8 @@ mainmodule lbrescale {
   readonly int numCells;
   readonly int oneAtSync;
   readonly int asyncJoin;
+  readonly std::vector<int> pinnedCells;
+  readonly int readyLatePe;
   readonly int zcPup;
 
   initnode void registerRescaleNextPeLB(void);
@@ -22,9 +24,11 @@ mainmodule lbrescale {
     entry [reductiontarget] void resumed(int migrations);
     entry void replied(CkDataMsg *m);
     entry [reductiontarget] void verified(int n[2], int len);
+    entry [reductiontarget] void censusDone(int n[len], int len);
     entry void persistentMade();
     entry void refusalQuiet();
     entry void verifyAllFinal();
+    entry void next();
     entry [reductiontarget] void zcParked();
     entry void zcHeld();
     entry [reductiontarget] void zcUnparked(int parked);
@@ -36,6 +40,8 @@ mainmodule lbrescale {
     entry void neighbor(int it, long v);
     entry void balance();
     entry void verify(int pass, int it);
+    entry void census();
+    entry void open();
   };
 
   group Tally {
@@ -43,6 +49,9 @@ mainmodule lbrescale {
     entry void arrived(CkDataMsg *m);
     entry void verify(int pass, int armed, int announced, int syncSteps);
     entry void makePersistent(bool counter);
+    entry void dropPersistent();
+    entry void requestStepHook(int first, int count);
+    entry void slowRequestStep();
     entry void asyncHere();
     entry void requestHere();
     entry void parkGets();

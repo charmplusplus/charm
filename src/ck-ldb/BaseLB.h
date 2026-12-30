@@ -188,6 +188,11 @@ public:
   virtual int  useMem()  { return 0; }
   virtual void pup(PUP::er &p);
   virtual void flushStates();
+  // The number of PEs changed between two steps (doc/internals/rescale.md):
+  // forget what is sized by it.
+  virtual void rescaleReset() {}
+  // This PE joined while the others wait at the end of a step.
+  virtual void rescaleJoined() {}
 //  virtual void AtSync(void) {  CmiAbort("AtSync not implemented"); } // Everything is at the PE barrier
   virtual void InvokeLB(void) { CmiAbort("InvokeLB not implemented"); }
   virtual void Migrated(int waitBarrier=1) { CmiAbort("Migrated not implemented"); }
@@ -265,6 +270,7 @@ public:
   int lb_batch_pe;
   bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
   int rescale_seq;   // the rescale request the step carries, or 0 (LBManager::setStepRescale)
+  int rescale_kind = 0;  // LBManager::rescaleKindForStep
   // The decision's availability vector has CkNumPes() entries, or none when it
   // equals the previous decision's.
   int avail_len;
@@ -312,6 +318,7 @@ public:
   int lb_batch_pe;
   bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
   int rescale_seq;   // the rescale request the step carries, or 0 (LBManager::setStepRescale)
+  int rescale_kind = 0;  // LBManager::rescaleKindForStep
 
 public:
   LBMigrateMsg(): level(0), n_moves(0), lb_batch(0), lb_nbatches(1),

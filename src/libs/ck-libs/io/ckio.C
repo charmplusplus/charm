@@ -982,6 +982,11 @@ public:
   int registerArray(const CkArrayIndex& numElements, CkArrayID aid) override { return 0; }
   // One read session's array uses this map; the branch goes with that array.
   void unregisterArray(int idx) override { delete this; }
+
+  const char* ckRescaleRefusal() const override
+  {
+    return "it maps an open CkIO read session to a list of PEs; close the session first";
+  }
 };
 
 }  // namespace IO
