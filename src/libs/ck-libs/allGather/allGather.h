@@ -62,4 +62,9 @@ public:
   void Flood(int sender, CkNcpyBuffer data);
 
   void init(void* result, void* data, int idx, CkCallback cb);
+
+  const char* ckRescaleRefusal() const
+  {
+    return "it is made for the PEs at its creation; remove or add PEs before creating it";
+  }
 };

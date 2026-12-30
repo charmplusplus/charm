@@ -117,6 +117,11 @@ public:
   bool claimRequest(uint64_t key);
   uint64_t takeWaiters(uint64_t key);
 
+  /// After a rescale, in a process whose one PE was oldPe: forget every location
+  /// that this PE did not write about itself, and give those it wrote its number
+  /// of now. Keys, waiter bits and request flags stay. No concurrent writer.
+  void rescaleReset(int oldPe);
+
   Counters& counters() { return counts; }
   size_t slots() const;  // total capacity over all segments
   int segments() const;
@@ -181,6 +186,8 @@ public:
   /// Bind idx -> id. Returns the id it was bound to before: 0 if none, id itself if
   /// the binding already existed, or an older id now retired.
   uint64_t bind(uint64_t collection, const CkArrayIndex& idx, uint64_t id);
+  /// At a rescale: forget every binding. No concurrent reader or writer.
+  void forgetAll();
 
   size_t slots() const;
   size_t used() const;

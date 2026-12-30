@@ -259,6 +259,7 @@ env:
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority
     tests/util/rangeheap
+    tests/util/gpumap
     tests/util/gpu_rows
     tests/charm++/persistent
     tests/charm++/array_destroy_qd
@@ -575,7 +576,7 @@ jobs:
   # RECONVERSE_SHRINK_EXPAND): the same lists as the other platforms in both
   # steps, because the option adds handler-registration bookkeeping to the
   # first pass of every program, and tests/charm++/rescale, which in this build carries out
-  # no-op rescales in 1, 2 and 3 processes (see doc/internals/rescale.md).
+  # rescales in 1 to 6 processes (see doc/internals/rescale.md).
   reconverse-linux-x86_64-shrinkexpand:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
@@ -604,6 +605,19 @@ jobs:
       - name: test (2 processes, lcrun)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_PROCS=2 .github/ci/run-tests.sh test 2p
+      # As users build it: no assertions and no tracing. The top-level bin,
+      # lib and include then point to this build.
+      - name: production build, rescale tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          ./build AMPI reconverse-linux-x86_64 --enable-shrinkexpand --with-production --suffix=prod -j4
+          for d in tests/charm++/rescale examples/charm++/shrink_expand; do
+            make -C $d clean
+            make -C $d all CHARMC=$PWD/reconverse-linux-x86_64-prod/bin/charmc
+          done
+          TEST_TIER=pr timeout 900 make -C tests/charm++/rescale test
+          TESTRUN_PROCS=2 TEST_TIER=full timeout 300 make -C examples/charm++/shrink_expand test
+          timeout 300 make -C tests/ampi/rescale_refused test CHARMC=$PWD/reconverse-linux-x86_64-prod/bin/ampicxx
       - name: keep the results
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

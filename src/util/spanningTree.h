@@ -96,6 +96,10 @@ class TopoManager;
  */
 CmiSpanningTreeInfo *ST_RecursivePartition_getTreeInfo(int root);
 
+/// Frees every tree ST_RecursivePartition_getTreeInfo has returned: the number
+/// of nodes has changed (doc/internals/rescale.md). Call from rank 0.
+void ST_RecursivePartition_forgetTrees();
+
 /**
  * This strategy is phynode aware, and can form a tree of pes or logical nodes.
  * Will benefit from topology information (coordinates of hosts in the machine,
