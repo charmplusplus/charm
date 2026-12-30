@@ -299,7 +299,10 @@ Since beta1:
   sender no longer waits forever after an untaken zero-byte put, or
   after it migrates right after attach() or a staged put: a sending
   element now stays in place until its lookups are answered, also when
-  it attaches or puts in ckJustMigrated (#4726).
+  it attaches or puts in ckJustMigrated. A channel sent again to a
+  sender that has put through it, and a sender's copy assigned over or
+  destroyed before its puts are done, now abort with a message
+  instead (#4726).
 
 - Fixed, SDAG: a message buffered for a when keeps its three
   references when the element migrates. Before, the when body's delete

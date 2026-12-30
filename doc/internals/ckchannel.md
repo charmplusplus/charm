@@ -547,6 +547,23 @@ what makes `peer = param;` in an entry method work, after which the parameter
 is destroyed. Assignment first `retire()`s what the target held; for an owner
 that was not destroyed that is not a teardown (see Teardown).
 
+Two rules for a sender's copy are checked here. `operator=` aborts when the
+same channel is assigned again over a copy that has put and the source is
+behind it (`o.send_seq < send_seq`): the copy's numbering would restart at 1
+while the receiver counts on from its last take (a put written over one not
+taken, or a staged put never read). `retire()`, which assignment and the
+destructor share, aborts for a sender's copy that is not idle, outside the
+exit sequence: a direct or pulled put not done (`in_flight`), a queued put
+(`pending`) or a lookup unanswered (`unanswered`). Such a put's migration hold
+is released through the copy's token, which `retire()` erases, so the element
+would never migrate again and the put's done callback never run; and a lookup
+the receiver handled last would make the gone copy its current sender. A
+staged put does not count: its done callback runs when its staging copy
+completes, and its hold and staging buffer are found by element id and
+`(token, seq)` in `device_channel_staged`, not through the copy. So a copy
+that passes holds no request hold, and an answer finds no sender copy only
+during exit. A copy moved from by `takeOver` holds nothing and passes.
+
 ## Teardown: `destroy(cb)`
 
 `destroy(cb)` (owner only; a second call aborts) calls `startDestroy(cb,

@@ -1520,6 +1520,14 @@ CkChannel::CkChannel(const CkChannel& o)
 
 CkChannel& CkChannel::operator=(const CkChannel& o) {
   if (this == &o) return *this;
+  // A channel is sent to its sender once: the same channel assigned again over
+  // a copy that has put would restart the copy's put numbering while the
+  // receiver goes on counting from the last put it took.
+  if (!is_owner && channel_id != 0 && o.channel_id == channel_id && send_seq > 0 && o.send_seq < send_seq)
+    CkAbort("CkChannel: channel %llx was assigned again over a sender's copy that has made %llu put(s). Send a "
+            "channel to its sender once: after either end migrates, the sender looks the receiver up again by itself "
+            "(manual, \"GPU Channels\", Ownership)\n",
+            (unsigned long long)channel_id, (unsigned long long)send_seq);
   retire();   // what this object held goes first, as its destructor would release it
   dst = o.dst; arrived = o.arrived; control = o.control; channel_id = o.channel_id; generation = o.generation;
   cap = o.cap; is_owner = o.is_owner; owner_id = o.owner_id; owner_known = o.owner_known; owner_mgr = o.owner_mgr;
@@ -1569,10 +1577,19 @@ void CkChannel::retire() {
   // On another PE the bound PE's table entry would stay, pointing here. Not
   // checked once the exit sequence has begun.
   if (!channel_exiting) chanCheckSenderPe(my_token, channel_id, "assignment or destruction");
+  // A sender's copy ends only when idle: a put's migration hold is released
+  // through this copy's token, which ends here, and the receiver could take a
+  // lookup still unanswered, handled last, for its current sender. So a copy
+  // that passes holds no request hold either.
+  if (!is_owner && !channel_exiting && (in_flight > 0 || pending.valid || unanswered > 0))
+    CkAbort("CkChannel: a sender's copy of channel %llx was assigned over or destroyed with %d put(s) not done%s%s. "
+            "Keep the copy until every put's done callback has run and its lookup of the receiver is answered; put "
+            "through a copy you keep (peer = ch;), not through an entry method's parameter (manual, \"GPU Channels\", "
+            "Ownership)\n",
+            (unsigned long long)channel_id, in_flight + (pending.valid ? 1 : 0),
+            pending.valid ? ", one of them queued" : "", unanswered > 0 ? ", and a lookup unanswered" : "");
   if (shm_waiting) { deviceChannelShmUnlist(this); shm_waiting = false; }
   if (is_owner) retireCreditSlot();
-  if (request_held && !channel_exiting) releaseRequestHold();
-  unanswered = 0;
   if (my_token != 0) {
     DeviceChannelTable* tab = CkpvAccess(device_channel_senders);
     auto it = tab->find(my_token);
