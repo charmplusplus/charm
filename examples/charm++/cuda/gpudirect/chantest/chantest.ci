@@ -22,6 +22,7 @@ mainmodule chantest {
   readonly bool batch_on_stream;
   readonly int script_mode;
   readonly int script_moves;
+  readonly int swap_mode;
 
   mainchare Main {
     entry Main(CkArgMsg* m);
@@ -36,6 +37,9 @@ mainmodule chantest {
     entry [reductiontarget] void detached(int sum);
     entry void scriptEvent(int kind, int value);
     entry void scriptQuiet();
+    entry void swapped();
+    entry void dropNotRefused(int pe);
+    entry void dropQuiet();
   };
 
   array [1D] Elem {
@@ -62,6 +66,10 @@ mainmodule chantest {
     entry void scriptSpin();
     entry void scriptAttachMigrate();
     entry void scriptTakeHeld();
+    entry void swapCopy();
+    entry void stepSent();
+    entry void sendChannel();
+    entry void takeReplacement(CkChannel ch);
   };
 
   array [1D] Filler {

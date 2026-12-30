@@ -79,6 +79,7 @@ test: all test-abort test-batch
 	$(call run, ./$(TARGET) +p2 -Y)
 	$(call run, ./$(TARGET) +p2 -B)
 	$(call run, ./$(TARGET) +p2 -K)
+	$(call run, ./$(TARGET) +p2 -W)
 	$(call one_process,-G)
 
 # The modes that must abort, each with its message (grep -E).
@@ -87,6 +88,8 @@ ABORT_o = CkChannel::assignment or destruction: channel [0-9a-f]+'s sending copy
 ABORT_x = CkChannel: channel [0-9a-f]+ has a second sender
 ABORT_e = CkPut: channel [0-9a-f]+ was destroyed by its owner; no put may follow the destroy
 ABORT_c = CkChannel::put \(CkPut\): this object was copied, and the copy holds channel
+ABORT_R = CkChannel: channel [0-9a-f]+ was assigned again over a sender's copy that has made [0-9]+ put\(s\)
+ABORT_D = CkChannel: a sender's copy of channel [0-9a-f]+ was assigned over or destroyed with [0-9]+ put\(s\) not done
 
 # Each run must exit nonzero and print ABORT_$(1). -n and -o need one process:
 # with TESTRUN_PROCS=2 they stop at chantest's own check, counted as skipped.
@@ -121,6 +124,8 @@ test-abort: all
 	$(call expect_abort,x)
 	$(call expect_abort,e)
 	$(call expect_abort,c)
+	$(call expect_abort,R)
+	$(call expect_abort,D)
 
 # -b 4: four puts per step from a source that a 10 ms kernel on the element's
 # stream writes. Without a stream each copy must wait for the kernel, and every

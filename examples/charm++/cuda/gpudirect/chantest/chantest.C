@@ -33,6 +33,18 @@
 // puts through the copy; at the end it puts through the original, which must
 // abort: the copy took the channel over.
 //
+// -R, -D and -W replace element 0's copy of element 1's channel after two
+// iterations, in which every put names a done callback. -W: once every done
+// callback has run, element 1 makes a second channel on a second buffer and
+// sends it; element 0 assigns it over its idle copy, and two more iterations
+// put through it. -R: element 1 sends its first channel again instead, and the
+// assignment over a copy that has put must abort (a channel is sent to its
+// sender once). -D: element 0 puts once more and, in the same entry method,
+// assigns an empty CkChannel() over its copy, which must abort: the put is not
+// done (issued and in flight, queued for a credit, or announced and not yet
+// read). If it does not abort, element 0 asks to migrate and the run fails at
+// quiescence, saying whether the element moved.
+//
 // With -d N each PE also hosts N filler elements that keep its scheduler queue
 // deep (each message spins -u microseconds, 1000 by default, and sends the
 // next): the channel protocol's messages wait behind them, as they would
@@ -146,6 +158,7 @@
 /* readonly */ bool batch_on_stream;
 /* readonly */ int script_mode;
 /* readonly */ int script_moves;
+/* readonly */ int swap_mode;
 
 // -H, -Z, -Y, -B, -K, -G: what each element reports to the main chare.
 // EV_MIGRATED carries the element's own channel's unseenBytes() at its new home
@@ -230,6 +243,7 @@ class Main : public CBase_Main {
   int s_kstep = 0, s_unseen = 0;
   int s_put4_queued = -1;   // -G: whether put 4 was queued when made (-1: no report)
   bool s_spinning = false, s_qd_out = false;
+  bool swap_asked = false;  // -R, -D, -W: element 0 was told to replace its copy
 
 public:
   Main(CkArgMsg* m) {
@@ -253,8 +267,9 @@ public:
     batch_on_stream = false;
     script_mode = 0;
     script_moves = 1;
+    swap_mode = 0;
     int c;
-    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:nob:SHZYBKGm:")) != -1) {
+    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:nob:SHZYBKGm:RDW")) != -1) {
       switch (c) {
         case 's': block_size = atoi(optarg); break;
         case 'i': n_iters = atoi(optarg); break;
@@ -280,8 +295,12 @@ public:
         case 'K': script_mode = 'K'; break;
         case 'G': script_mode = 'G'; break;
         case 'm': script_moves = atoi(optarg); break;
+        case 'R': swap_mode = 'R'; break;
+        case 'D': swap_mode = 'D'; break;
+        case 'W': swap_mode = 'W'; break;
         default: CkAbort("usage: chantest [-s block] [-i iters] [-l] [-p lb_period] [-a] [-q] [-w secs] [-x] [-r] [-e] [-c] "
-                         "[-d fillers] [-u us] [-n] [-o] [-b puts [-S]] [-H | -Z | -Y | -B | -K | -G [-m moves]]");
+                         "[-d fillers] [-u us] [-n] [-o] [-b puts [-S]] [-H | -Z | -Y | -B | -K | -G [-m moves]] "
+                         "[-R | -D | -W]");
       }
     }
     delete m;
@@ -294,6 +313,21 @@ public:
       CkAbort("chantest: -n and -o run alone");
     if (ng_sender && CkNumNodes() != 1) CkAbort("chantest: -n and -o need both PEs in one process (+p2)");
     if (batch_on_stream && batch_puts == 0) CkAbort("chantest: -S goes with -b");
+    if (swap_mode != 0) {
+      if (lb_test || qd_steps || hold_secs > 0 || two_senders || attach_first || put_after_destroy || copy_sender ||
+          fillers > 0 || ng_sender || batch_puts != 0 || script_mode != 0)
+        CkAbort("chantest: -R, -D and -W run alone (with -s)");
+      n_iters = (swap_mode == 'W') ? 4 : 2;
+      if (swap_mode == 'W')
+        CkPrintf("[chantest] -W: after 2 iterations element 0 replaces its idle copy of element 1's channel with a "
+                 "second channel element 1 makes, and puts through it for 2 more\n");
+      else if (swap_mode == 'R')
+        CkPrintf("[chantest] -R: after 2 iterations element 1 sends its channel again and element 0 assigns it over its "
+                 "idle copy; expect the abort saying the channel was assigned again\n");
+      else
+        CkPrintf("[chantest] -D: after 2 iterations element 0 puts and assigns an empty channel over its copy in the "
+                 "same entry method; expect the abort saying a put is not done\n");
+    }
     if (script_mode != 0) {
       if (lb_test || qd_steps || hold_secs > 0 || two_senders || attach_first || put_after_destroy || copy_sender ||
           fillers > 0 || ng_sender || batch_puts != 0)
@@ -419,6 +453,12 @@ public:
   void iterDone(int migrated) {
     migrations += migrated;
     iter++;
+    // -R, -D, -W: after two iterations element 0's copy is replaced.
+    if (swap_mode && iter == 2 && !swap_asked) {
+      swap_asked = true;
+      elem_proxy[0].swapCopy();
+      return;
+    }
     if (iter >= n_iters) {
       if (lb_test && migrations == 0) CkAbort("[chantest] FAIL: -l given, but no element migrated");
       snprintf(pass_line, sizeof(pass_line), "[chantest] PASS: %d iterations verified%s, %d element migrations, %.3f s",
@@ -434,6 +474,16 @@ public:
     else if (batch_puts) CkStartQD(CkCallback(CkIndex_Main::quietThenStep(), thisProxy));
     else startStep();
   }
+
+  // -W: element 0 now puts through the second channel.
+  void swapped() { startStep(); }
+  // -D: the assignment did not abort; element 0 asked to migrate.
+  void dropNotRefused(int pe) {
+    CkPrintf("[chantest] -D: the assignment over element 0's copy with a put not done did not abort; element 0 on PE "
+             "%d asked to migrate\n", pe);
+    CkStartQD(CkCallback(CkIndex_Main::dropQuiet(), thisProxy));
+  }
+  void dropQuiet();   // after Elem
 
   void lbDone(int migrated) {
     migrations += migrated;
@@ -696,6 +746,13 @@ class Elem : public CBase_Elem {
   std::vector<double*> b_bufs;
   std::vector<CkChannel> b_my, b_peer;
   int b_recv = 0, b_steps = 0, b_destroyed = 0;
+  // -R, -D, -W (no migration, so not pupped): puts made and their done
+  // callbacks run; element 0 waits to be idle before asking for the channel;
+  // element 1's second buffer and channel (-W); destroys completed.
+  int w_put = 0, w_done = 0, w_destroyed = 0;
+  bool w_idle_wanted = false;
+  double* second_buf = nullptr;
+  CkChannel second_ch;
   int peer;
   int home_pe;   // the PE this element was on at the last step: counts migrations
   // -a: puts issued, source-dones seen, puts received, moves made
@@ -803,8 +860,12 @@ public:
     container.fill(valueOf(iter, thisIndex));
     // The iteration travels as the put's tag: the peer's arrival can run before
     // its own step(iter) message, so its counter is not what to verify against.
-    CkPut(sendCh(), container.d_local_data, sizeof(double) * block_size,
-          CkPutOpts().stream(container.stream).tag(iter));
+    CkPutOpts opts = CkPutOpts().stream(container.stream).tag(iter);
+    if (swap_mode) {   // -R, -D, -W: element 0 replaces its copy only when idle
+      opts.done(CkCallback(CkIndex_Elem::stepSent(), thisProxy[thisIndex]));
+      w_put++;
+    }
+    CkPut(sendCh(), container.d_local_data, sizeof(double) * block_size, opts);
     if (second_sender)
       CkPut(own_ch, container.d_local_data, sizeof(double) * block_size,
             CkPutOpts().stream(container.stream).tag(iter));
@@ -817,12 +878,18 @@ public:
       return;
     }
     my_ch.destroy(CkCallback(CkIndex_Elem::destroyed(), thisProxy[thisIndex]));
+    if (second_buf) second_ch.destroy(CkCallback(CkIndex_Elem::destroyed(), thisProxy[thisIndex]));   // -W
   }
   void destroyed() {
     if (batch_puts) {
       if (++b_destroyed < batch_puts) return;
       for (double* d : b_bufs) hapiCheck(hapiFree(d));
       b_bufs.clear();
+    }
+    if (second_buf) {   // -W, element 1: both channels
+      if (++w_destroyed < 2) return;
+      hapiCheck(hapiFree(second_buf));
+      second_buf = nullptr;
     }
     contribute(CkCallback(CkReductionTarget(Main, tornDown), main_proxy));
   }
@@ -848,6 +915,59 @@ public:
     CkAbort("[chantest] FAIL: a put on a copied channel's original did not abort\n");
   }
 
+  // -R, -D, -W, element 0, after two iterations.
+  void swapCopy() {
+    if (swap_mode == 'D') { putThenDrop(); return; }
+    w_idle_wanted = true;
+    swapIfIdle();
+  }
+  void stepSent() {
+    w_done++;
+    swapIfIdle();
+  }
+  // -R, -W: every put's done callback has run, so the copy is idle.
+  void swapIfIdle() {
+    if (!w_idle_wanted || w_done < w_put) return;
+    w_idle_wanted = false;
+    thisProxy[peer].sendChannel();
+  }
+  // Element 1: -R its first channel again, -W a second channel on a second buffer.
+  void sendChannel() {
+    if (swap_mode == 'R') {
+      thisProxy[peer].takeReplacement(my_ch);
+      return;
+    }
+    int dev = 0;
+    hapiCheck(hapiGetDevice(&dev));
+    hapiCheck(hapiMalloc((void**)&second_buf, sizeof(double) * block_size));
+    second_ch = CkChannel(second_buf, sizeof(double) * block_size, CkMem::Device, dev,
+                          CkCallback(CkIndex_Elem::arrived(NULL), thisProxy[thisIndex]));
+    thisProxy[peer].takeReplacement(second_ch);
+  }
+  // Element 0, idle: -R must abort here (the same channel again over a copy
+  // that has put); -W goes on through the second channel.
+  void takeReplacement(CkChannel ch) {
+    peer_ch = ch;
+    if (swap_mode == 'R')
+      CkAbort("[chantest] FAIL: -R: element 1's channel assigned again over element 0's copy, which made %d put(s), did "
+              "not abort\n", w_put);
+    main_proxy.swapped();
+  }
+  // -D, element 0: a put with bytes, then the copy replaced before its done
+  // callback. Issued, the put is in flight until its source is done (or, read
+  // by the receiver, until its DONE); without a credit it is queued.
+  void putThenDrop() {
+    container.fill(valueOf(n_iters, thisIndex));
+    CkPut(peer_ch, container.d_local_data, sizeof(double) * block_size,
+          CkPutOpts().stream(container.stream).tag(n_iters).done(CkCallback(CkIndex_Elem::stepSent(), thisProxy[thisIndex])));
+    w_put++;
+    peer_ch = CkChannel();   // must abort
+    migrateMe(1 - CkMyPe());
+    main_proxy.dropNotRefused(CkMyPe());
+  }
+  int holdCount() const { return getCkLocRec()->migrationHolds; }
+  int pendingTo() const { return getCkLocRec()->pendingMigrateTo; }
+
   // -q: quiescence after step(iter): the put of iteration iter must have been taken.
   void checkStep(int iter) {
     if (n_recv != iter + 1)
@@ -867,7 +987,15 @@ public:
 
   void arrived(CkDataMsg* m) {
     if (script_mode) { scriptArrived(m); return; }
-    const CkChannelEvent* e = my_ch.event(m);
+    // -W, element 1: the second channel's events come here too.
+    bool second = false;
+    if (second_buf && m->getLength() >= (int)sizeof(CkChannelEvent)) {
+      CkChannelEvent raw;
+      memcpy(&raw, m->getData(), sizeof(raw));
+      second = (raw.channel == second_ch.id());
+    }
+    CkChannel& rc = second ? second_ch : my_ch;
+    const CkChannelEvent* e = rc.event(m);
     delete m;
     if (e == NULL) return;   // an attach or an announce, handled by the runtime
     int bad = -1; double got = 0.0;
@@ -875,7 +1003,7 @@ public:
     const double want = valueOf(iter, peer);
     // -x: both senders write this buffer, so its contents say nothing; the
     // runtime must abort at the second sender's resolve.
-    if (!two_senders && !container.verify(want, bad, got)) {
+    if (!two_senders && !(second ? container.verifyAt(second_buf, want, bad, got) : container.verify(want, bad, got))) {
       CkAbort("[chantest] element %d on PE %d: iteration %d put %llu (%zu bytes) wrong at index %d: expected %.1f, got %.1f\n",
               thisIndex, CkMyPe(), iter, (unsigned long long)e->seq, e->bytes, bad, want, got);
     }
@@ -883,7 +1011,7 @@ public:
     if (hold_secs > 0 && thisIndex == 0 && n_recv == 0 && !async_moves)
       CcdCallFnAfter(releaseLater, (void*)(intptr_t)thisIndex, 1000.0 * hold_secs);
     else
-      my_ch.release();
+      rc.release();
     if (async_moves) {
       n_recv++;
       if (n_recv == n_iters) { checkDone(); return; }
@@ -1082,6 +1210,18 @@ public:
                CkCallback(CkReductionTarget(Main, lbDone), main_proxy));
   }
 };
+
+// -D: quiescence after the assignment that did not abort and element 0's
+// migrateMe: where element 0 is.
+void Main::dropQuiet() {
+  Elem* e = elem_proxy[0].ckLocal();
+  if (e)
+    CkAbort("[chantest] FAIL: -D: the assignment over a sender's copy with a put not done did not abort, and at "
+            "quiescence element 0 is still on PE %d with %d migration hold(s) and its move to PE %d waiting\n",
+            CkMyPe(), e->holdCount(), e->pendingTo());
+  CkAbort("[chantest] FAIL: -D: the assignment over a sender's copy with a put not done did not abort; element 0 "
+          "migrated\n");
+}
 
 // -d: keeps its PE's scheduler queue deep. One message per filler is in the
 // queue at any time, each spinning fill_us microseconds.
