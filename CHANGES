@@ -85,6 +85,11 @@ Since beta1:
   section's root stays on the PE where the section was delegated, and
   resetSection does nothing.
 
+- Incompatible (#4717): applications and libraries built with an earlier
+  9.0 pre-release must be compiled again, in every build of Charm++, not
+  only relinked: classes they derive from have new virtual functions.
+  Every build now takes the options +coordinator and +newcomer.
+
 - Rule (#4562): after an array's initial population, only
   elements of the same array insert new elements, and a new element
   joins its creator's sequence of reductions, broadcasts and AtSync
@@ -133,11 +138,20 @@ Since beta1:
   program inside an MPI job (#4335). The code given to CkExit reaches
   every process, and CharmLibExit returns it (#4333).
 
-- New, experimental: the no-op rescale, the first part of a
-  shrink/expand without restarting processes: --enable-shrinkexpand,
-  +rescalable, CkRescaleOrderPoint, CkRescaleRequest, and a CCS handler
-  of that name for requests from outside the job (#4458, #4482, #4491,
-  #4510; reconverse #371, #376, #382).
+- New, experimental: shrink/expand without restarting processes:
+  --enable-shrinkexpand, +rescalable, CkRescaleOrderPoint,
+  CkRescaleRequest, and a CCS handler of that name for requests from
+  outside the job (#4458, #4482, #4491, #4510; reconverse #371, #376,
+  #382). A request can remove PEs, and add processes started later with
+  +newcomer, which register with charm_coordinator (+coordinator
+  host:port; reconverse #368, #370). Not in a program that has made
+  sections (CkMulticast, CkDyn). In every build the runtime now takes the
+  options +coordinator and +newcomer: a program that uses one of these
+  names for an option of its own stops at startup.
+  Builds with --enable-shrinkexpand fetch LCI from charmplusplus/lci, a
+  fork with functions that LCI's own repository does not have yet and
+  that LCI's maintainers have not reviewed; every other build keeps
+  LCI's.
 
 - New: Windows on ARM64, the target reconverse-win-arm8 (#4554,
   reconverse #403). sshrun, a launcher for machines reached by ssh with
@@ -235,19 +249,29 @@ Since beta1:
   other elements could read freed memory and crash (test:
   load_balancing/resume_direct_move).
 
+- New rule: a pup method or a migration constructor must not create a
+  chare, group, nodegroup, chare array or array element; the program
+  aborts at the creation and names the class (#4734). Create the object
+  in an entry method or in ckJustMigrated. A group, nodegroup or chare
+  array must not be created while a restart from disk restores objects,
+  also not in ckJustMigrated: create it in the restart callback. A mainchare's migration constructor may still create
+  singleton chares, as ChaNGa's does.
+
 - Fixed, checkpoint: PEs that write later keep the directory name
   (#4324); a disk checkpoint waits for a zero-copy migration's gets
   (#4351); a message to a mainchare or singleton chare that a restart
   did not restore aborts with a message (#4475); a restart no longer
   crashes when a mainchare's migration constructor creates a singleton
-  chare, as ChaNGa's does (#4593). With the syncft build option, an
-  in-memory checkpoint or rollback after a whole array was destroyed no
-  longer crashes, and a rollback after a bound array was destroyed whole
-  is refused as a deletion, as other deletions are (it crashed); each
-  refusal of a rollback names its remedy, a new in-memory checkpoint
-  after the change. A disk checkpoint after a group without a migration
-  constructor was deleted on every PE, as CkIO deletes one when a read
-  session is closed, no longer aborts.
+  chare, as ChaNGa's does (#4593); a group or nodegroup created after a
+  restart on a PE other than 0 no longer takes the id, and the place, of
+  one created there before the checkpoint (#4734). With the syncft build
+  option, an in-memory checkpoint or rollback after a whole array was
+  destroyed no longer crashes, and a rollback after a bound array was
+  destroyed whole is refused as a deletion, as other deletions are (it
+  crashed); each refusal of a rollback names its remedy, a new in-memory
+  checkpoint after the change. A disk checkpoint after a group without a
+  migration constructor was deleted on every PE, as CkIO deletes one
+  when a read session is closed, no longer aborts.
 
 - Fixed, arrays and groups: reductions after out-of-order inactive
   messages and after insertion (#4476, #4479); a multicast tree freed
@@ -1464,9 +1488,10 @@ Checkpoint and fault tolerance:
   0 after startup, asks for a rescale that is carried out at the end of
   a CentralLB step. Only the no-op rescale is accepted. A request is
   refused with a message for a run that cannot rescale, an in-memory
-  checkpoint build, +MetaLB, +LBAsync, +LBPeriod, a balancer that is not
-  a CentralLB, or live regions, counters, targets or device channels
-  (#4491, reconverse #387).
+  checkpoint build, +MetaLB, +LBAsync, +LBPeriod, or a balancer that is
+  not a CentralLB. A step that finds live regions, counters, targets,
+  device channels or persistent channels postpones it (#4491, reconverse
+  #387).
 
 - Since 9.0.0-beta1: a program started with ++server takes rescale
   requests from a client outside the job through the CCS handler

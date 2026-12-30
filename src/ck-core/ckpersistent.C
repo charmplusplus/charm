@@ -200,14 +200,30 @@ const char* describe(const CkObjId& o, char* buf, size_t n) {
 
 /****************************** records ******************************/
 
+// Whether a record or a handle's object, made on PE pe of this process, is this
+// PE's. After a rescale the number can be an older one of the process's one PE.
+inline bool ofThisPe(int pe) {
+  return pe == CkMyPe() || (_ckRescaleMoved() && CkMyNodeSize() == 1);
+}
+
+void putByInc(CkPersistentObj* po) {
+  if (!pe().byInc.emplace(po->self.inc, po).second)
+    CkAbort("ckpersistent: PE %d has two owners with the incarnation %llx\n", CkMyPe(),
+            (unsigned long long)po->self.inc);
+}
+
 CkPersistentObj* newRecord(const CkObjId& id) {
   if (pe().nextInc >= ((CmiUInt8)1 << 40))
     CkAbort("ckpersistent: PE %d made 2^40 records of objects with regions or targets\n", CkMyPe());
   auto* po = new CkPersistentObj();
   po->pe = CkMyPe();
   po->self = id;
-  po->self.inc = ((CmiUInt8)CkMyPe() << 40) | pe().nextInc++;
-  pe().byInc[po->self.inc] = po;
+  // A record keeps its incarnation when its element moves, and a rescale gives a
+  // PE number to another PE: after one, the number no process had before (a
+  // rescalable run has one PE per process).
+  const int number = _ckRescaleMoved() ? _ckRescaleStartNode() : CkMyPe();
+  po->self.inc = ((CmiUInt8)number << 40) | pe().nextInc++;
+  putByInc(po);
   return po;
 }
 
@@ -1842,7 +1858,7 @@ inline void recordEdge(const CkTargetCache* e, const CkObjId& owner, int ownerPe
 // A registered copy is used on the PE of its entry's record: origin calls run
 // on the origin object's own PE thread.
 void checkOriginPe(const CkTargetCache* e, const char* call) {
-  if (e->obj->pe == CkMyPe()) return;
+  if (ofThisPe(e->obj->pe)) return;
   char b[96];
   CkAbort("%s: called on PE %d through a target of %s, an origin on PE %d; CkPut, CkGet, CkSignal and copies of "
           "a target run on the origin object's own PE thread, never in a CkLoop or OpenMP helper\n",
@@ -2258,7 +2274,7 @@ void releaseCounter(CkCounterImpl* c) {
     deleteCounterImpl(c);
     return;
   }
-  if (c->ownerPe != CkMyPe()) {
+  if (!ofThisPe(c->ownerPe)) {
     forwardRelease(c->ownerPe, c, 2);
     return;
   }
@@ -2278,7 +2294,7 @@ void releaseRegion(CkRegionImpl* r) {
     deleteRegionImpl(r);
     return;
   }
-  if (r->ownerPe != CkMyPe()) {
+  if (!ofThisPe(r->ownerPe)) {
     forwardRelease(r->ownerPe, r, 1);
     return;
   }
@@ -3965,7 +3981,7 @@ void pupOwnerSection(PUP::er& p, CkPersistentObj* po) {
   auto it = pe().byInc.find(po->self.inc);  // the incarnation newRecord gave it
   if (it != pe().byInc.end() && it->second == po) pe().byInc.erase(it);
   po->self.inc = inc;
-  pe().byInc[inc] = po;
+  putByInc(po);
   po->arrived = true;
 }
 

@@ -582,6 +582,11 @@ class CkArray : public CkReductionMgr
   // We need a separate buffer for demand creation messages because it also serves as an
   // indicator of whether a demand creation request has already been sent.
   IndexMsgBuffer bufferedCreationMsgs;
+
+public:
+  /// Messages kept here for elements whose location, or creation, is awaited.
+  long heldMessages() const;
+private:
   // Home side: demand creations asked for whose element has not registered yet. One is
   // approved at a time (requestDemandCreation); the latest request is kept, and is
   // approved if the element dies first while someone still waits (demandCreationDied):

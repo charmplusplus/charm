@@ -14,6 +14,7 @@ More documentation goes here...
 #endif
 #include <string.h>
 #include <atomic>
+#include <climits>
 #include <sstream>
 using std::ostringstream;
 #include <errno.h>
@@ -50,6 +51,7 @@ long long CkCheckpointMigrationWaits()
 {
   return _checkpointMigrationWaits.load(std::memory_order_relaxed);
 }
+void CkResetMigrationCounts() { CkpvAccess(peMigrations) = PeMigrations(); }
 void CkMigrationStarted() { CkpvAccess(peMigrations).started++; }
 void CkMigrationFinished() { CkpvAccess(peMigrations).finished++; }
 void CkMigrationCounts(long long *started, long long *finished)
@@ -197,7 +199,7 @@ static FILE* openCheckpointFile(const char *dirname, const char *basename,
 class CkCheckpointWriteMgr : public CBase_CkCheckpointWriteMgr
 {
 private:
-  const int firstPE = CkNodeFirst(CkMyNode());
+  static int firstPE() { return CkNodeFirst(CkMyNode()); }  // a rescale can change it
   const int nodeSize = CkMyNodeSize();
   int numWriters = CkMyNodeSize();
   int numComplete = 0;
@@ -231,6 +233,8 @@ public:
 
   CkCheckpointWriteMgr(CkMigrateMessage* m) : CBase_CkCheckpointWriteMgr(m) {}
 
+  bool busy() const { return inProgress; }
+
   void Checkpoint(const char* dirname, CkCallback cb, bool requestStatus = false,
                   int writersPerNode = 0)
   {
@@ -247,7 +251,7 @@ public:
     // The writes wait until no array element is inside a migration message or
     // has a migrateMe request queued, since no PE would write it. This node's
     // PEs count first once it has the request, so Write comes after it.
-    for (int pe = firstPE; pe < firstPE + nodeSize; pe++)
+    for (int pe = firstPE(); pe < firstPE() + nodeSize; pe++)
       CProxy_CkCheckpointMgr(_sysChkptMgr)[pe].CountMigrations();
   }
 
@@ -315,7 +319,7 @@ public:
 
   void Write()
   {
-    for (index = firstPE; index < firstPE + numWriters; index++)
+    for (index = firstPE(); index < firstPE() + numWriters; index++)
       CProxy_CkCheckpointMgr(_sysChkptMgr)[index].Checkpoint(dirname.c_str(), cb, requestStatus);
   }
 
@@ -324,7 +328,7 @@ public:
     numComplete++;
 
     // If there's another PE to kick off, do so
-    if (index < firstPE + nodeSize)
+    if (index < firstPE() + nodeSize)
     {
       CProxy_CkCheckpointMgr(_sysChkptMgr)[index].Checkpoint(dirname.c_str(), cb, requestStatus);
       index++;
@@ -336,6 +340,11 @@ public:
     }
   }
 };
+
+bool CkDiskCheckpointInProgress()
+{
+  return CProxy_CkCheckpointWriteMgr(_sysChkptWriteMgr).ckLocalBranch()->busy();
+}
 
 /**
  * There is only one Checkpoint Manager in the whole system
@@ -531,6 +540,7 @@ void CkPupMainChareData(PUP::er &p, CkArgMsg *args)
 		if(entryMigCtor!=-1) {
 			Chare* obj;
 			if (p.isUnpacking()) {
+				CkPupScope scope(CK_PUP_MAIN_CTOR);
 				DEBCHK("MainChare PUP'ed: name = %s, idx = %d, size = %d\n", entry->name, i, entry->size);
 				obj = CkAllocateChare(chareIdx);
 				_mainTable[i]->setObj(obj);
@@ -548,6 +558,7 @@ void CkPupMainChareData(PUP::er &p, CkArgMsg *args)
 			}
 			else 
 			 	obj = (Chare *)_mainTable[i]->getObj();
+			CkPupScope scope(chareIdx);
 			obj->virtual_pup(p);
 		}
 	}
@@ -586,14 +597,10 @@ void CkPupChareData(PUP::er &p)
 	// present or not, must land at index i: CkCreateLocalChare appends the
 	// restored chare, and a chare deleted before the checkpoint is appended
 	// as an empty slot.
-	if (p.isUnpacking() && CkpvAccess(chare_objs).size() != (size_t)i)
-	  CkAbort("Restart: chare slot %d of PE %d would land at index %zu: a chare "
-	          "was created on this PE while its singleton chares were being "
-	          "restored (for example by a singleton chare's migration constructor "
-	          "or pup) [combo P51]. Create it after the restart callback.\n",
-	          i, CkMyPe(), CkpvAccess(chare_objs).size());
+	if (p.isUnpacking()) CkEnforce(CkpvAccess(chare_objs).size() == (size_t)i);
 	if(pup_flag)
 	{
+	  CkPupScope scope(chare_type);
 	  if (p.isUnpacking()) {
 		  int migCtor = _chareTable[chare_type]->migCtor;
 		  if(migCtor==-1) {
@@ -629,13 +636,7 @@ void CkPupChareData(PUP::er &p)
 	// A virtual id holds its index i in vidblocks, so as for chare_objs every
 	// entry lands at index i on unpack, a deleted chare's as an empty entry.
 	if (p.isUnpacking()) {
-	  if (CkpvAccess(vidblocks).size() != (size_t)i)
-	    CkAbort("Restart: virtual id %d of PE %d would land at index %zu: a chare "
-	            "was created on this PE while its singleton chares were being "
-	            "restored (for example by a singleton chare's migration "
-	            "constructor or pup) [combo P51]. Create it after the restart "
-	            "callback.\n",
-	            i, CkMyPe(), CkpvAccess(vidblocks).size());
+	  CkEnforce(CkpvAccess(vidblocks).size() == (size_t)i);
 	  CkpvAccess(vidblocks).push_back(pup_flag ? new VidBlock() : NULL);
 	}
 	if(pup_flag)
@@ -654,9 +655,26 @@ void CkPupChareData(PUP::er &p)
 
 typedef void GroupCreationFn(CkGroupID groupID, int constructorIdx, envelope *env);
 
+// The number that this place (PE or process) gives to the next group it creates
+// after a restart: past those in the restored ids that _getGroupIdx can make here
+// (for PE 0 the ids themselves), also when the number of places has changed.
+static unsigned int nextGroupNumber(const std::vector<GroupInfo> &groups, int place,
+                                    int numPlaces)
+{
+  int next = 1;
+  const int first = place == 0 ? 0 : -_getGroupIdx(numPlaces, place, 0);
+  const int count = place == 0 ? INT_MAX : -_getGroupIdx(numPlaces, 1, 0);
+  for (const GroupInfo &g : groups)
+  {
+    const int number = (place == 0 ? g.gID.idx : -g.gID.idx) - first;
+    if (number >= next && number < count) next = number + 1;
+  }
+  return next;
+}
+
 static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *objectTable,
                               unsigned int &numObjects, int constructionMsgType,
-                              GroupCreationFn creationFn
+                              GroupCreationFn creationFn, int place, int numPlaces
                              )
 {
   int numGroups = 0, i;
@@ -685,19 +703,23 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
   }
   p|tmpInfo;
 
-  int maxGroup = 0;
+  if (p.isUnpacking()) numObjects = nextGroupNumber(tmpInfo, place, numPlaces);
+
   for (i = 0; i < numGroups; i++) 
   {
     if (!tmpInfo[i].present)
       continue;
 
     CkGroupID gID = tmpInfo[i].gID;
+    const int eIdx = tmpInfo[i].MigCtor;
     if (p.isUnpacking()) {
-      int eIdx = tmpInfo[i].MigCtor;
       if (eIdx == -1) {
         CkPrintf("[%d] ERROR> (Node)Group %s's migration constructor is not defined!\n", CkMyPe(), tmpInfo[i].name.c_str());
         CkAbort("Abort");
       }
+    }
+    CkPupScope scope(_entryTable[eIdx]->chareIdx);
+    if (p.isUnpacking()) {
       void *m = CkAllocSysMsg();
       envelope* env = UsrToEnv((CkMessage *)m);
       env->setMsgtype(constructionMsgType);
@@ -705,9 +727,6 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
       {
         creationFn(gID, eIdx, env);
       }
-      if(gID.idx > maxGroup)
-          maxGroup = gID.idx;
-
       CkFreeSysMsg(m);
     }   // end of unPacking
     IrrGroup *gobj = objectTable->find(gID).getObj();
@@ -716,20 +735,47 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
     // if using migration constructor, you'd better have a pup
     gobj->virtual_pup(p);
   }
+}
 
-  if (p.isUnpacking()) {
-    if(CkMyPe()==0)
-      numObjects = maxGroup+1;
-    else
-      numObjects = 1;
-  }
+// The name of a group or nodegroup of this PE, not destroyed, that has no
+// migration constructor, or null.
+const char *CkGroupWithoutMigCtor()
+{
+  auto find = [](const GroupIDTable &ids, GroupTable *table) -> const char * {
+    for (const CkGroupID &id : ids) {
+      TableEntry &ent = table->find(id);
+      if (ent.getObj() == nullptr) continue;
+      const ChareInfo *c = _chareTable[ent.getcIdx()];
+      if (c->migCtor == -1) return c->name;
+    }
+    return nullptr;
+  };
+  const char *name = find(*CkpvAccess(_groupIDTable), CkpvAccess(_groupTable));
+  return name != nullptr ? name
+                         : find(CksvAccess(_nodeGroupIDTable), CksvAccess(_nodeGroupTable));
+}
+
+const char *CkGroupRescaleRefusal(const char **name)
+{
+  auto find = [name](const GroupIDTable &ids, GroupTable *table) -> const char * {
+    for (const CkGroupID &id : ids) {
+      const IrrGroup *obj = table->find(id).getObj();
+      const char *why = obj != nullptr ? obj->ckRescaleRefusal() : nullptr;
+      if (why == nullptr) continue;
+      *name = _chareTable[table->find(id).getcIdx()]->name;
+      return why;
+    }
+    return nullptr;
+  };
+  const char *why = find(*CkpvAccess(_groupIDTable), CkpvAccess(_groupTable));
+  return why != nullptr ? why : find(CksvAccess(_nodeGroupIDTable), CksvAccess(_nodeGroupTable));
 }
 
 void CkPupGroupData(PUP::er &p
   )
 {
         CkPupPerPlaceData(p, CkpvAccess(_groupIDTable), CkpvAccess(_groupTable),
-                          CkpvAccess(_numGroups), BocInitMsg, &CkCreateLocalGroup
+                          CkpvAccess(_numGroups), BocInitMsg, &CkCreateLocalGroup, CkMyPe(), CkNumPes()
                          );
 }
 
@@ -738,7 +784,7 @@ void CkPupNodeGroupData(PUP::er &p
 {
           CkPupPerPlaceData(p, &CksvAccess(_nodeGroupIDTable),
                             CksvAccess(_nodeGroupTable), CksvAccess(_numNodeGroups),
-                            NodeBocInitMsg, &CkCreateLocalNodeGroup
+                            NodeBocInitMsg, &CkCreateLocalNodeGroup, CkMyNode(), CkNumNodes()
                            );
 }
 

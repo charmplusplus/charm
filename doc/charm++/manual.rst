@@ -4067,6 +4067,18 @@ will:
 
 -  Call your ckJustMigrated method
 
+A ``pup`` method or a migration constructor must not create a chare, group,
+nodegroup or chare array, nor insert an array element. The rule holds for
+every kind of object and in every run, at a migration, a checkpoint and a
+restart; the program aborts at the creation (``[combo P77]``). Create the
+object in an entry method or in ``ckJustMigrated`` instead. A restart from disk
+also calls ``ckJustMigrated``, and ``ckJustRestored``, while it restores the
+objects: a group, nodegroup or chare array must not be created there either
+(the program aborts); create it in the restart callback. In ``ckJustMigrated``,
+do not insert an element bound to the one that has just arrived. The one
+exception to the rule: a mainchare's migration constructor may create singleton
+chares.
+
 ``ckAboutToMigrate`` and ``ckJustMigrated`` are hooks for the element's own
 needs; the default versions do nothing. ``ckAboutToMigrate`` runs on the old
 processor before the first pup call: use it to release what cannot migrate
@@ -7915,6 +7927,34 @@ internal to the runtime system and is not used in the calculation of
 processor numbers. procNum may return -1 for an index the map has no PE
 for; ``insert()`` of such an index must then be given a PE.
 
+procNum must return the same PE for an index on every PE. A map that calls
+``CkNumPes()`` in procNum, as BlockMap does, or that never uses the number of
+PEs, needs nothing more when the program is rescaled (section
+:numref:`sec:shrinkexpand`). A map that keeps the number in a member, or a table
+computed from it, must compute it again in ``rescaleReset()``, which the
+runtime calls on every PE that stays, once for each array that uses the map:
+
+.. code-block:: c++
+
+    class CyclicMap : public CBase_CyclicMap {
+      int pes = CkNumPes();
+    public:
+      CyclicMap() {}
+      CyclicMap(CkMigrateMessage *m) : CBase_CyclicMap(m) {}
+      int procNum(int, const CkArrayIndex &idx) override {
+        return idx.data()[0] % pes;
+      }
+      void rescaleReset() override { pes = CkNumPes(); }
+      void pup(PUP::er &p) override {
+        CBase_CyclicMap::pup(p);
+        if (p.isUnpacking()) pes = CkNumPes();  // a new PE, or a restart
+      }
+    };
+
+It is not called for a map that no array uses yet, so create such a map
+after the rescale. If the number of PEs changed in between, an array created
+with the old map gets some elements twice or not at all, without an error.
+
 Once you’ve instantiated a custom map object, you can use it to control
 the location of a new array’s elements using the setMap method of the
 CkArrayOptions object described above. For example, if you’ve declared a
@@ -10260,9 +10300,9 @@ singleton chares (``CProxy_Foo::ckNew``); their constructors run after
 the restart has completed, and when the restart uses the checkpoint's
 number of PEs they get ids distinct from those of the restored ones. It
 must not create groups, nodegroups or chare arrays: create those in the
-restart callback. A singleton chare's own migration constructor or PUP
-routine must not create chares at all; the restart aborts if one does
-(create it after the restart callback instead).
+restart callback. This is the one exception to the rule that no object is
+created in a migration constructor or a ``pup`` method
+(:numref:`arraymigratable`).
 
 The checkpoint must be recorded at a synchronization point in the
 application, to ensure a consistent state upon restart. One easy way to
@@ -12727,8 +12767,11 @@ the transport does:
   attachments), and the load balancer's communication graph records these
   transfers as the array messages they are.
 
-A rescale is refused while any region, counter or target exists, in message
-mode as in direct mode ([combo M30]): destroy them before requesting one.
+A rescale waits for the program's regions, counters and targets, in message
+mode as in direct mode: a step that finds one anywhere in the job postpones
+the request, which is refused after ``+rescale_max_postponements`` steps
+([combo M30]; "Rescale" below). Destroy them when the program learns of the
+request.
 
 The tests are ``region_async`` in ``tests/charm++/persistent`` (owners and
 origins migrating in the middle of rounds, under ``migrateMe`` and
@@ -15269,14 +15312,17 @@ Malleability: Shrink/Expand Number of Processors
 ------------------------------------------------
 
 This branch is gaining a shrink/expand that rescales a running job
-without restarting its processes. This version carries out only the
-no-op rescale, in which every process and PE stays: every PE leaves its
-scheduler at a moment called the rescale point, and every process then
-runs Charm++'s initialization a second time, keeping all of its state
-(chares, array elements, groups, nodegroups, readonlies, messages in its
-queues). The version described in the second part of this section,
-which checkpoints the job, exits and restarts it at the new size
-through ``charmrun``, is on the classic branch only (Charm++ 8.1).
+without restarting its processes. A rescale keeps every PE (a no-op),
+removes some of them, adds some, or both. Removing and adding PEs is
+experimental in this version: its interface and rules may change, and only
+the combinations listed at the end of this section are tested. Every PE leaves its
+scheduler at a moment called the rescale point. A PE that is removed
+ends there. Every process that stays then runs Charm++'s initialization
+a second time, keeping all of its state (chares, array elements, groups,
+nodegroups, readonlies, messages in its queues). The version described
+in the second part of this section, which checkpoints the job, exits and
+restarts it at the new size through ``charmrun``, is on the classic
+branch only (Charm++ 8.1).
 
 No-restart rescale
 ~~~~~~~~~~~~~~~~~~
@@ -15294,35 +15340,42 @@ several PEs per process if it asks for them. Because a rescalable run has
 one PE per process, messages between PEs of the same node go through the
 network backend, not through shared memory within a process.
 
+Only whole processes are removed or added. With one PE per process the two
+counts are the same, and this section gives PE numbers: to remove PE 5 is
+to end process 5, and a PE that is added is a new process.
+
 Requesting a rescale. On PE 0, after startup, a program requests a
 rescale with
 
 .. code-block:: c++
 
-   int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply);
+   int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply,
+                        double giveUpAfter = 0);
 
 ``keep`` has ``CkNumPes()`` entries, nonzero for each PE that stays, or
-is ``NULL`` (every PE stays). This version carries out only the no-op
-rescale: ``targetNumPes`` must be ``CkNumPes()`` and every PE kept. The
-call returns the request's number (1, 2, ...). The rescale is carried
-out at the end of the next load balancing step of a centralized balancer
-(a ``CentralLB``, for example ``+balancer GreedyRefineCentralLB``),
-after the step's migrations, while the elements that called ``AtSync``
-are held; they receive ``ResumeFromSync`` after the rescale. ``reply``
-receives one ``CkDataMsg`` whose data is a ``CkRescaleReply``:
-``outcome`` (``CK_RESCALE_CARRIED_OUT``, ``CK_RESCALE_SUPERSEDED`` or
-``CK_RESCALE_REFUSED``), ``seq`` (the request's number), ``step`` (the
-load balancing step, or -1), ``postponements`` and ``text``. The reply is
-sent once, with the final outcome: carried out; superseded, when a newer
-request replaced this one before its rescale point; or refused. A step
-at which the request cannot be carried out (one of the checks below
-fails) postpones it to the next step, and PE 0 prints
-``Charm++> Warning: rescale request S postponed at LB step T (k of K):
-<cause>``; after ``K`` postponements (``+rescale_max_postponements K``,
-default 10) the request is refused, and the reply names the last cause
-and the remedy. A request made after PE 0 has sent its statistics for a
-step waits for the next step. ``CkRescaleRequest`` aborts off PE 0 and
-before startup has finished.
+is ``NULL`` (every PE stays). ``targetNumPes`` must be the number of PEs
+kept plus the number of PEs to add, and PE 0 must stay ("Removing PEs",
+below). The call returns the
+request's number (1, 2, ...). The rescale is carried out at the end of
+the next load balancing step of a centralized balancer (a ``CentralLB``,
+for example ``+balancer GreedyRefineCentralLB``), after the step's
+migrations, while the elements that called ``AtSync`` are held; they
+receive ``ResumeFromSync`` after the rescale. ``reply`` receives one
+``CkDataMsg`` whose data is a ``CkRescaleReply``: ``outcome``
+(``CK_RESCALE_CARRIED_OUT``, ``CK_RESCALE_SUPERSEDED``,
+``CK_RESCALE_REFUSED`` or ``CK_RESCALE_EXPIRED``), ``seq`` (the request's number), ``step`` (the
+load balancing step, or -1), ``postponements`` and ``text``. The reply
+is sent once, with the final outcome: carried out; superseded, when a
+newer request replaced this one before its rescale point; refused; or
+expired ("PEs that will be taken away", below). A
+step at which the request cannot be carried out (one of the checks below
+fails) postpones it to the next step, and PE 0 prints ``Charm++>
+Warning: rescale request S postponed at LB step T (k of K): <cause>``;
+after ``K`` postponements (``+rescale_max_postponements K``, default 10)
+the request is refused, and the reply names the last cause and the
+remedy. A request made after PE 0 has sent its statistics for a step
+waits for the next step. ``CkRescaleRequest`` aborts off PE 0 and before
+startup has finished.
 
 Each PE learns of a request when PE 0 announces it. On that PE,
 ``CkRescaleArmed()`` then returns the request's number until the request
@@ -15342,19 +15395,245 @@ before the ``pup``).
 
 A request is refused (its reply says why, with the remedy, and PE 0
 prints ``Charm++> Rescale request N refused: ...``) in a run that cannot
-rescale, after the exit has started, when it names PE 0 as leaving or is
-not the no-op, and with: the meta-balancer (``+MetaLB``); asynchronous
-load balancing (``+LBAsync``, ``CkLBSetAsync``); timer-driven load
-balancing (``+LBPeriod``, ``LBManager::SetLBPeriod``); a balancer that is
-not a ``CentralLB``, such as ``TreeLB`` (the default, and the balancer
-behind the legacy names ``GreedyLB``, ``GreedyRefineLB``, ``RefineLB``),
-``DistributedLB`` or the hybrid balancers, or no balancer; an in-memory
-checkpoint build (``--enable-syncft``); and while regions, counters or
-targets of the persistent family, device channels (``CkChannel``) or
-Converse persistent channels (``CmiCreatePersistent``) exist anywhere in
-the job. Each is checked when the request is made, as far as PE 0 can
-see it, and again at every step that carries the request, with every
-PE's state. A refused request does not replace a pending one.
+rescale, after the exit has started, when it names PE 0 as leaving, when
+the target is below the number of PEs kept, when it removes or adds PEs
+and the run cannot do that ("Removing PEs" and "Adding PEs", below), and
+with: the meta-balancer
+(``+MetaLB``); asynchronous load balancing (``+LBAsync``,
+``CkLBSetAsync``); timer-driven load balancing (``+LBPeriod``,
+``LBManager::SetLBPeriod``); a balancer that is not a ``CentralLB``,
+such as ``TreeLB`` (the default, and the balancer behind the legacy
+names ``GreedyLB``, ``GreedyRefineLB``, ``RefineLB``), ``DistributedLB``
+or the hybrid balancers, or no balancer; and an in-memory checkpoint
+build (``--enable-syncft``).
+Each is checked when the request is made, as far as PE 0 can see it, and
+again at every step that carries the request, with every PE's state. A
+refused request does not replace a pending one.
+
+Regions, counters and targets ``[combo M30]``, device channels
+(``CkChannel``, ``[combo M32]``) and Converse persistent channels
+(``CmiCreatePersistent``, ``[combo M33]``) must be destroyed before the step
+that carries the request out. A step that finds one anywhere in the job
+postpones the request. A request can come from outside the program, so the
+program destroys them when it learns of the request, in the callback of
+``CkRescaleOnRequest`` or when ``CkRescaleArmed()`` is nonzero, and enters
+the next step after their destroy callbacks. It creates them again after the
+rescale.
+
+With ``+rescalable``, start a disk checkpoint (``CkStartCheckpoint``) only
+between load balancing steps, after a barrier, and wait for its callback before
+the next ``AtSync``. A step that carries a request and finds a checkpoint in
+progress aborts the run (``[combo P76]``). A checkpoint can be written after a
+rescale as before one. PE numbers that the program stored are its own to correct, as after the
+rescale.
+
+Removing PEs. A request removes the PEs whose entry in ``keep`` is zero.
+For example, on PE 0 of a run with at least two PEs, this removes the
+last one:
+
+.. code-block:: c++
+
+   std::vector<char> keep(CkNumPes(), 1);
+   keep[CkNumPes() - 1] = 0;
+   CkRescaleRequest(CkNumPes() - 1, keep.data(),
+                    CkCallback(CkIndex_Main::rescaled(nullptr), thisProxy));
+
+The load balancing step that carries the request moves the array elements
+off these PEs, and their processes leave the job at the rescale point.
+The change of processes needs LCI with its libfabric (OFI) backend: start
+the program with ``LCI_ATTR_BACKEND=ofi`` in the environment where LCI
+chooses another backend by default. A run that uses another backend, or a
+run of one process, refuses the request.
+
+- Numbering. The PEs that stay keep their order and are numbered from 0
+  without gaps. When PE 1 of 4 is removed, PE 0 stays 0, PE 2 becomes 1
+  and PE 3 becomes 2. PE 0 is always the same process.
+- What changes on the PEs that stay. ``CkMyPe()``, ``CkNumPes()``,
+  ``CkMyNode()`` and ``CkNumNodes()`` return the new values, and
+  ``thisIndex`` of a group's or nodegroup's branch is its new number.
+  The program's data in chares, group branches and readonlies is as it
+  was, so a program computes again what it derived from the number of
+  PEs: a table with an entry per PE, a neighbor in a tree or ring of PEs,
+  a count of messages to expect. The reply is sent after the change, and
+  array elements receive ``ResumeFromSync`` after it.
+- What is lost. On a PE that is removed, everything but the array
+  elements is lost: the state of its group and nodegroup branches,
+  user-level threads, and timers. A
+  program that needs data from a group's branch sends it to a PE that
+  stays before the step, for example when the callback registered with
+  ``CkRescaleOnRequest`` runs.
+- Stored PE numbers are out of date after the change (not checked). This
+  covers a PE number in the program's data; a proxy or a callback to one
+  branch of a group (``groupProxy[pe]``); a future (``CkFuture``) or a
+  semaphore (``CkSemaID``); a ``CkNcpyBuffer``, which must be made again;
+  and a callback to a group's branch registered as a CCS handler. An old
+  number can now be that of another PE (when PE 1 of 4 leaves, 2 is the PE
+  that was 3), and the message goes there without an error.
+- What a removed process does. ``charm_main`` returns in it, so its
+  ``main`` returns 0 and the process exits while the others go on.
+  Charm++'s own exit sequence does not run in it.
+- Every element must be able to leave. The request is refused at the
+  step if an array element is still on a PE that is unavailable to the
+  balancer after the step's migrations: one that is not migratable
+  (``setMigratable(false)``), or one the balancer did not move. This
+  counts the PEs the request removes and also PEs that the program made
+  unavailable with ``set_avail_vector``. The elements that the step moved
+  are not moved back. If ``set_avail_vector`` leaves only PEs that the
+  request removes, the run aborts at the step.
+- Chares that are not array elements cannot move, and their proxies hold a PE
+  number. The request is refused at the step (``[combo P73]``) while one is on
+  a PE that it removes or whose number it changes, or was created from there
+  with an id (``CProxy_X::ckNew`` that returns a proxy). Chares on PE 0, and on
+  PEs below the first one that is removed, are not affected. CkLoop makes no
+  such chares in a rescalable run: its loops run on the calling PE, which
+  calls the loop's function once, with the whole range.
+- Sections. A request that removes or adds PEs is refused once the program
+  has made a section: an array section, also one over several arrays, a
+  group section delegated to ``CkMulticastMgr``, or a section made by a
+  program in another language through CkDyn. This holds also for a section
+  that is no longer used. Request the rescale before the first section is
+  made, or use array broadcasts and reductions instead. A request that keeps
+  every PE is carried out. A group section that is not delegated is not
+  checked: it keeps the PE numbers it was made with.
+- Groups that depend on the number of PEs at their creation. A group or
+  nodegroup can refuse a change of the PEs: it overrides
+  ``const char *ckRescaleRefusal() const`` and returns the reason, and a
+  request that removes or adds PEs is refused with it. TRAM's streamers
+  (``NDMeshStreamer``) do this, and the libraries allGather, Barrier and
+  collision detection (threaded, or with a client made by
+  ``CollideDistributedClient``), and a CkIO read session made with a list of
+  PEs, until it is closed.
+- In a GPU build (``cuda`` or ``hip``) and in an AMPI program, a request that
+  removes or adds PEs is refused (``[combo M36]``, ``[combo P72]``).
+- With ``+LBCentPE``, the PE it names must stay; otherwise the request
+  is refused.
+- Tracing. A request that removes or adds PEs is refused when the program is
+  linked with a trace module (``-tracemode projections``, for example), also
+  with ``+traceoff``: a PE writes its log under the number it had at the
+  start, and a PE that left writes no end of its log. Trace a run that does
+  not rescale. A request that keeps every PE can be traced.
+- The program must be quiet at the step. The rescale point is postponed
+  while an entry method message is in flight or waits in a queue, or
+  while a quiescence detection (``CkStartQD``) is in progress (the list
+  of checks is below), and while the runtime holds a message to an array
+  element that does not exist (yet). A message sent to an element after it
+  was destroyed can be held for the rest of the run; every request is then
+  refused in the end.
+- A request made while the rescale point of a request that removes PEs is
+  in progress is refused once the PEs have left, because its ``keep``
+  uses the old numbers: request again.
+
+PEs that will be taken away. A cloud provider gives notice, for example two
+minutes, before it takes back a spot instance. The request for such PEs says
+how many seconds it may wait, in ``giveUpAfter``; about half of the notice
+leaves the other half for a checkpoint. Such a request is not refused after
+``K`` postponements. If it has not been carried out when the time is over, it
+is withdrawn (``CK_RESCALE_EXPIRED``), and the callbacks registered with
+
+.. code-block:: c++
+
+   void CkRescaleOnExpired(const CkCallback &cb);
+
+are sent a ``CkDataMsg`` holding the request's number (an ``int``). The
+program then writes a disk checkpoint (``CkStartCheckpoint``) at its next
+safe point and exits, and whoever started it restarts it with ``+restart`` on
+the machines that are left:
+
+.. code-block:: c++
+
+   // in the main chare, at startup and after a restart
+   CkRescaleOnExpired(CkCallback(CkIndex_Main::expired(nullptr), thisProxy));
+
+   // at the end of an iteration, if expired() has been called
+   CkStartCheckpoint("ckpt", CkCallback(CkCallback::ckExit));
+
+- The callback can arrive during a load balancing step. Do not start the
+  checkpoint in it: start it at the next barrier between steps.
+- The callback is sent also for a request that was refused, at its give-up
+  time and not before, so that a corrected request can still be made. A newer
+  request that is accepted takes the place of an older one: if it has no
+  ``giveUpAfter``, no callback is sent, so a request with a give-up time that
+  is superseded by one without never expires.
+- A rescale point in progress at the give-up time is finished first. If it
+  carries the request out, no callback is sent.
+- The runtime does not end the program. A program without this callback, or
+  that has no time left for the checkpoint, is lost with the machine.
+- Registrations are per PE and are kept, renumbered and lost as those of
+  ``CkRescaleOnRequest``. One callback, to the main chare, is enough.
+- The time is measured by PE 0's scheduler: an entry method that runs on PE 0
+  at that moment ends first.
+
+Adding PEs. The program ``charm_coordinator``, in the ``bin`` directory of
+the build, lets processes join the job. Start it first, on any host that
+process 0 and the processes that are to join can reach; it prints the port
+it listens on, and runs until it is killed. If it ends, the job goes on, and
+no process can join any more; if it stops answering for 30 seconds, the job
+aborts. The
+job is then started with ``+coordinator <host>:<port>``. A process that is
+to join is the same program, started by itself at any time and on any
+node, with the same options and ``+newcomer``:
+
+.. code-block:: bash
+
+   $ export CHARM_COORDINATOR_TOKEN=$(openssl rand -hex 16)
+   $ charm_coordinator --port 7777 &
+   $ srun -n 4 ./app args +pe 4 +rescalable +coordinator $HOST:7777 &
+   $ srun -n 1 ./app args +pe 1 +rescalable +coordinator $HOST:7777 +newcomer &
+
+It registers with the coordinator, and then waits until a request
+takes it in. On PE 0, ``CkRescaleWaiting()`` returns the number of
+processes that wait. A request whose target is the number of PEs kept plus
+``k`` takes in ``k`` of them:
+
+.. code-block:: c++
+
+   if (CkRescaleWaiting() >= 1)
+     CkRescaleRequest(CkNumPes() + 1, nullptr, reply);
+
+- The new PEs get the numbers after those of the PEs that stay. One
+  request can remove and add PEs.
+- A new PE runs no mainchare constructor. It receives the readonlies and
+  the branches of all groups and nodegroups from PE 0, as a restart from a
+  checkpoint on more PEs does, so each group and nodegroup needs a
+  migration constructor (``group [migratable]``) and a ``pup`` routine; a
+  request that adds PEs is refused otherwise, and also when the program has
+  registered a Converse handler outside its ``initnode`` and ``initproc``
+  routines. (PE 0 checks this for the request; if only another PE has
+  registered one, the job aborts at the rescale point.) In a branch's
+  ``pup`` with
+  ``p.isUnpacking()`` true, compute again what belongs to the PE.
+- A custom array map that keeps the number of PEs, or something computed
+  from it, overrides ``rescaleReset()`` to compute it again on the PEs that
+  stay (section :numref:`array map`): its ``pup`` runs on the new PE only.
+  Without the override the PEs can disagree about where elements are, and
+  messages are lost without an error.
+- It gets array elements at once: after the step that carries the request,
+  when the new PEs are there, another balancing step runs before the
+  elements receive ``ResumeFromSync``. It uses the loads measured before
+  the request (with ``+LBGreedyRefineTolerance 0``, an element that the first
+  step moved counts with no load).
+- To bind a new process, use ``+pemap``: it takes effect when the process has
+  its PE number. The processes that stay keep their CPUs also when they are
+  renumbered, so the map can give a new process a CPU that one of them holds;
+  that costs speed only. With ``+setcpuaffinity`` alone a new process runs
+  unbound, and the operating system places it. It ignores
+  ``++server`` and ``++server-port``, with a warning: the CCS server is on PE 0.
+- With more than one ``+balancer`` option, a new PE starts at the balancer
+  that the others use at that time.
+- What the program registered while it ran is missing on a new PE unless a
+  group's ``pup`` registers it again: callbacks of ``CkRescaleOnRequest`` and
+  CCS handlers. Converse handlers must not be registered in a mainchare
+  (``CmiRegisterHandler`` in its constructor): a process that wants to join
+  then does not join, and prints the reason.
+- ``CkRescaleLeavingPes()`` returns, on any PE where a callback of
+  ``CkRescaleOnRequest`` runs, the PEs that the announced request removes.
+- ``CHARM_COORDINATOR_TOKEN`` is a secret that lets a process join the
+  job. The coordinator and all processes need the same value in their
+  environment. Do not put it on a command line, which other users can see.
+- The processes that a request takes in must be waiting when it is made.
+  If one has gone when the rescale point is reached, the request is
+  postponed. If one ends after that, while the PEs change, the job aborts
+  or hangs.
 
 Requesting a rescale from a CCS client. A program started with
 ``++server`` (or ``++server-port N``) takes rescale requests from a
@@ -15366,17 +15645,20 @@ is ``ccs-client.h`` with ``-lccs-client``). The CCS handler
 - two 4-byte integers in network byte order (big-endian, as ``htonl``
   writes them): the target number of PEs, and the number of entries
   that follow, which must be ``CkNumPes()``;
-- one ``char`` per PE, nonzero for a PE that stays.
+- one ``char`` per PE, nonzero for a PE that stays. The target is the
+  number of these plus the number of waiting processes to take in;
+- optionally, a 4-byte integer in network byte order: ``giveUpAfter``, in
+  whole seconds (0: none).
 
 Send the request to PE 0 (the ``pe`` argument of ``CcsSendRequest`` is
 0). On any other PE the handler is not registered: reconverse prints
 ``CCS: Unknown CCS handler name 'CkRescaleRequest' requested`` and
 closes the connection with an empty reply. The reply is one
 NUL-terminated line, ``<OUTCOME> seq=<S> step=<T> postponements=<K>:
-<text>``, where ``OUTCOME`` is ``CARRIED_OUT``, ``SUPERSEDED`` or
-``REFUSED`` and the rest are the fields of ``CkRescaleReply``. There is
+<text>``, where ``OUTCOME`` is ``CARRIED_OUT``, ``SUPERSEDED``,
+``REFUSED`` or ``EXPIRED`` and the rest are the fields of ``CkRescaleReply``. There is
 one reply per request, with the final outcome: the client waits until
-the request has been carried out, superseded or refused, which can take
+the request has been carried out, superseded, refused or withdrawn, which can take
 up to ``K + 1`` load balancing steps, since a postponement sends no
 reply; give the client's receive (``CcsRecvResponse``) a timeout longer
 than that. A request whose payload does not have this form is refused at
@@ -15418,7 +15700,8 @@ at an iteration boundary, it stops starting new reductions and enters the
 ``AtSync`` step with none open. Checked: postponed and reported at every
 step, then refused.
 
-Ordering a rescale point directly. On PE 0, a program can also order a
+Ordering a rescale point directly. Such a rescale point is always the
+no-op: only a request removes PEs. On PE 0, a program can also order a
 rescale point itself, outside any load balancing step, with
 
 .. code-block:: c++
@@ -15466,6 +15749,19 @@ parentheses):
   (``regions and channels``). A rescale point ordered with
   ``CkRescaleOrderPoint`` is postponed while they exist, too.
 
+When the rescale removes or adds PEs, it is also postponed while any of these is
+found:
+
+- an entry method message that has not been handled, in flight or in a
+  queue (``entry method messages``);
+- a quiescence detection in progress (``quiescence detection``);
+- a section made after the step's own check (``sections``);
+- an array element on a PE that is to leave, for example one that arrived
+  after the step's migrations, or a singleton chare made after the step on a
+  PE that is to leave or change its number (``elements or singleton chares``);
+- a message in one of reconverse's scheduler queues, such as a program's
+  own Converse message (``scheduler queues hold messages``).
+
 A program that keeps one of these open, for example a reduction round
 that needs a contribution an element makes only after the rescale, has
 every rescale point postponed until it ends. An array that is destroyed
@@ -15484,8 +15780,8 @@ Rules:
 - Order the rescale point when the program's phases allow it, for
   example from a quiescence detection callback (``CkStartQD``).
   Checked as above; a message between chares that is not one of the
-  runtime's reduction messages is not checked, and in this version it is
-  delivered after the rescale.
+  runtime's reduction messages is not checked, and it is delivered after
+  the rescale.
 - Order it after Charm++ startup has finished on every PE. PE 0
   finishes first, so a mainchare constructor, or an entry method that
   runs right after startup, is too early; a quiescence detection
@@ -15537,31 +15833,40 @@ refused. Migrations: the step's own migrations finish before the rescale
 point; a ``migrateMe`` or a migration hold still in progress there
 postpones it. Exit: a ``CkExit`` that reaches PE 0 while a rescale point
 is ordered takes effect after it; a request made after the exit has
-started is refused, and one pending at the exit gets no reply. The
+started is refused, and one pending at the exit gets no reply. Removing
+PEs: PE 0 stays, the program has made no section, no entry
+method message or quiescence detection is in progress at the step, and
+the program does not use PE numbers it stored before the rescale. The
 paragraphs above give the details and the checks.
 
 Combinations with other features, in this version:
 
-- Supported (tested): a request carried out at a blocking ``AtSync``
-  step of a centralized balancer, including a step at which a reduction
-  round that an element closes only in ``ResumeFromSync`` postpones it
-  (carried out at a later step, or refused after ``K`` postponements),
-  programs that contribute and call ``AtSync`` in the same entry method,
-  steps without a request between requests, a newer request superseding
-  a pending one (also during the step that carries it), a reply callback
-  that requests again, a request from a CCS client (the CCS handler
-  ``CkRescaleRequest``), and a program in which only one element uses
-  AtSync while the balancer moves the others, quiet at the step; programs
-  whose phases are separated by quiescence, including programs that
-  balance load at a blocking ``AtSync`` step,
-  ordering the rescale point at quiescence; chare arrays, groups,
-  nodegroups, plain chares and readonlies keep their state; a quiescence
-  detection requested before the rescale point still fires; a Converse
-  reduction, an array reduction round, a section reduction, a
-  ``migrateMe`` request and a zero-copy post transfer in progress each
-  postpone the rescale point; a disk checkpoint
-  written after a rescale, restarted with ``+rescalable`` on the same
-  number of processes, which can then rescale again.
+- Supported (tested) when PEs are removed: arrays with an ``AtSync`` step
+  under ``GreedyRefineCentralLB``, groups and nodegroups, and their
+  reductions; the last PE, another one or two at once, and repeated
+  removals down to one PE; elements inserted into an existing array and
+  groups created after the change. The combinations listed below have
+  otherwise been tested only with every PE kept.
+- Supported (tested) with every PE kept: a request carried out at a
+  blocking ``AtSync`` step of a centralized balancer, including a step
+  at which a reduction round that an element closes only in
+  ``ResumeFromSync`` postpones it (carried out at a later step, or
+  refused after ``K`` postponements), programs that contribute and call
+  ``AtSync`` in the same entry method, steps without a request between
+  requests, a newer request superseding a pending one (also during the
+  step that carries it), a reply callback that requests again, a request
+  from a CCS client (the CCS handler ``CkRescaleRequest``), and a
+  program in which only one element uses AtSync while the balancer moves
+  the others, quiet at the step; programs whose phases are separated by
+  quiescence, including programs that balance load at a blocking
+  ``AtSync`` step, ordering the rescale point at quiescence; chare
+  arrays, groups, nodegroups, plain chares and readonlies keep their
+  state; a quiescence detection requested before the rescale point still
+  fires; a Converse reduction, an array reduction round, a section
+  reduction, a ``migrateMe`` request and a zero-copy post transfer in
+  progress each postpone the rescale point; a disk checkpoint written
+  after a rescale, restarted with ``+rescalable`` on the same number of
+  processes, which can then rescale again.
 - Supported with a rule: a request with elements that do not use
   ``AtSync``, that join with ``AtSync(0)``, or with manual load balancing
   (the rule for programs that are rescaled, above: postponed, then
@@ -15581,9 +15886,11 @@ Combinations with other features, in this version:
   without ``--enable-shrinkexpand`` stops the run at startup.
 - Refused by a request (above): the meta-balancer, asynchronous and
   timer-driven load balancing, balancers that are not a ``CentralLB``,
-  the in-memory checkpoint, regions, counters and targets, ``CkChannel``
-  and Converse persistent channels. The last three also postpone a
-  rescale point ordered with ``CkRescaleOrderPoint``.
+  the in-memory checkpoint. Regions, counters and targets, ``CkChannel``
+  and Converse persistent channels postpone a request, and a rescale
+  point ordered with ``CkRescaleOrderPoint``. Also refused when PEs are
+  removed or added: sections, a singleton chare whose PE leaves or changes
+  its number.
 - Not yet considered, and not supported: every other feature (the
   zero-copy post API and section reductions only as far as the checks
   above go), and the meta-balancer, asynchronous and timer-driven load
@@ -15592,8 +15899,9 @@ Combinations with other features, in this version:
   of them; a request pending when a disk checkpoint is written (a
   restarted run has none).
 
-``tests/charm++/rescale`` is an example. How the rescale works inside is
-described in ``doc/internals/rescale.md``.
+``tests/charm++/rescale`` is an example; ``shrink`` there removes PEs.
+How the rescale works inside is described in
+``doc/internals/rescale.md``.
 
 Shrink/expand on the classic branch
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

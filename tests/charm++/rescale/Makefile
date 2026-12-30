@@ -2,7 +2,12 @@
 -include ../../../include/conv-mach-opt.mak
 CHARMC = ../../../bin/charmc $(OPTS)
 
-all: rescale lbrescale
+# shrink linked with tracing, where the build has it
+ifeq ($(CMK_TRACE_ENABLED),1)
+TRACED = shrink_traced
+endif
+
+all: rescale lbrescale shrink giveup badmap $(TRACED)
 
 rescale: rescale.o
 	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
@@ -14,6 +19,36 @@ lbrescale.decl.h lbrescale.def.h: lbrescale.ci
 	$(CHARMC) $<
 
 lbrescale.o: lbrescale.C lbrescale.decl.h
+	$(CHARMC) -c $<
+
+shrink: shrink.o
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast -module CkLoop -module allGather -module CkIO
+
+shrink_traced: shrink.o
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast -module CkLoop -module allGather -module CkIO -tracemode projections
+
+shrink.decl.h shrink.def.h: shrink.ci
+	$(CHARMC) $<
+
+shrink.o: shrink.C shrink.decl.h
+	$(CHARMC) -c $<
+
+giveup: giveup.o
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
+
+badmap: badmap.o
+	$(CHARMC) -language charm++ -o $@ $<
+
+badmap.decl.h badmap.def.h: badmap.ci
+	$(CHARMC) $<
+
+badmap.o: badmap.C badmap.decl.h
+	$(CHARMC) -c $<
+
+giveup.decl.h giveup.def.h: giveup.ci
+	$(CHARMC) $<
+
+giveup.o: giveup.C giveup.decl.h
 	$(CHARMC) -c $<
 
 rescale.decl.h rescale.def.h: rescale.ci
@@ -128,6 +163,96 @@ define lbpasses
 	rm -f lbrescale.out
 endef
 
+# shrink in $(1) processes, one PE each, with options $(2): PEs leave, and it
+# ends with $(3) PEs. LCI can remove a process with its OFI backend only.
+# $(4): the program, if not shrink.
+define shrinks
+	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./$(or $(4),shrink) +p$(1) $(2)) > shrink.out 2>&1; rc=$$?; \
+	cat shrink.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "shrink $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif ! grep -q "shrink: PASSED, $(3) PEs at the end" shrink.out; then \
+	  echo "shrink $(2) in $(1) processes: did not pass with $(3) PEs"; exit 1; \
+	fi
+	rm -f shrink.out
+endef
+
+# shrink in $(1) processes, one PE each, with options $(2): exits with a
+# nonzero status and prints $(3). $(4): the program, if not shrink.
+define shrinkaborts
+	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./$(or $(4),shrink) +p$(1) $(2)) > shrink.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat shrink.out; echo "shrink $(2) in $(1) processes: expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(3)" shrink.out; then \
+	  cat shrink.out; echo "shrink $(2) in $(1) processes: abort message missing"; exit 1; \
+	else \
+	  echo "shrink $(2) in $(1) processes aborted as expected (exit $$rc)"; \
+	fi
+	rm -f shrink.out
+endef
+
+# shrink in $(1) processes, one PE each, with options $(3), while $(2) more
+# processes wait to join; it ends with $(4) PEs. $(5): environment.
+define expands
+	@$(5) LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
+	cat shrink.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "shrink $(3) in $(1) processes and $(2) that join: exit $$rc"; exit 1; \
+	elif ! grep -q "shrink: PASSED, $(4) PEs at the end" shrink.out; then \
+	  echo "shrink $(3) in $(1) processes and $(2) that join: did not pass with $(4) PEs"; exit 1; \
+	fi
+	rm -f shrink.out
+endef
+
+# As expands, but exits with a nonzero status and prints $(4).
+define expandaborts
+	@LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat shrink.out; echo "shrink $(3) in $(1) processes and $(2) that join: expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(4)" shrink.out; then \
+	  cat shrink.out; echo "shrink $(3) in $(1) processes and $(2) that join: abort message missing"; exit 1; \
+	else \
+	  echo "shrink $(3) in $(1) processes and $(2) that join aborted as expected (exit $$rc)"; \
+	fi
+	rm -f shrink.out
+endef
+
+# giveup in $(1) processes, one PE each, with mode and options $(2): exits with
+# status 0 and prints $(3).
+define gives_up
+	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./giveup $(2) +p$(1) $(SHRINK_OPTS)) > giveup.out 2>&1; rc=$$?; \
+	cat giveup.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "giveup $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif ! grep -q "$(3)" giveup.out; then \
+	  echo "giveup $(2) in $(1) processes: '$(3)' missing"; exit 1; \
+	fi
+	rm -f giveup.out
+endef
+
+# giveup, in mode $(2), writes a checkpoint in $(1) processes, of which $(3) are
+# left at that time, and is restarted in $(4).
+define gives_up_and_restarts
+	@rm -rf giveup.ckpt
+	$(call gives_up,$(1),$(2) giveup.ckpt,giveup: checkpoint written$(COMMA) $(3) PEs)
+	$(call gives_up,$(4),+restart giveup.ckpt,giveup: PASSED after the restart$(COMMA) $(4) PEs)
+	@rm -rf giveup.ckpt
+endef
+
+# badmap aborts at its send to an element whose home is not a PE (the second
+# message: a build with assertions).
+define badmap_aborts
+	@TESTRUN_PROCS=1 $(call run, ./badmap +p2) > badmap.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat badmap.out; echo "badmap: expected a nonzero exit"; exit 1; \
+	elif ! grep -qE "Destnode [0-9]* out of range|Assertion pe >= 0 && pe < CkNumPes" badmap.out; then \
+	  cat badmap.out; echo "badmap: abort message missing"; exit 1; \
+	else \
+	  echo "badmap aborted as expected (exit $$rc)"; \
+	fi
+	rm -f badmap.out
+endef
+
 # lbrescale in $(1) processes, one PE each, with options $(2): exits with a
 # nonzero status and prints $(3).
 define lbaborts
@@ -185,10 +310,25 @@ LB_INLINE = lbrescale: request 2 made inside the reply to request 1
 LB_ORDERRETRY = lbrescale: CkRescaleOrderPoint during request 1's rescale point: postponed once, then carried out
 LB_ASYNC = Warning: rescale request 1 postponed at LB step 0 (1 of 10): [0-9]* elements that joined with AtSync(0)
 LB_NOT_STARTUP = CkRescaleRequest: called before Charm++ startup finished.*\[combo P23\]
+LB_EVACUATE = $(LB) +rescale_test_evacuate
+LB_EVACUATED = evacuate only (host time): moved 7 object(s) off 1 unavailable PE(s)
+LB_EMPTIED = lbrescale: PE 2 was empty after step 0, which carried out its request, and held Cells after each of the 2 steps after it
+LB_EMPTIED_AT = lbrescale: PE 2 was empty after step $(1), which carried out its request
+LB_READYLATE = Warning: rescale request 1 postponed at LB step 0 (1 of 10): 7 moves off an unavailable PE had not left (ReadyMigrate(false)
+# The P54 refusal at step $(1), $(2) elements in all, naming Cell(8) on PE 2.
+lb_pinned = $(LB_REFUSED)at step $(1), an element is on a PE that is unavailable at the step ($(2) in all): Cell(8) of array [0-9]* on PE 2, which is not migratable \[combo P54\]
+COMMA := ,
+CKPT_IN_STEP = a disk checkpoint is in progress .* found at the step \[combo P76\]
+CKPT_AT_POINT = a disk checkpoint is in progress .* found at the rescale point \[combo P76\]
+# started after PE 0 has made its counts for the step, perhaps before the others have
+CKPT_LATE = a disk checkpoint is in progress .* found at the .* \[combo P76\]
+EXPAND_OPTS = +balancer GreedyRefineCentralLB
+SHRINK_OPTS = +rescalable $(EXPAND_OPTS)
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
-test: rescale lbrescale
+test: rescale lbrescale shrink giveup badmap $(TRACED)
+	$(call badmap_aborts)
 	$(call passes,1,-raw,rescale: 3 rescales carried out)
 	$(call passes,1,-exit,Reconverse> Rescale 1: continuing)
 	$(call passes,1,-exitthreaded,Reconverse> Rescale 1: continuing)
@@ -213,8 +353,10 @@ test: rescale lbrescale
 	$(call lbpasses,1,+rescalable -refuse,$(LB_REFUSED).*needs a load balancer.*\[combo M55\])
 	$(call lbpasses,1,$(LB) -refuse -target 2,$(LB_REFUSED)the request asks for 2 PEs.*\[combo P26\])
 	$(call lbpasses,1,$(LB) -refuse -keep0,$(LB_REFUSED)the request names PE 0 as leaving \[combo P25\])
-	$(call lbpasses,1,$(LB) -refuseregion,$(LB_REFUSED)at step 0.* regions.*\[combo M30\],$(LB_PASSED))
-	$(call lbpasses,1,$(LB) -refusepersistent,$(LB_REFUSED)at step 0.* Converse persistent.*\[combo M33\],$(LB_PASSED))
+	$(call lbpasses,1,$(LB) -refuseregion -expectrefused +rescale_max_postponements 2,$(LB_REFUSED)postponed at 2 load balancing steps.*\[combo M30\]; when the request arrives,$(LB_PASSED))
+	$(call lbpasses,1,$(LB) -refuseregion -droplater,$(LB_PASSED),postponed at LB step 0 (1 of 10): 1 .*\[combo M30\])
+	$(call lbpasses,1,$(LB) -refusepersistent -expectrefused +rescale_max_postponements 2,$(LB_REFUSED)postponed at 2 load balancing steps.*\[combo M33\]; when the request arrives,$(LB_PASSED))
+	$(call lbpasses,1,$(LB) -refusepersistent -droplater,$(LB_PASSED),postponed at LB step 0 (1 of 10): [12] .*\[combo M33\])
 	$(call lbpasses,1,+balancer GreedyRefineCentralLB -refuse,$(LB_REFUSED)this run cannot rescale.*start the program with +rescalable)
 	$(call lbaborts,1,$(LB) -requestinmain,$(LB_NOT_STARTUP))
 	$(call passes,1,-withhold,$(POSTPONED),$(WARN_ROUNDS))
@@ -227,8 +369,10 @@ test: rescale lbrescale
 	$(call passes,1,-raw -ckpt rescale.ckpt $(CKPT_LB),$(CKPT_WRITTEN),rescale: 3 rescales carried out)
 	$(call passes,1,+restart rescale.ckpt,$(RESTARTED),$(ANNOUNCED_AFTER_RESTART))
 	@rm -rf rescale.ckpt
+	$(call gives_up_and_restarts,1,refused,1,1)
 ifneq ($(RUN_PROCS),)
 	$(call passes,2,-raw,rescale: 3 rescales carried out)
+	$(call passes,3,-raw -demand,rescale: 3 rescales carried out,rescale: 24 elements created on demand$(COMMA) 48 messages)
 	$(call passes,3,-raw -iters 4 -every 1,rescale: 4 rescales carried out)
 	$(call passes,2,-exit,Reconverse> Rescale 1: continuing)
 	$(call passes,2,-exitthreaded,Reconverse> Rescale 1: continuing)
@@ -270,10 +414,128 @@ ifneq ($(RUN_PROCS),)
 	$(call lbpasses,3,$(LB) -withhold +LBPeerDecision +LBScatterThreshold 1 +LBForceBatches 2 +LBCentPE 1,$(LB_PASSED),$(LB_WITHHOLD))
 	$(call lbpasses,3,$(LB) -withhold +LBPeerDecision +LBScatterThreshold 2,$(LB_PASSED),$(LB_WITHHOLD))
 	$(call lbpasses,2,$(LB) +LBGreedyRefineTolerance 0,$(LB_PASSED),$(LB_DEFAULT))
-	$(call lbpasses,2,$(LB) -refuseregion,$(LB_REFUSED)at step 0.* regions.*\[combo M30\],$(LB_PASSED))
-	$(call lbpasses,3,$(LB) -refusepersistent,$(LB_REFUSED)at step 0.* Converse persistent.*\[combo M33\],$(LB_PASSED))
+	$(call lbpasses,2,$(LB) -refuseregion -expectrefused +rescale_max_postponements 2,$(LB_REFUSED)postponed at 2 load balancing steps.*\[combo M30\]; when the request arrives,$(LB_PASSED))
+	$(call lbpasses,2,$(LB) -refuseregion -droplater,$(LB_PASSED),postponed at LB step 0 (1 of 10): 1 .*\[combo M30\])
+	$(call lbpasses,3,$(LB) -refusepersistent -expectrefused +rescale_max_postponements 2,$(LB_REFUSED)postponed at 2 load balancing steps.*\[combo M33\]; when the request arrives,$(LB_PASSED))
+	$(call lbpasses,3,$(LB) -refusepersistent -droplater,$(LB_PASSED),postponed at LB step 0 (1 of 10): [12] .*\[combo M33\])
 	$(call lbpasses,2,$(LB) -asyncelsewhere,$(LB_REFUSED)at step [0-9]*.*CkLBSetAsync.*\[combo M23\],$(LB_PASSED))
-	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1 of the 2.*\[combo P26\])
+	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1, and 0 processes wait to join.*\[combo P26\])
+	$(call lbpasses,3,$(LB_EVACUATE) +LBDebug 1 -keeplast,$(LB_EVACUATED),$(LB_EMPTIED))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -slowstep,$(LB_PASSED),$(LB_EMPTIED))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
+ifneq ($(TEST_TIER),pr)
+	$(call lbpasses,4,$(LB_EVACUATE) +LBDebug 1 -keepmid,$(LB_EVACUATED),$(LB_EMPTIED))
+	$(call lbpasses,2,$(LB_EVACUATE) -refuse -keeplast -target 2,$(LB_REFUSED)the request asks for 2 PEs and keeps 1, and 0 processes wait to join.*\[combo P26\])
+	$(call lbpasses,2,$(LB_EVACUATE) -refuse -keep0,$(LB_REFUSED)the request names PE 0 as leaving \[combo P25\])
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinnedonly +LBGreedyRefineTolerance 0,$(LB_PASSED),$(call lb_pinned,0,1))
+	$(call lbpasses,3,+rescalable +rescale_test_evacuate +balancer GreedyCentralLB -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
+	$(call lbpasses,3,+rescalable +rescale_test_evacuate +balancer GreedyRefineCentralGPULB -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned -withhold,$(LB_PASSED),$(call lb_pinned,1,1))
+	$(call lbpasses,4,$(LB_EVACUATE) -keepmid -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,2))
+	$(call lbpasses,4,$(LB_EVACUATE) -keepmid +LBPeerDecision +LBScatterThreshold 1 +LBCentPE 2,$(LB_PASSED),$(LB_EMPTIED))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -oneatsync,$(LB_PASSED),$(LB_EMPTIED))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -oneatsync -readylate,$(LB_READYLATE),$(call LB_EMPTIED_AT,1))
+	$(call lbpasses,3,$(LB_EVACUATE) +LBNoBackground -keeplast -asyncjoin,$(call LB_EMPTIED_AT,1),$(LB_ASYNC))
+	$(call lbpasses,4,$(LB_EVACUATE) -avail 1 -keeplast -keepall,$(LB_PASSED),lbrescale: PE 1 was empty after each of the 4 steps, and PE 0's vector is the program's)
+	$(call lbaborts,2,$(LB_EVACUATE) -avail 0 -keeplast,CkRescaleRequest: request 1 drops every PE that set_avail_vector leaves available.*\[combo P55\])
+endif
+# These set their own numbers of processes: once is enough.
+ifneq ($(TESTRUN_PROCS),2)
+	$(call gives_up_and_restarts,3,nostep,3,2)
+	$(call gives_up_and_restarts,3,postponed +rescale_max_postponements 1,3,2)
+	$(call gives_up_and_restarts,3,second,2,1)
+	$(call gives_up_and_restarts,4,middle,3,2)
+	@# refused at the step because of a section; the restarted run rescales unless it delegates the section again
+	@rm -rf giveup.ckpt
+	$(call gives_up,3,section giveup.ckpt,giveup: checkpoint written$(COMMA) 3 PEs)
+	$(call gives_up,3,+restart giveup.ckpt,giveup: PASSED after the restart$(COMMA) 2 PEs)
+	$(call gives_up,3,+restart giveup.ckpt -delegate,giveup: PASSED after the restart$(COMMA) 3 PEs)
+	@rm -rf giveup.ckpt
+	$(call gives_up,3,intime,giveup: PASSED)
+	$(call gives_up,3,replaced,giveup: PASSED$(COMMA) 3 requests$(COMMA) 2 PEs)
+	$(call gives_up,3,other,giveup: PASSED$(COMMA) 2 requests$(COMMA) 2 PEs)
+	$(call gives_up,3,held,giveup: PASSED$(COMMA) 40 requests$(COMMA) 3 PEs)
+	$(call gives_up,3,inpoint,giveup: PASSED)
+	@if grep "Warning: rescale request .* postponed" giveup.out; then echo "giveup inpoint: the rescale point was postponed"; exit 1; fi
+	$(call shrinks,2,1 $(SHRINK_OPTS),1)
+	$(call shrinks,4,3 $(SHRINK_OPTS),3)
+	$(call shrinks,4,1 $(SHRINK_OPTS),3)
+	$(call shrinks,4,1$(COMMA)3 $(SHRINK_OPTS),2)
+	$(call shrinks,4,3 2 1 $(SHRINK_OPTS),1)
+	$(call shrinks,4,1 1 1 $(SHRINK_OPTS),1)
+	$(call shrinks,4,2 $(SHRINK_OPTS) +LBPeerDecision +LBScatterThreshold 1,3)
+	$(call shrinks,4,-early 3 1 $(SHRINK_OPTS),2)
+	$(call shrinks,4,-reuse 1 $(SHRINK_OPTS),3)
+	$(call shrinks,4,-reuse 3 $(SHRINK_OPTS),3)
+	@# sections: a request that keeps every PE is carried out, one that drops or adds PEs is refused
+	$(call shrinks,3,-section=array :0 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-section=array -homed=2 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-section=cross -homed=1 :0 2 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-section=group -homed=2 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-section=group :0 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-section=dyn -homed=1 2 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-latesection 2 $(SHRINK_OPTS),3)
+ifneq ($(TRACED),)
+	@# tracing: a request that keeps every PE is carried out, one that drops a PE is refused
+	$(call shrinks,2,:0 $(SHRINK_OPTS),2,$(TRACED))
+	$(call shrinkaborts,2,1 $(SHRINK_OPTS),request 1 refused: .*tracing.*\[combo P69\],$(TRACED))
+	@rm -f $(TRACED).*
+endif
+	$(call shrinks,3,-fixed 1 $(SHRINK_OPTS),3)
+	$(call shrinkaborts,3,2 $(SHRINK_OPTS) +LBCentPE 2,request 1: the request removes PE 2$(COMMA) where the central balancer runs (+LBCentPE) \[combo P26\])
+	$(call shrinks,4,-chare=3 1 $(SHRINK_OPTS),4)
+	$(call shrinks,4,-chare=1 3 $(SHRINK_OPTS),3)
+	$(call shrinks,4,-ckloop 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,1 $(SHRINK_OPTS) +balancer GreedyCentralLB,2)
+	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
+	$(call shrinks,4,-latechare=3 1 $(SHRINK_OPTS),4)
+	$(call shrinks,3,-latechare=1 1 $(SHRINK_OPTS),3)
+	$(call shrinkaborts,2,-allgather 1 $(SHRINK_OPTS),AllGather does not support that: it is made for the PEs at its creation.*\[combo P26\])
+	$(call shrinkaborts,2,-iosession 1 $(SHRINK_OPTS),BufferNodeMap does not support that: it maps an open CkIO read session.*\[combo P26\])
+	$(call shrinks,6,1$(COMMA)2 1 $(SHRINK_OPTS),3)
+	$(call shrinks,4,1$(COMMA)2$(COMMA)3 $(SHRINK_OPTS),1)
+	$(call shrinks,4,1 $(SHRINK_OPTS) +LBCentPE 3,3)
+	$(call expands,1,1,:1 $(EXPAND_OPTS),2)
+	$(call expands,3,1,1:1 $(EXPAND_OPTS),3)
+	$(call expands,3,1,-reuse :1 $(EXPAND_OPTS),4)
+	@# a job restarted from a checkpoint: the process that joins ignores +restart
+	$(call expands,1,1,:1 $(EXPAND_OPTS),2,JOIN_ARGS="+restart no-such-dir")
+	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)
+	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
+	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)
+	$(call expands,2,3,:1 1 :2 $(EXPAND_OPTS),4)
+	$(call expands,2,1,-section=array -homed=1 :0 :1 $(EXPAND_OPTS),2,REFUSED=1)
+	$(call expands,2,1,-latesection :1 $(EXPAND_OPTS),2,REFUSED=1)
+	@# the PE that joins resumes a step as the others do
+	$(call expands,2,1,-wasasync :1 $(EXPAND_OPTS),3)
+	$(call expands,2,1,-wasasync 1:1 $(EXPAND_OPTS) +LBScatterThreshold 1,2)
+	$(call expands,2,1,:1 $(EXPAND_OPTS) +LBNoSyncResume,3)
+	$(call expands,2,1,-destroygroup 1:1 $(EXPAND_OPTS),2)
+	$(call expands,2,1,-livegroup :1 $(EXPAND_OPTS),2,REFUSED=1)
+	$(call expands,2,1,-latehandler :1 $(EXPAND_OPTS),2,REFUSED=1)
+	$(call expands,2,1,-early :1 $(EXPAND_OPTS),3)
+	$(call expands,3,1,-objloads 2:1 $(EXPAND_OPTS),3)
+	$(call expands,1,3,:3 1$(COMMA)2$(COMMA)3 $(EXPAND_OPTS),1)
+	$(call expands,4,2,1$(COMMA)2:2 $(EXPAND_OPTS),4)
+	$(call expands,2,2,:2 +balancer GreedyCentralLB,4)
+	$(call expands,2,2,:1 :1 $(EXPAND_OPTS) +balancer GreedyCentralLB,4)
+	$(call expands,2,1,-ckloop :1 $(EXPAND_OPTS),3)
+	$(call expands,2,2,-next :2 1 $(EXPAND_OPTS),3)
+	$(call expands,4,2,-startup :2 $(EXPAND_OPTS),6)
+	@# disk checkpoints: one in the step that carries a request aborts; restarts from one written after a rescale
+	@rm -rf shrink.ckpt
+	$(call expandaborts,2,1,-ckptstep=shrink.ckpt :1 $(EXPAND_OPTS),$(CKPT_IN_STEP))
+	$(call shrinkaborts,3,-ckptstep=shrink.ckpt 1 $(SHRINK_OPTS),$(CKPT_IN_STEP))
+	$(call shrinkaborts,3,-ckptlate=shrink.ckpt 1 $(SHRINK_OPTS),$(CKPT_LATE))
+	$(call expandaborts,1,1,-ckptlate=shrink.ckpt :1 $(EXPAND_OPTS),$(CKPT_AT_POINT))
+	@rm -rf shrink.ckpt
+	$(call shrinks,4,-ckpt=shrink.ckpt 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,+restart shrink.ckpt $(SHRINK_OPTS),3)
+	@rm -rf shrink.ckpt
+	$(call expands,2,1,-ckpt=shrink.ckpt :1 $(EXPAND_OPTS),3)
+	$(call shrinks,3,+restart shrink.ckpt $(SHRINK_OPTS),3)
+	@rm -rf shrink.ckpt
+endif
 	$(call lbaborts,2,$(LB) -requestinmain,$(LB_NOT_STARTUP))
 	$(call lbaborts,2,$(LB) -requestoffpe0,$(LB_OFF_PE0))
 	$(call passes,2,-withhold,$(POSTPONED),$(WARN_ROUNDS))
@@ -306,7 +568,8 @@ endif
 	$(call refused,1,+rescalable +randomized_msgq -raw,cannot be combined with +randomized_msgq: drop one of the two options)
 	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: this run was not started with ConverseInitRescalable (Charm++: +rescalable): start the program with +rescalable)
 else
-test: rescale lbrescale
+test: rescale lbrescale shrink giveup badmap
+	$(call badmap_aborts)
 	$(call refused,1,+rescalable -raw,+rescalable: this Charm++ was built without --enable-shrinkexpand: build it with --enable-shrinkexpand)
 	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
 	$(call lbpasses,1,+balancer GreedyRefineCentralLB -refuse,lbrescale: request 1 refused: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
@@ -317,4 +580,8 @@ smptest: all
 
 clean:
 	rm -rf rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
-	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out
+	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out \
+	  shrink shrink.o shrink.decl.h shrink.def.h shrink.out shrink.ckpt \
+	  shrink_traced shrink_traced.* \
+	  badmap badmap.o badmap.decl.h badmap.def.h badmap.out \
+	  giveup giveup.o giveup.decl.h giveup.def.h giveup.out giveup.ckpt

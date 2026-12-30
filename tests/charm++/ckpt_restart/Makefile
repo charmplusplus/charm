@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC=../../../bin/charmc $(OPTS)
 
-all: ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio
+all: ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio ckpt_groupid create_in_pup ckpt_ckloop
 	rm -rf log/
 
 # GreedyLB comes from CommonLBs; RotateLB is built into the load balancing manager.
@@ -28,6 +28,24 @@ ckpt_ckio: ckpt_ckio.decl.h ckpt_ckio.C
 
 ckpt_ckio.decl.h: ckpt_ckio.ci
 	$(CHARMC) ckpt_ckio.ci
+
+ckpt_groupid: ckpt_groupid.decl.h ckpt_groupid.C
+	$(CHARMC) -language charm++ ckpt_groupid.C -o ckpt_groupid
+
+ckpt_groupid.decl.h: ckpt_groupid.ci
+	$(CHARMC) ckpt_groupid.ci
+
+create_in_pup: create_in_pup.decl.h create_in_pup.C
+	$(CHARMC) -language charm++ create_in_pup.C -o create_in_pup
+
+create_in_pup.decl.h: create_in_pup.ci
+	$(CHARMC) create_in_pup.ci
+
+ckpt_ckloop: ckpt_ckloop.decl.h ckpt_ckloop.C
+	$(CHARMC) -language charm++ ckpt_ckloop.C -o ckpt_ckloop -module CkLoop
+
+ckpt_ckloop.decl.h: ckpt_ckloop.ci
+	$(CHARMC) ckpt_ckloop.ci
 
 # Windows CI sets RUN_PROCS= (no multi-process runs there), which makes the
 # two-process lines single-process ones.
@@ -106,6 +124,11 @@ endif
 	$(MAKE) test-plain-main
 	$(MAKE) test-singleton
 	$(MAKE) test-ckio
+	$(MAKE) test-groupid
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+	$(MAKE) test-create
+endif
+	$(MAKE) test-ckloop
 
 # charm#4468: ckpt_plain_main's mainchare is not [migratable], so the restart
 # does not restore it, and the checkpoint callback then targets a mainchare
@@ -142,7 +165,8 @@ test-plain-main: ckpt_plain_main
 # process: an abort in one process of an lcrun job may leave the other running.
 SINGLETON_DELETED_MSG = 2 on PE 0, which no longer exists
 SINGLETON_PES_MSG = singleton chares are not restored by a restart on a different number of PEs
-SINGLETON_NESTED_MSG = virtual id .* was created on this PE while its singleton chares were being restored .*\[combo P51\]
+SINGLETON_EARLY_MSG = created before its singleton chares were restored \[combo P51\]
+SINGLETON_NESTED_MSG = A chare is created in the pup method or the migration constructor of S \[combo P77\]
 # $(1): arguments of a run that must abort; $(2): text its output must contain.
 define singleton_abort
 	@TESTRUN_PROCS=1 $(call run, ./ckpt_singleton $(1) ) > abort-singleton.out 2>&1; rc=$$?; \
@@ -163,6 +187,7 @@ test-singleton: ckpt_singleton
 	$(call singleton_abort,+p2 +restart singleton.log -send-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p2 +restart singleton.log -relay-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p2 +restart singleton.log -nested,$(SINGLETON_NESTED_MSG))
+	$(call singleton_abort,+p2 +restart singleton.log -early,$(SINGLETON_EARLY_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log,$(SINGLETON_PES_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log -own-ids,$(SINGLETON_PES_MSG))
 	-rm -rf singleton.log abort-singleton.out
@@ -196,6 +221,81 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 endif
 endif
 	-rm -rf ckio.log ckpt_ckio.dat
+
+# CkLoop makes its helper chares again after a restart, on any PE count.
+test-ckloop: ckpt_ckloop
+	-rm -rf ckloop.log
+	$(call run, ./ckpt_ckloop +p4 )
+	-sync
+	$(call run, ./ckpt_ckloop +p4 +restart ckloop.log )
+	$(call run, ./ckpt_ckloop +p2 +restart ckloop.log )
+	$(call run, ./ckpt_ckloop +p6 +restart ckloop.log )
+	-rm -rf ckloop.log
+
+# An object created in a pup method or a migration constructor: the run aborts
+# at the creation. First at a migration, then at a restart.
+# $(1): further arguments; $(2): SITE; $(3): KIND; $(4): how the abort names both.
+define create_aborts
+	@TESTRUN_PROCS=1 $(call run, ./create_in_pup +p2 $(1) -at $(2) -make $(3) ) > abort-create.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-create.out; echo "create_in_pup $(1) $(2) $(3): expected a nonzero exit"; exit 1; \
+	elif grep "create_in_pup: created a" abort-create.out > /dev/null || \
+	     ! grep "A $(4) \[combo P77\]" abort-create.out > /dev/null; then \
+	  cat abort-create.out; echo "create_in_pup $(1) $(2) $(3): abort message missing"; exit 1; \
+	else \
+	  echo "create_in_pup $(1) $(2) $(3) passed (exit $$rc)"; \
+	fi
+endef
+IN_RESTORE = is created while the restart restores objects, for example in ckJustMigrated
+IN_PUP = is created in the pup method or the migration constructor of
+test-create: create_in_pup
+	-rm -rf create.log
+	$(call create_aborts,,elemctor,array,chare array $(IN_PUP) E)
+	$(call create_aborts,,elempup,element,chare array element $(IN_PUP) E)
+	$(call create_aborts,,elempup,asyncarray,chare array $(IN_PUP) E)
+	$(call create_aborts,,grouppup,group,group $(IN_PUP) G)
+	$(call run, ./create_in_pup +p2 -at justmigrated -make group )
+	-rm -rf create.log
+	$(call run, ./create_in_pup +p2 )
+	-sync
+	$(call run, ./create_in_pup +p2 +restart create.log )
+	$(call create_aborts,+restart create.log,mainctor,group,group $(IN_PUP) a mainchare)
+	$(call create_aborts,+restart create.log,mainpup,chare,chare $(IN_PUP) Main)
+	$(call create_aborts,+restart create.log,charepup,chare,chare $(IN_PUP) Single)
+	$(call create_aborts,+restart create.log,groupctor,group,group $(IN_PUP) G)
+	$(call create_aborts,+restart create.log,nodector,nodegroup,nodegroup $(IN_PUP) N)
+	$(call create_aborts,+restart create.log,nodepup,array,chare array $(IN_PUP) N)
+	$(call create_aborts,+restart create.log,elempup,group,group $(IN_PUP) E)
+	$(call create_aborts,+restart create.log,justmigrated,group,group $(IN_RESTORE))
+	$(call create_aborts,+restart create.log,justmigrated,nodegroup,nodegroup $(IN_RESTORE))
+	$(call create_aborts,+restart create.log,justmigrated,array,chare array $(IN_RESTORE))
+	-rm -rf create.log abort-create.out
+
+# Groups and nodegroups created on every PE before a checkpoint and after the
+# restart, on the same, more and fewer PEs and processes; some are destroyed
+# before the checkpoint. The lines with their own process
+# count run in the plain pass only (see test).
+test-groupid: ckpt_groupid
+	-rm -rf groupid.log
+	$(call run, ./ckpt_groupid +p4 )
+	-sync
+	$(call run, ./ckpt_groupid +p4 +restart groupid.log )
+	$(call run, ./ckpt_groupid +p6 +restart groupid.log )
+	$(call run, ./ckpt_groupid +p2 +restart groupid.log )
+	-rm -rf groupid.log
+ifneq ($(RUN_PROCS),)
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+	TESTRUN_PROCS=3 $(call run, ./ckpt_groupid +p3 )
+	-sync
+	TESTRUN_PROCS=3 $(call run, ./ckpt_groupid +p3 +restart groupid.log )
+	TESTRUN_PROCS=2 $(call run, ./ckpt_groupid +p4 +restart groupid.log )
+	-rm -rf groupid.log
+	TESTRUN_PROCS=2 $(call run, ./ckpt_groupid +p2 )
+	-sync
+	TESTRUN_PROCS=3 $(call run, ./ckpt_groupid +p3 +restart groupid.log )
+	-rm -rf groupid.log
+endif
+endif
 
 # Checkpoint on $(P) PEs, restart on $(P) and $(P)/2 PEs; then on $(P)/2, restart on $(P).
 testp: all
@@ -245,6 +345,6 @@ smptest:
 	@echo "ckpt_restart: no separate smptest (make test covers 1 and 2 processes)"
 
 clean:
-	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio charmrun \
-	  ref.chk abort-plain-main.out abort-singleton.out distlb-restart.out ckpt_ckio.dat
-	rm -rf log/ plain_main.log singleton.log ckio.log
+	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio ckpt_groupid create_in_pup ckpt_ckloop charmrun \
+	  ref.chk abort-plain-main.out abort-singleton.out abort-create.out distlb-restart.out ckpt_ckio.dat
+	rm -rf log/ plain_main.log singleton.log ckio.log groupid.log create.log ckloop.log

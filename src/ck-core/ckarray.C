@@ -846,6 +846,7 @@ static CkArrayID CkCreateArray(CkArrayMessage* m, int ctor, CkArrayOptions opts)
 CkArrayID CProxy_ArrayBase::ckCreateArray(CkArrayMessage* m, int ctor,
                                           const CkArrayOptions& opts)
 {
+  _ckCheckCreateGroup("chare array");
   return CkCreateArray(m, ctor, opts);
 }
 
@@ -862,6 +863,7 @@ void CProxy_ArrayBase::ckCreateEmptyArrayAsync(CkCallback cb, CkArrayOptions opt
 void CProxy_ArrayBase::ckInsertIdx(CkArrayMessage* m, int ctor, int proposedPe,
                                    const CkArrayIndex& idx)
 {
+  _ckCheckCreate("chare array element");
   if (m == NULL)
     m = (CkArrayMessage*)CkAllocSysMsg();
   m->array_ep() = ctor;
@@ -946,6 +948,7 @@ static int ckArrayCreationHdl = 0;
 
 void CkSendAsyncCreateArray(int ctor, CkCallback cb, CkArrayOptions opts, void* ctorMsg)
 {
+  _ckCheckCreateGroup("chare array");
   CkAssert(ctorMsg);
   UsrToEnv(ctorMsg)->setMsgtype(ArrayEltInitMsg);
   PUP::sizer ps;
@@ -2776,6 +2779,26 @@ void CkArray::sendBufferedMsgs(const CkArrayIndex& idx, CmiUInt8 id, int pe)
   CkAssert(bufferedIDMsgs.find(id) == bufferedIDMsgs.end());
   CkAssert(bufferedIndexMsgs.find(idx) == bufferedIndexMsgs.end());
   CkAssert(bufferedCreationMsgs.find(idx) == bufferedCreationMsgs.end());
+}
+
+long CkArray::heldMessages() const
+{
+  long n = 0;
+  for (const auto& e : bufferedIDMsgs) n += e.second.size();
+  for (const auto& e : bufferedIndexMsgs) n += e.second.size();
+  for (const auto& e : bufferedCreationMsgs) n += e.second.size();
+  return n;
+}
+
+long CkArrayHeldMessages()
+{
+  long n = 0;
+  for (const CkGroupID& gid : *CkpvAccess(_groupIDTable))
+  {
+    IrrGroup* obj = CkpvAccess(_groupTable)->find(gid).getObj();
+    if (obj != nullptr && obj->isArrMgr()) n += ((CkArray*)obj)->heldMessages();
+  }
+  return n;
 }
 
 #include "CkArray.def.h"
