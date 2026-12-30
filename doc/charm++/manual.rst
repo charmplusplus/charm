@@ -3268,9 +3268,10 @@ infrastructure:
   respectively. (``+balancer ScotchLB``)
 
   ScotchLB is unsupported in Charm++ 9.0. Charm++'s CI neither builds
-  nor tests it, and issue #3401 (floating-point exceptions in ScotchLB)
-  is open: ScotchLB divides by the largest object load and the largest
-  message volume without checking for zero. The sources of
+  nor tests it, and issue #3401 (floating-point exceptions with
+  ScotchLB) is open. ScotchLB also divides by the largest object load
+  without checking for zero, so a step in which no object has any
+  measured load gives SCOTCH undefined weights. The sources of
   ScotchRefineLB and ScotchTopoLB are in the tree but have no build
   target. For graph partitioning use MetisLB, which needs no external
   library. Support for ScotchLB is planned for a later release.
@@ -3722,13 +3723,11 @@ Metabalancer feature to automatically decide which load balancing
 strategy to invoke. A model trained on a generic representative load
 imbalance benchmark can be found in ``charm/src/ck-ldb/rf_model``.
 Metabalancer makes a decision on which load balancing strategy to
-invoke out of a subset of strategies, namely GreedyLB, RefineLB,
-HybridLB, DistributedLB, MetisLB and ScotchLB. For using the model
-based prediction in Metabalancer, Charm++ needs to be built with all
-the above load balancing strategies, including ScotchLB, which relies
-on the external graph partitioning library SCOTCH specified in Section
-:numref:`lbStrategy`. ScotchLB is unsupported in Charm++ 9.0 (see its
-entry there), and so is a model's choice of it.
+invoke out of a subset of strategies, namely GreedyLB, GreedyRefineLB,
+RefineLB, HybridLB, DistributedLB and MetisLB, all of which are built
+by default. ScotchLB is not among them. A choice of DistributedLB or
+MetisLB currently leaves the previous strategy in place: switching to
+them is not implemented.
 
 .. _lbarray:
 
