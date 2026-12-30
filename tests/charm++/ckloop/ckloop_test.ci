@@ -1,4 +1,4 @@
-mainmodule ckloop {
+mainmodule ckloop_test {
   readonly CProxy_Main mainProxy;
 
   mainchare Main {
