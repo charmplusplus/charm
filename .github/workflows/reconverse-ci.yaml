@@ -172,11 +172,14 @@ env:
   # the nodes but the sender's, to a subset with the sender's node last, to
   # every node twice, to no node and to an [immediate] entry; each node gets
   # the payload once per listing (2 and 3 processes reach other nodes).
+  # ckloop: CkLoop loops and reductions with several callers at once, with and
+  # without sync, under each notification schedule.
   TEST_DIRS: >-
     tests/charm++/megatest
     tests/charm++/simplearrayhello
     tests/charm++/cxx_standard
     tests/charm++/ckdyn
+    tests/charm++/ckloop
     tests/charm++/anytime_migration
     tests/charm++/sdag
     tests/charm++/amr_1d_simple
@@ -277,6 +280,7 @@ env:
     tests/charm++/simplearrayhello
     tests/charm++/cxx_standard
     tests/charm++/ckdyn
+    tests/charm++/ckloop
     tests/charm++/anytime_migration
     tests/charm++/amr_1d_simple
     tests/charm++/objid_insert
