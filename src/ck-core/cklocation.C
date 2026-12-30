@@ -2237,6 +2237,7 @@ void CkMigratable::recordLBSizes()
   if (_lb_psizer_on || _lb_args.metaLbOn())
   {
     PUP::sizer ps(PUP::er::IS_MIGRATION);
+    CkPupScope scope(ckGetChareType());
     this->virtual_pup(ps);
     if (_lb_psizer_on)
       setPupSize(ps.size());
@@ -5140,6 +5141,7 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
       // Create the element
       CkMigratable* elt = arr->allocateMigrated(elCType, type);
       int migCtorIdx = _chareTable[elCType]->getMigCtor();
+      CkPupScope scope(elCType);
       // Insert into our tables and call migration constructor
       if (!addElementToRec(rec, arr, elt, migCtorIdx, NULL))
         return;
@@ -5167,6 +5169,7 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
         }
         CkPostPupElement(p, elt);  // its post messages whose matches wait for a buffer
       }
+      CkPupScope pupScope(elt->ckGetChareType());
       elt->virtual_pup(p);
 #if CMK_ERROR_CHECKING
       if (p.isUnpacking())

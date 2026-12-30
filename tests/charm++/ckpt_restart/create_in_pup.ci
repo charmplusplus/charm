@@ -1,0 +1,27 @@
+mainmodule create_in_pup {
+  readonly CProxy_Main mainProxy;
+
+  mainchare [migratable] Main {
+    entry Main(CkArgMsg *m);
+    entry void migrate();
+    entry void done();
+    entry void checkpointed();
+  };
+
+  chare [migratable] Single {
+    entry Single();
+  };
+
+  group [migratable] G {
+    entry G();
+  };
+
+  nodegroup [migratable] N {
+    entry N();
+  };
+
+  array [1D] E {
+    entry E();
+    entry void move();
+  };
+};
