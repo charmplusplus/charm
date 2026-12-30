@@ -798,11 +798,12 @@ int CkRdmaDeviceTakeCommFallbacks() { return commBufferFallbacks.exchange(0); }
 static int findFreeIpcEvent(DeviceManager* dm, const size_t comm_offset, int cpv_my_device_id) {
   GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
   int pool_size = csv_gpu_manager.hapi_ipc_event_pool_size_pe;
-  int pool_start = CkMyRank() * pool_size;
+  int pool_start = hapiIpcEventSlot() * pool_size;
   const int my_device_index =
     csv_gpu_manager.device_count * CmiMyNodeRankLocal() + cpv_my_device_id;
   hapi_ipc_device_info& my_device_info =
     csv_gpu_manager.hapi_ipc_device_infos[my_device_index];
+  CmiEnforce(pool_start + pool_size <= (int)my_device_info.event_pool_flags.size());
 
   for (int i = pool_start; i < pool_start + pool_size; i++) {
     int& event_flag = my_device_info.event_pool_flags[i];

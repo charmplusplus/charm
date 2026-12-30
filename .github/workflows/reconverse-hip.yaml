@@ -247,6 +247,11 @@ jobs:
         run: |
           make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/gpumapnone \
             GPU=hip OPTS="-g"
+      - name: gpumapblock compiles
+        # +gpumap block and roundrobin as the PEs see them.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/gpumapblock \
+            GPU=hip OPTS="-g"
       - name: persistent (device regions) compiles
         # Device regions and streams on the native device operations, and
         # their migration; rdshim.cu through hipcc for the MI250X.
