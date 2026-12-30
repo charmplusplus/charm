@@ -15425,7 +15425,9 @@ processes that wait. A request whose target is the number of PEs kept plus
   migration constructor (``group [migratable]``) and a ``pup`` routine; a
   request that adds PEs is refused otherwise, and also when the program has
   registered a Converse handler outside its ``initnode`` and ``initproc``
-  routines. In a branch's ``pup`` with
+  routines. (PE 0 checks this for the request; if only another PE has
+  registered one, the job aborts at the rescale point.) In a branch's
+  ``pup`` with
   ``p.isUnpacking()`` true, compute again what belongs to the PE.
 - A custom array map that keeps the number of PEs, or something computed
   from it, overrides ``rescaleReset()`` to compute it again on the PEs that
