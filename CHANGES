@@ -85,6 +85,11 @@ Since beta1:
   section's root stays on the PE where the section was delegated, and
   resetSection does nothing.
 
+- Incompatible (#4717): applications and libraries built with an earlier
+  9.0 pre-release must be compiled again, in every build of Charm++, not
+  only relinked: classes they derive from have new virtual functions.
+  Every build now takes the options +coordinator and +newcomer.
+
 - Rule (#4562): after an array's initial population, only
   elements of the same array insert new elements, and a new element
   joins its creator's sequence of reductions, broadcasts and AtSync
@@ -138,7 +143,14 @@ Since beta1:
   CkRescaleRequest, and a CCS handler of that name for requests from
   outside the job (#4458, #4482, #4491, #4510; reconverse #371, #376,
   #382). A request can remove PEs, and add processes started later with
-  +newcomer, which register with charm_coordinator (reconverse #368, #370).
+  +newcomer, which register with charm_coordinator (+coordinator
+  host:port; reconverse #368, #370). In every build the runtime now takes
+  the options +coordinator and +newcomer: a program that uses one of these
+  names for an option of its own stops at startup.
+  Builds with --enable-shrinkexpand fetch LCI from charmplusplus/lci, a
+  fork with functions that LCI's own repository does not have yet and
+  that LCI's maintainers have not reviewed; every other build keeps
+  LCI's.
 
 - New: Windows on ARM64, the target reconverse-win-arm8 (#4554,
   reconverse #403). sshrun, a launcher for machines reached by ssh with

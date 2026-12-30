@@ -536,6 +536,10 @@ endif
 	$(call expands,3,2,-homed=1 -copy 1:1 :1 $(EXPAND_OPTS) +LBNoSyncResume,4)
 	$(call expands,3,3,-own -once 1:1 2:1 1:1 $(EXPAND_OPTS),3)
 	$(call expands,2,1,-dyn :1 $(EXPAND_OPTS),3)
+	@# the PE that joins resumes a step as the others do
+	$(call expands,2,1,-wasasync :1 $(EXPAND_OPTS),3)
+	$(call expands,2,1,-wasasync 1:1 $(EXPAND_OPTS) +LBScatterThreshold 1,2)
+	$(call expands,2,1,:1 $(EXPAND_OPTS) +LBNoSyncResume,3)
 	$(call expands,2,1,-destroygroup 1:1 $(EXPAND_OPTS),2)
 	$(call expands,2,1,-livegroup :1 $(EXPAND_OPTS),2,REFUSED=1)
 	$(call expands,2,1,-latehandler :1 $(EXPAND_OPTS),2,REFUSED=1)

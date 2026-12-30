@@ -285,6 +285,7 @@ class Main : public CBase_Main {
   CkGroupID keptMap, unusedMap;  // used only by the arrays made at the end
   bool quiet = false, chain = false, run = false, section = false, fixed = false, live = false, early = false, gotEarly = false, lateHandler = false;
   bool again = false, once = false, cookiesOld = true;
+  int asyncCalls = 0;  // -wasasync: calls of CkLBSetAsync still to make
   bool objLoads = false;
   std::string ckptDir;  // -ckpt, until it is written
   bool restarted = false, ckptLate = false;
@@ -329,6 +330,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-run")) {
         run = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-wasasync")) {
+        asyncCalls = 2;
         continue;
       }
       if (!strcmp(m->argv[i], "-destroygroup")) {
@@ -590,6 +595,11 @@ public:
   }
 
   void next() {
+    if (asyncCalls > 0) {
+      CkLBSetAsync(asyncCalls-- == 2);
+      CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
+      return;
+    }
     if (quiet) {
       if (waiting != 0 || latePings != numLate)
         CkAbort("shrink: %d of %d Late groups answered\n", latePings, numLate);

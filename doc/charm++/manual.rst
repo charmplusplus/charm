@@ -15137,7 +15137,9 @@ Malleability: Shrink/Expand Number of Processors
 
 This branch is gaining a shrink/expand that rescales a running job
 without restarting its processes. A rescale keeps every PE (a no-op),
-removes some of them, adds some, or both. Every PE leaves its
+removes some of them, adds some, or both. Removing and adding PEs is
+experimental in this version: its interface and rules may change, and only
+the combinations listed at the end of this section are tested. Every PE leaves its
 scheduler at a moment called the rescale point. A PE that is removed
 ends there. Every process that stays then runs Charm++'s initialization
 a second time, keeping all of its state (chares, array elements, groups,
