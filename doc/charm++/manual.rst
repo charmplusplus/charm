@@ -3267,6 +3267,14 @@ infrastructure:
   options to point to the include and library directories used,
   respectively. (``+balancer ScotchLB``)
 
+  ScotchLB is unsupported in Charm++ 9.0. Charm++'s CI neither builds
+  nor tests it, and issue #3401 (floating-point exceptions in ScotchLB)
+  is open: ScotchLB divides by the largest object load and the largest
+  message volume without checking for zero. The sources of
+  ScotchRefineLB and ScotchTopoLB are in the tree but have no build
+  target. For graph partitioning use MetisLB, which needs no external
+  library. Support for ScotchLB is planned for a later release.
+
 The following centralized greedy balancers use the CentralLB
 infrastructure as well. Each balances the load dimension that binds the
 step, as MetisLB does: host time across PEs, or, on a GPU build where
@@ -3719,7 +3727,8 @@ HybridLB, DistributedLB, MetisLB and ScotchLB. For using the model
 based prediction in Metabalancer, Charm++ needs to be built with all
 the above load balancing strategies, including ScotchLB, which relies
 on the external graph partitioning library SCOTCH specified in Section
-:numref:`lbStrategy`.
+:numref:`lbStrategy`. ScotchLB is unsupported in Charm++ 9.0 (see its
+entry there), and so is a model's choice of it.
 
 .. _lbarray:
 

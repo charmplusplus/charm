@@ -1235,6 +1235,12 @@ Arrays, reductions, multicast and load balancing:
   there when that PE is among the least loaded. With more objects per
   PE, moves that follow noise in the measured loads remain. (#4627)
 
+- ScotchLB is unsupported in 9.0: CI neither builds nor tests it, and
+  issue #3401 (floating-point exceptions in ScotchLB) is open.
+  ScotchRefineLB and ScotchTopoLB have no build target. Use MetisLB for
+  graph partitioning. Manual: the ScotchLB entry in the list of
+  balancers.
+
 - TreeLB's +LBNoBackground now drops only the measured background load
   and keeps the load of non-migratable objects, as CentralLB does;
   before, TreeLB-based balancers ignored non-migratable load under that
