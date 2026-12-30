@@ -1204,7 +1204,7 @@ public:
       CkAbort("CkArrayIndex has more than 6 dimensions!");
     }
 
-    return mapping[flati];
+    return (flati >= 0 && flati < (int)mapping.size()) ? mapping[flati] : -1;
   }
 
   void pup(PUP::er& p)
@@ -1271,7 +1271,7 @@ public:
       CkAbort("CkArrayIndex has more than 1 dimension for a 1D map!");
     }
 
-    return mapping[flati];
+    return (flati >= 0 && flati < (int)mapping.size()) ? mapping[flati] : -1;
   }
 
   void pup(PUP::er& p){

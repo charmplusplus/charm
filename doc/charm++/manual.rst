@@ -7871,10 +7871,10 @@ runtime calls on every PE that stays, also for a map that no array uses yet:
 
 Without it, the PEs disagree about where elements are after PEs were added.
 A PE that joins compares the answers of its maps with those of PE 0, for up
-to 64 indices spread evenly over the size of each array, and aborts when one
-differs. So a map can be asked for any index within the array's size, also
-one whose element was never created. A map that no array uses yet is not
-compared.
+to 64 indices spread evenly over the bounds of each array (its size, or what
+``setBounds`` gives), and aborts when one differs. So a map can be asked for
+any index within the bounds, also one whose element was never created. A map
+that no array uses yet is not compared.
 
 Once you’ve instantiated a custom map object, you can use it to control
 the location of a new array’s elements using the setMap method of the
