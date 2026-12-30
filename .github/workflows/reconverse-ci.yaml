@@ -259,6 +259,7 @@ env:
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority
     tests/util/rangeheap
+    tests/util/gpumap
     tests/util/gpu_rows
     tests/charm++/persistent
     tests/charm++/array_destroy_qd

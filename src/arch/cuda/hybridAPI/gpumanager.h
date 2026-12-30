@@ -41,6 +41,12 @@ void hapiRefreshTopologyCache();
 
 inline int CmiMyNodeRankLocal() { return CpvAccess(my_node_rank_local); }
 
+// This PE's index among the PEs of its process on its device, set by the
+// mapping (hapi_mapping.h): under +gpushm its slice of the device's IPC event
+// pool is slots [slot * hapi_ipc_event_pool_size_pe, (slot + 1) * ...).
+CpvExtern(int, ipc_event_slot);
+inline int hapiIpcEventSlot() { return CpvAccess(ipc_event_slot); }
+
 // Under +gpushm: returns to dm's communication buffer every block a receiver
 // has finished reading, and frees its IPC event slot. Covers the calling PE's
 // slots, or with all_pes those of every PE of this process on dm's device: a
@@ -199,8 +205,8 @@ struct GPUManager {
   size_t device_pool_chunk_bytes;
   size_t device_pool_reserve_bytes;
 
-  // CUDA IPC handles opened for processes on the same node
-  // Vector size is equal to the number of devices on the physical node
+  // CUDA IPC handles opened for processes on the same node, one entry per
+  // device of each process on the host (device_count * processes on the host)
   std::vector<hapi_ipc_device_info> hapi_ipc_device_infos;
 
   // The processes on this host, by node number in ascending order; a

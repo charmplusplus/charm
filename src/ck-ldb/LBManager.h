@@ -983,27 +983,6 @@ inline void get_avail_vector(std::vector<char> & bitmap) { bitmap.assign(CkNumPe
 inline void set_avail_vector(const std::vector<char> &) {}
 #endif
 
-//  a helper class to suspend/resume load instrumentation when calling into
-//  runtime apis
-
-class SystemLoad
-{
-  const LDObjHandle* objHandle;
-  LBManager* lbmgr;
-
- public:
-  SystemLoad();
-
-  ~SystemLoad()
-  {
-#if CMK_LBDB_ON
-    if (objHandle) lbmgr->ObjectStart(*objHandle);
-#endif
-  }
-};
-
-#define CK_RUNTIME_API SystemLoad load_entry;
-
 #endif /* LDATABASE_H */
 
 /*@}*/
