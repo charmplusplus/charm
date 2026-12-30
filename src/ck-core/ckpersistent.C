@@ -580,11 +580,15 @@ CmiCounter doneCounter(const CkCallback& cb);
 // completes, from the scheduler as a direct get's completion does.
 void handleGetReply(CkPersistentObj* po, const DataHdr* h) {
   // none: the origin was deleted, and its gets with it (CkPersistentElementDeleted)
-  if (po == nullptr || po->msgGets.count(h->token) == 0) {
+  if (po == nullptr) {
     pe().counts.msgDropped++;
     return;
   }
   auto it = po->msgGets.find(h->token);
+  if (it == po->msgGets.end()) {
+    pe().counts.msgDropped++;
+    return;
+  }
   CkMsgGet g = it->second;
   po->msgGets.erase(it);
   CkAssert(h->bytes == g.bytes);  // the reply's header is a copy of the request's
