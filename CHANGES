@@ -563,7 +563,10 @@ Runtime (reconverse):
   are traced with the right entry (#4108); trace-utilization works
   in production builds with several PEs per process (#4068, #4107)
   and answers the CkPerfObjLoads CCS request with per-object
-  execution times (#4104).
+  execution times (#4104). Notes from traceUserSuppliedNote and
+  traceUserSuppliedBracketedNote appear in Projections logs again,
+  for the first time since 2016, and the runtime copies the names
+  given to traceRegisterUserEvent and traceRegisterUserStat (#4727).
 
 - GPU support on reconverse: portable HAPI core (#3951),
   device-to-device communication (#3955), device zerocopy with
