@@ -83,7 +83,8 @@
  * .local a counter of O[0] (`mine`, of 1), which O[0]'s destructor destroys
  * as its array is destroyed: the deletion stops that destroy waiting for the
  * reply it drops, so the destroy completes (its callback, checked) and the run
- * reaches quiescence; the counter never fires.
+ * reaches quiescence; the counter never fires. The destructor also checks
+ * that destroy() did not start a wait for .local (localHeld unchanged).
  * -local-get-msgs (layout of -delete-origin-get, nothing deleted): O[0]
  * makes a counter `mine` (of kSig + 2, so it never fires) and a counter-only
  * target of it for itself, signals itself kSig times through it, and once
@@ -586,9 +587,16 @@ class O : public CBase_O {
   O() {}
   O(CkMigrateMessage*) {}
   // -delete-origin-get-local: its array is destroyed with the get's reply
-  // not yet come; the deletion has dropped the get, so the destroy completes
+  // not yet come; the deletion has dropped the get, so the destroy completes.
+  // mine has no target, so destroy() compares its landed count with what it
+  // waits for before it returns (localHeld counts a wait for .local).
   ~O() {
-    if (delKind == 7 && mine.valid()) mine.destroy(CkCallback(CkIndex_Main::mineDestroyed(), mainProxy));
+    if (delKind != 7 || !mine.valid()) return;
+    const uint64_t held = CkPersistentMigrationCountsHere().localHeld;
+    mine.destroy(CkCallback(CkIndex_Main::mineDestroyed(), mainProxy));
+    if (CkPersistentMigrationCountsHere().localHeld != held)
+      CkAbort("region_async: FAIL: -delete-origin-get-local: the destroy of the deleted origin's counter waits for "
+              "the .local completion of the get its deletion dropped\n");
   }
   // -local-get-msgs: once the kSig signals are applied here, the get, held on
   // D[0]'s PE until checkHeld, and mine's destroy
