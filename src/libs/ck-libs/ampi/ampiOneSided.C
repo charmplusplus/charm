@@ -217,7 +217,9 @@ int ampi::winPut(const void *orgaddr, int orgcnt, MPI_Datatype orgtype, int rank
 
   if (ddt->isContig()) {
     ampi *destPtr = thisProxy[rank].ckLocal();
-    if (destPtr != NULL) {
+    // a rank still arriving (its parent is set in ckJustMigrated) goes by
+    // message, which waits for its migration's zero-copy pup data
+    if (destPtr != NULL && destPtr->parent != nullptr) {
       destPtr->winRemotePut(orgtotalsize, (char*)orgaddr, orgcnt, orgtype, targdisp,
                             targcnt, targtype, win->index);
     }
@@ -274,7 +276,9 @@ int ampi::winGet(void *orgaddr, int orgcnt, MPI_Datatype orgtype, int rank,
   // the case where one but not both of the types are non-contiguous here.
   if (orgddt->isContig() || targddt->isContig()) {
     ampi *destPtr = thisProxy[rank].ckLocal();
-    if (destPtr != NULL) {
+    // a rank still arriving (its parent is set in ckJustMigrated) goes by
+    // message, which waits for its migration's zero-copy pup data
+    if (destPtr != NULL && destPtr->parent != nullptr) {
       char* targdata = destPtr->winLocalGet(orgcnt, orgtype, targdisp, targcnt, targtype, win->index);
       if (orgddt->isContig() && targddt->isContig()) {
         int orgsize = getDDT()->getType(orgtype)->getSize(orgcnt);
@@ -397,7 +401,9 @@ int ampi::winAccumulate(const void *orgaddr, int orgcnt, MPI_Datatype orgtype, i
 
   if (ddt->isContig()) {
     ampi *destPtr = thisProxy[rank].ckLocal();
-    if (destPtr != NULL) {
+    // a rank still arriving (its parent is set in ckJustMigrated) goes by
+    // message, which waits for its migration's zero-copy pup data
+    if (destPtr != NULL && destPtr->parent != nullptr) {
       destPtr->winRemoteAccumulate(orgtotalsize, (char*)orgaddr, orgcnt, orgtype, targdisp,
                                    targcnt, targtype, op, win->index);
     }
@@ -473,7 +479,9 @@ int ampi::winGetAccumulate(const void *orgaddr, int orgcnt, MPI_Datatype orgtype
   AmpiMsg *msg;
   if (orgddt->isContig()) {
     ampi *destPtr = thisProxy[rank].ckLocal();
-    if (destPtr != NULL) {
+    // a rank still arriving (its parent is set in ckJustMigrated) goes by
+    // message, which waits for its migration's zero-copy pup data
+    if (destPtr != NULL && destPtr->parent != nullptr) {
       // winLocalGetAccumulate packs the original target elements contiguously;
       // a non-contiguous result datatype receives them through a buffer.
       if (resddt->isContig()) {
@@ -565,7 +573,8 @@ int ampi::winCompareAndSwap(const void *orgaddr, const void *compaddr, void *res
   int size = getDDT()->getType(type)->getSize(1);
 
   ampi *destPtr = thisProxy[rank].ckLocal();
-  if (destPtr != NULL) {
+  // a rank still arriving goes by message (see winPut)
+  if (destPtr != NULL && destPtr->parent != nullptr) {
     destPtr->winLocalCompareAndSwap(size, (char*)orgaddr, (char*)compaddr, (char*)resaddr,
                                     targdisp, win->index);
     return MPI_SUCCESS;

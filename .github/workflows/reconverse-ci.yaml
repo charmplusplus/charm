@@ -246,6 +246,8 @@ env:
     tests/charm++/zerocopy/zc_post_async
     tests/charm++/zerocopy/pup_buffer
     tests/charm++/zerocopy/pup_buffer_empty
+    tests/charm++/zerocopy/pup_buffer_destroy
+    tests/charm++/zerocopy/pup_buffer_step
     tests/charm++/zerocopy/chare_post
     tests/charm++/zerocopy/zc_send_noleak
     tests/charm++/zerocopy/zc_post_noleak
@@ -257,6 +259,7 @@ env:
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority
     tests/util/rangeheap
+    tests/util/gpumap
     tests/util/gpu_rows
     tests/charm++/persistent
     tests/charm++/array_destroy_qd
@@ -1079,6 +1082,7 @@ jobs:
             relink.script \
             src/scripts/commitid.sh \
             src/scripts/testrun \
+            tests/site/weekly.sh \
             .github/ci/run-tests.sh \
             .github/ci/apt-install.sh
 

@@ -5,7 +5,6 @@
 
 #include "converse.h"
 #include <charm++.h>
-#include <ck.h>
 #include "cksyncbarrier.h"
 
 #include "DistributedLB.h"
@@ -51,17 +50,6 @@ bool _lb_predict = false;
 int _lb_predict_delay = 10;
 int _lb_predict_window = 20;
 bool _lb_psizer_on = false;
-
-SystemLoad::SystemLoad() {
-  lbmgr = LBManagerObj();
-#if CMK_LBDB_ON
-  auto *activeRec = CkActiveLocRec();
-  if (lbmgr && activeRec) {
-    const LDObjHandle &runObj = activeRec->getLdHandle();
-    lbmgr->ObjectStop(runObj);
-  }
-#endif
-}
 
 // registry class stores all load balancers linked and created at runtime
 class LBDBRegistry
@@ -523,6 +511,16 @@ void _loadbalancerInit()
       CmiGetArgFlagDesc(argv, "+LBTestPESpeed", "Load balancer test all CPUs speed.");
   _lb_args.samePeSpeed() = CmiGetArgFlagDesc(
       argv, "+LBSameCpus", "Load balancer assumes all CPUs are of same speed.");
+  // For tests: every PE reports this speed instead of a measured one, so that a
+  // decision under +LBTestPESpeed does not depend on how fast the machine ran.
+  if (CmiGetArgIntDesc(argv, "+LBTestPESpeedValue", &_lb_args.testPeSpeedValue(),
+                       "For tests: as +LBTestPESpeed, with this speed on every PE "
+                       "instead of a measured one"))
+  {
+    if (_lb_args.testPeSpeedValue() < 1) CmiAbort("+LBTestPESpeedValue must be at least 1\n");
+    _lb_args.testPeSpeed() = true;
+    _lb_args.samePeSpeed() = false;
+  }
   if (!_lb_args.testPeSpeed()) _lb_args.samePeSpeed() = true;
 
   _lb_args.useCpuTime() = CmiGetArgFlagDesc(
@@ -651,6 +649,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBNoBackground");
   _registerCommandLineOpt("+LBObjOnly");
   _registerCommandLineOpt("+LBTestPESpeed");
+  _registerCommandLineOpt("+LBTestPESpeedValue");
   _registerCommandLineOpt("+LBSameCpus");
   _registerCommandLineOpt("+LBUseCpuTime");
   _registerCommandLineOpt("+LBOff");
@@ -1494,6 +1493,7 @@ static void work(int iter_block, volatile int* result)
 
 int LDProcessorSpeed()
 {
+  if (_lb_args.testPeSpeedValue() > 0) return _lb_args.testPeSpeedValue();
   if (_lb_args.samePeSpeed() ||
       CkNumPes() == 1)  // I think it is safe to assume that we can
     return 1;           // skip this if we are only using 1 PE

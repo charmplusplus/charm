@@ -92,6 +92,7 @@ bool _isNotifyChildInRed;
 #endif
 
 extern int _messageBufferingThreshold;
+bool _ckInCkExit();
 
 // A policy that holds a message for a missing element rather than create one:
 // buffer, and abortdeleted, which also holds it unless the element's home
@@ -491,6 +492,24 @@ int ArrayElement::getRedNo(void) const
 // cleanup of the associated location record from CkLocMgr.
 void ArrayElement::ckDestroy(void)
 {
+  // Its migration's zero-copy pup gets pending here, its arrival not begun: a
+  // message to it waits for them, but a direct call does not. The gets may
+  // still write into its buffers, and the deletion may remove the record their
+  // completion needs (cell M124 zcPupWindow). They are counted per id, for
+  // every element of a bound record (#4415).
+  CkLocMgr* mgr = thisArray->getLocMgr();
+  const CmiUInt8 id = CkMigratable::ckGetID();
+  if (!mgr->bufferedActiveRgetMsgs.empty() && mgr->bufferedActiveRgetMsgs.count(id) != 0 &&
+      mgr->zcPupArrivalsBegun.count(id) == 0)
+  {
+    char d[128];
+    ::CkAbort("ckDestroy of %s (%s) on PE %d by a direct call ([inline] or [local] entry method, ckLocal(), an "
+              "inline callback, TRAM's local delivery; ckDestroyLater from one) while its migration's zero-copy "
+              "pup data is still arriving here: the gets may still write into its buffers, and the deletion may "
+              "remove the location record that the arrival needs [combo M124]. Delete it by a message "
+              "(proxy[index].ckDestroy(), which waits for the data), or from its ckJustMigrated\n",
+              CkDescribeObject(this, d, sizeof(d)), _chareTable[ckGetChareType()]->name, CkMyPe());
+  }
   CK_ARRAYLISTENER_LOOP(thisArray->listeners, l->ckElementDied(this));
   if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDeleted(this);
   CkPostElementDestroyed(this, thisArray->isDestroying);  // a post transfer in flight aborts
@@ -1233,6 +1252,27 @@ bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
             " migration starts, or insert it after the migration has completed [combo M96].",
             idx2str(idx), CkMyPe());
   }
+  // The element it is bound to has landed here from another process and its
+  // zero-copy pup data is still arriving, or its arrival's work is under way
+  // (its ckJustMigrated, a parked ResumeFromSync): its migration completes
+  // only after that (an element made in callArrived would be told it
+  // arrived). Also reached by a demand creation at the sibling's record: a
+  // [createhere] or [createhome] message for the element is not held there
+  // (_processArrayEltMsg holds messages only for elements that exist).
+  if (locMgr->servesBoundArrays() && !locMgr->bufferedActiveRgetMsgs.empty() && locMgr->lookupID(idx, siblingId) &&
+      locMgr->bufferedActiveRgetMsgs.count(siblingId) != 0)
+  {
+    CkAbort("The insertion of element %s of a bound array, by insert() or by a [createhere] or [createhome]"
+            " message that creates it, was handled on PE %d while the element it is bound to, which migrated there"
+            " from another process, is still arriving with zero-copy pup data, or its arrival's work (its"
+            " ckJustMigrated, or a ResumeFromSync that waited for the data) is under way. Do not insert a bound"
+            " element while the other elements of its index may be migrating: make sure that it exists before the"
+            " migration starts, or insert it after the migration has completed, from a message handled later or at"
+            " quiescence (an insertion on the same PE from that element's ckJustMigrated, or from a ResumeFromSync"
+            " that waited for its data, is made at once and aborts). Likewise create it before the migration"
+            " starts, or send a creating message for it only after the migration has completed [combo M95].",
+            idx2str(idx), CkMyPe());
+  }
 
   // A demand creation at a sibling's record (sendToPe) needed no approval
   CmiUInt8 known;
@@ -1972,8 +2012,41 @@ void CkArray::flushStates()
   CK_ARRAYLISTENER_LOOP(listeners, l->flushState());
 }
 
+int CkArray::zcPupArrivingElements()
+{
+  int n = 0;
+  for (const auto& pending : locMgr->bufferedActiveRgetMsgs)
+    if (getEltFromArrMgr(pending.first) != nullptr) n++;
+  return n;
+}
+
 void CkArray::ckDestroy()
 {
+  // An element of this array whose migration's zero-copy pup data is still
+  // arriving here, or an arrival's work under way (a nested scheduler in it):
+  // the deletion would free buffers the gets write into, and the record or
+  // manager the arrival reads (cell M124 zcPupWindow)
+  const int arriving = zcPupArrivingElements();
+  if (arriving > 0 || !locMgr->zcPupArrivalsBegun.empty())
+  {
+    // CkExit's scheduler does not return to its caller, and the process
+    // exits: skip the destroy rather than free what the arrival still uses
+    if (_ckInCkExit()) return;
+    const char* type = "array element";
+    for (const auto& pending : locMgr->bufferedActiveRgetMsgs)
+      if (CkMigratable* el = getEltFromArrMgr(pending.first))
+      {
+        type = _chareTable[el->ckGetChareType()]->name;
+        break;
+      }
+    CkAbort("Destroy of the array of %s (group %d) on PE %d while elements that migrated here with zero-copy pup "
+            "(pup_buffer) data are still arriving (%d of this array): the deletion would free buffers the gets "
+            "still write into, and the location record their arrival needs [combo M124]. Destroy the array after "
+            "the step's ResumeFromSync (for example from the callback of a reduction contributed in "
+            "ResumeFromSync), or at quiescence; at quiescence if its elements neither use AtSync nor are bound to "
+            "elements that do\n",
+            type, thisgroup.idx, CkMyPe(), arriving);
+  }
   isDestroying = true;
   // Set the duringDestruction flag in the location manager. This is used to
   // indicate that the location manager is going to be destroyed so don't need

@@ -1,0 +1,8 @@
+# Test directories that need GPUs: the weekly site run's GPU job runs these
+# (pull-request CI only compiles them). One directory per line.
+tests/charm++/cuda/hapitest
+tests/charm++/cuda/d2dtest
+tests/charm++/cuda/gpumigrate
+tests/charm++/cuda/migmanifest
+tests/charm++/cuda/gpumapnone
+tests/charm++/cuda/persistent
