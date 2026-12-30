@@ -102,7 +102,8 @@ class EntryInfo {
 
     /// Policy for demand-creation entry methods
     CkArray_IfNotThere ifNotThere;
-    /// Called before CkArray_IfNotThere_abortdeleted aborts, or null
+    /// Called when CkArray_IfNotThere_abortdeleted finds the element deleted
+    /// at its home, which then drops the message; null: that aborts
     CkIfDeletedFn ifDeleted;
 
     EntryInfo(const char *n, CkCallFnPtr c, int m, int ci, bool ownsN=false) :

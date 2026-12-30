@@ -39,6 +39,12 @@
  * that finds its target not ready asks again (a retry): never without -split,
  * where every put of a step round waits for the count reply; with -split at
  * most once per migration (checked). A 60 s watchdog aborts.
+ *
+ * Under +region_messages (make test-messages) the owners' targets go by
+ * messages: no count request comes and targets are always ready, so in a
+ * step round the origin puts every piece at once, before the owners call
+ * AtSync, and the puts follow the owners that migrate (checked: no count
+ * reply, no wait, no retry, no exact pack).
  */
 #include "region_ready.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentCountReplyHookForTest, CkPersistentMigrationCountsHere
@@ -105,7 +111,8 @@ public:
       if ((int)t[p].size() != ownersOf(CkMyPe()))
         CkAbort("region_ready: round %d began on PE %d with %zu targets of piece %d, expected %d\n", r, CkMyPe(),
                 t[p].size(), p, ownersOf(CkMyPe()));
-    for (int p = 0; p < pieces() - (step ? 1 : 0); p++)
+    // message mode: no count request comes, every piece goes now
+    for (int p = 0; p < pieces() - (step && !CkPersistentMessageMode() ? 1 : 0); p++)
       for (auto& kv : t[p]) put(kv.first, p);
     if (stepAfter(r - 1)) mainProxy.pieceOne();
   }
@@ -282,6 +289,13 @@ public:
              moves, c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
     const int steps = (rounds - 1) / stepEvery + late;
     if (moves != steps * nElts) CkAbort("region_ready: %d migrations, expected %d\n", moves, steps * nElts);
+    if (CkPersistentMessageMode()) {  // no count request, wait or retry
+      for (int k = 0; k < 7; k++)
+        if (c[k] != 0) CkAbort("region_ready: value %d is %llu under +region_messages, expected 0\n", k, c[k]);
+      CkPrintf("region_ready passed\n");
+      CkExit();
+      return;
+    }
     const unsigned long long askedN = moves;  // count replies, packs exact
     if (c[0] != askedN) CkAbort("region_ready: %llu count replies for %d owner migrations\n", c[0], moves);
     const unsigned long long made = late ? nElts : 0;

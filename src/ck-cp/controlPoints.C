@@ -569,6 +569,7 @@ void controlPointManager::setFrameworkAdvancePhase(bool _frameworkShouldAdvanceP
 	    CkPrintf("USER EVENT: %s\n", userEventString);
 	    
 	    traceRegisterUserEvent(userEventString, userEventCounter); 
+	    delete [] userEventString;
 	    traceUserBracketEvent(userEventCounter, beginTime, CmiWallTimer());
 	    userEventCounter++;
 	    
