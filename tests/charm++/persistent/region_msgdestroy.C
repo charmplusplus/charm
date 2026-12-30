@@ -56,7 +56,9 @@
  * it is applied before Y's puts. Checked: the destroy completes after Y's 2 puts are applied
  * (6 applied, none dropped). Without the wait counted per origin, X's 4
  * applied puts make up for Y's 2 in flight, the destroy completes at Y's
- * reply, and Y's puts abort at W ("which is destroyed (+region_messages)").
+ * reply, and Y's puts find the region destroyed and are dropped (W stopped
+ * waiting for X's origins when X's destruction reached PE 1, originsGone),
+ * so the counts read 4 applied and 2 dropped.
  *
  * origin_deleted (+p2): DOwner[0] (PE 0) owns a region R of one piece and a
  * counter C of 4 that R's target names; GOrigin[1] (PE 1, array A) holds the
