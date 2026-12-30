@@ -4,6 +4,7 @@ DIRS = \
   megatest \
   alignment \
   simplearrayhello \
+  ckloop \
   provisioning \
   load_balancing \
   chkpt \
