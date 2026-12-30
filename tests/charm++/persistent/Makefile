@@ -593,6 +593,7 @@ ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 origin_deleted +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origin_deleted_migrated +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -delete-origin-get +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -delete-origin-get-local +region_messages )
 	$(call expect_abort,region_errors,msg_too_big,$(SIZE_MSG),+region_messages)
 	$(call expect_abort,region_errors,msg_too_big_get,$(SIZE_MSG),+region_messages)
 endif

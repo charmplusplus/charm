@@ -79,6 +79,11 @@
  * once CkArrayGoneHere); Main destroys O's array right after the get. The
  * reply reaches PE 1 after its origin was deleted and is dropped (msgDropped
  * 1, no reply received, the get's .done never runs).
+ * -delete-origin-get-local: as -delete-origin-get, but the get names in
+ * .local a counter of O[0] (`mine`, of 1), which O[0]'s destructor destroys
+ * as its array is destroyed: the deletion stops that destroy waiting for the
+ * reply it drops, so the destroy completes (its callback, checked) and the run
+ * reaches quiescence; the counter never fires.
  * -destroy-get (PEs 0 and 1 in one process): Tally's branch keeps PE 0 busy
  * (D[0] is neither deleted nor answering, so O[0] hears nothing of its
  * region's destroy) while O[0] on PE 1 gets through the target and destroys
@@ -115,7 +120,7 @@
 /*readonly*/ int noStop;
 /*readonly*/ int prio;
 /*readonly*/ int delKind;  // -delete 0, -delete-get 1, -reinsert 2, -delete-origin-get 3, -destroy-get 4,
-                          // -gone-get 5, -reinsert-get 6
+                          // -gone-get 5, -reinsert-get 6, -delete-origin-get-local 7
 
 static const int W = 64;  // ints per piece
 static const int K = 8;   // -delete: puts into the deleted owner
@@ -125,6 +130,7 @@ static int f(int j, int i, int r, int k) { return j * 1000003 + i * 1009 + r * 3
 static int g(int i, int r, int k) { return i * 7919 + r * 104729 + k; }
 static int nextPe() { return (CkMyPe() + 1) % CkNumPes(); }
 static bool byBalancer() { return lbAsync || noStop; }  // -lbasync, -nostop: the balancer migrates
+static bool originGet() { return delKind == 3 || delKind == 7; }  // -delete-origin-get, -delete-origin-get-local
 
 // The counts Main checks, in this order.
 enum {
@@ -156,6 +162,7 @@ static void watchdog(void*, double) {
 
 class Main : public CBase_Main {
   bool deleteMode = false, deletePhase = false, checked = false;
+  bool mineGone = false;     // -delete-origin-get-local: the destroy of O[0]'s counter completed
   uint64_t ringReplies = 0;  // get replies of the ring phase
   CProxy_D dProxy;
   CProxy_O oProxy;
@@ -179,6 +186,7 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[a], "-delete")) deleteMode = true;
       else if (!strcmp(m->argv[a], "-delete-get")) deleteMode = true, delKind = 1;
       else if (!strcmp(m->argv[a], "-delete-origin-get")) deleteMode = true, delKind = 3;
+      else if (!strcmp(m->argv[a], "-delete-origin-get-local")) deleteMode = true, delKind = 7;
       else if (!strcmp(m->argv[a], "-reinsert")) deleteMode = true, delKind = 2;
       else if (!strcmp(m->argv[a], "-reinsert-get")) deleteMode = true, delKind = 6;
       else if (!strcmp(m->argv[a], "-destroy-get")) deleteMode = true, delKind = 4;
@@ -235,7 +243,7 @@ class Main : public CBase_Main {
       ringReplies = v[kReplies];
       delete msg;
       if (deleteMode) {
-        const int lastPe = delKind == 3 ? 2 : 1;
+        const int lastPe = originGet() ? 2 : 1;
         if (CkNumPes() <= lastPe || CkNodeOf(lastPe) != CkNodeOf(0)) {
           CkPrintf("region_async: -delete skipped: PEs 0 to %d are not in one process\n", lastPe);
         } else {
@@ -244,7 +252,7 @@ class Main : public CBase_Main {
           oProxy[0].insert(1);
           oProxy.doneInserting();
           dProxy = CProxy_D::ckNew();
-          dProxy[0].insert(oProxy.ckGetArrayID(), 0, delKind == 3 ? 2 : 0);
+          dProxy[0].insert(oProxy.ckGetArrayID(), 0, originGet() ? 2 : 0);
           dProxy.doneInserting();
           return;  // deletedDone, once D[0] (or O's array) is gone
         }
@@ -252,12 +260,15 @@ class Main : public CBase_Main {
       CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
       return;
     }
-    if (delKind == 3) {
+    if (originGet()) {
       const uint64_t replies = v[kReplies] - ringReplies;
-      CkPrintf("region_async: -delete-origin-get: dropped %llu, replies received %llu\n",
-               (unsigned long long)v[kDropped], (unsigned long long)replies);
+      CkPrintf("region_async: %s: dropped %llu, replies received %llu%s\n",
+               delKind == 7 ? "-delete-origin-get-local" : "-delete-origin-get", (unsigned long long)v[kDropped],
+               (unsigned long long)replies, delKind == 7 && mineGone ? "; the origin's counter destroyed" : "");
       if (v[kDropped] != 1 || replies != 0)
         CkAbort("region_async: FAIL: the get's reply to the deleted origin was not dropped\n");
+      if (delKind == 7 && !mineGone)
+        CkAbort("region_async: FAIL: -delete-origin-get-local: the destroy of the origin's counter did not complete\n");
     } else {
       CkPrintf("region_async: %s: dropped %llu of %d puts into the deleted owner\n",
                delKind == 2 ? "-reinsert" : "-delete", (unsigned long long)v[kDropped], K);
@@ -268,6 +279,8 @@ class Main : public CBase_Main {
     CkExit();
   }
   void deletedDone() { CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy)); }
+  // -delete-origin-get-local: the destroy O[0]'s destructor started
+  void mineDestroyed() { mineGone = true; }
   // -delete-origin-get: O[0] has issued its get
   void destroyOrigins(CkArrayID oid) {
     CProxy_CkArray(oid).ckDestroy();
@@ -541,11 +554,21 @@ class E : public CBase_E {
 class O : public CBase_O {
   CkTarget t;
   int got[W];
+  CkCounter mine;  // -delete-origin-get-local: the get's .local
 
  public:
   O() {}
   O(CkMigrateMessage*) {}
+  // -delete-origin-get-local: its array is destroyed with the get's reply
+  // not yet come; the deletion has dropped the get, so the destroy completes
+  ~O() {
+    if (mine.valid()) mine.destroy(CkCallback(CkIndex_Main::mineDestroyed(), mainProxy));
+  }
   void gotLate() { CkAbort("region_async: FAIL: -delete-origin-get: the get completed at a deleted origin\n"); }
+  void gotLateLocal(CkDataMsg* m) {
+    delete m;
+    CkAbort("region_async: FAIL: -delete-origin-get-local: the get's .local counter fired at a deleted origin\n");
+  }
   void gotGone() { CkAbort("region_async: FAIL: the get through a target of a destroyed array completed\n"); }
   // -gone-get: once D's array is destroyed on this PE (-destroy-get: once it
   // is, PE 0 may go on: the run has not aborted)
@@ -562,11 +585,15 @@ class O : public CBase_O {
   // D[0] is made (Tally::reinsert), then puts (-delete-get: gets).
   void takeTarget(CkTarget target, CkArrayID d) {
     t = target;
-    if (delKind == 3) {  // a get in flight as O's array is destroyed
+    if (originGet()) {  // a get in flight as O's array is destroyed
+      if (delKind == 7) mine = CkCounter(1, CkCallback(CkIndex_O::gotLateLocal(NULL), thisProxy[thisIndex]));
       tally[2].spinGet();
       while (ownerHeld.load(std::memory_order_acquire) == 0) {
       }
-      CkGet(got, sizeof(got), t, CkPutOpts().done(CkCallback(CkIndex_O::gotLate(), thisProxy[thisIndex])));
+      if (delKind == 7)
+        CkGet(got, sizeof(got), t, CkPutOpts().local(&mine));
+      else
+        CkGet(got, sizeof(got), t, CkPutOpts().done(CkCallback(CkIndex_O::gotLate(), thisProxy[thisIndex])));
       mainProxy.destroyOrigins(thisProxy.ckGetArrayID());
       return;
     }
