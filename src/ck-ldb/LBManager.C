@@ -1805,7 +1805,7 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
   // +rescale_test_evacuate only empties the PEs.
   if ((kept < CkNumPes() || joining > 0) && !_lb_args.rescaleTestEvacuate())
   {
-    why = CmiRescaleMembershipRefusal();
+    why = joining > 0 ? CmiRescaleJoinRefusal() : CmiRescaleMembershipRefusal();
     if (why != nullptr)
     {
       snprintf(buf, n, "the request keeps %d of the %d PEs, and this run cannot change its PEs: %s "

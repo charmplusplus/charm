@@ -56,6 +56,8 @@
  *
  * -livegroup: a group that is not [migratable] exists, so a request that adds
  * PEs must be refused.
+ * -latehandler: PE 0 registers a Converse handler before the first request, which
+ * adds a PE and must be refused.
  * -fixed: Main creates a group that refuses a change of the PEs
  * (ckRescaleRefusal); the first request must be refused with its reason.
  *
@@ -224,7 +226,7 @@ class Main : public CBase_Main {
   int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1, lateCharePe = -1;
   CProxy_Worker worker;
   CkGroupID keptMap;
-  bool quiet = false, chain = false, run = false, fixed = false, live = false, early = false, gotEarly = false;
+  bool quiet = false, chain = false, run = false, fixed = false, live = false, early = false, gotEarly = false, lateHandler = false;
   int kind = NO_SECTION, homePe = 0;
   int asyncCalls = 0;  // -wasasync: calls of CkLBSetAsync still to make
   bool dynAsked = false;
@@ -239,6 +241,10 @@ class Main : public CBase_Main {
 public:
   Main(CkArgMsg *m) {
     for (int i = 1; i < m->argc; i++) {
+      if (!strcmp(m->argv[i], "-latehandler")) {
+        lateHandler = true;
+        continue;
+      }
       if (!strcmp(m->argv[i], "-early")) {
         early = true;
         continue;
@@ -555,6 +561,7 @@ public:
       branches[homePe].makeSection(kind);
       return;
     }
+    if (lateHandler) CmiRegisterHandler([](void *m) { CmiFree(m); });
     std::vector<char> keep(CkNumPes(), 1);
     const Change &c = lists[requested++];
     for (int pe : c.leave) keep.at(pe) = 0;
@@ -701,6 +708,12 @@ public:
     const CkRescaleReply r = *(CkRescaleReply *)m->getData();
     delete m;
     CkPrintf("shrink: request %d: %s\n", r.seq, r.text);
+    if (lateHandler) {
+      if (r.outcome != CK_RESCALE_REFUSED ||
+          !strstr(r.text, "a Converse handler was registered after the start function"))
+        CkAbort("shrink: the request was not refused for the handler\n");
+      return refused();
+    }
     const std::vector<int> &leave = lists.at(carried).leave;
     if (lateCharePe >= 0 && (r.outcome != CK_RESCALE_REFUSED || !strstr(r.text, "[combo P73]") ||
                              r.postponements != 1))
