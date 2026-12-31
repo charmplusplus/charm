@@ -13,7 +13,7 @@ create_in_init.decl.h: create_in_init.ci
 # abort in one process of an lcrun job may leave the other running.
 define aborts
 	@TESTRUN_PROCS=1 $(call run, ./create_in_init +p2 $(1) ) > init.out 2>&1; rc=$$?; \
-	if [ $$rc -eq 0 ] || ! grep "A $(2) is created in an initproc or initnode routine" init.out > /dev/null; then \
+	if [ $$rc -eq 0 ] || ! grep "A $(2) is created in an initproc or initnode routine.*\[combo P86\]" init.out > /dev/null; then \
 	  cat init.out; echo "create_in_init $(1): expected an abort"; exit 1; \
 	else \
 	  echo "create_in_init $(1) passed (exit $$rc)"; rm -f init.out; \

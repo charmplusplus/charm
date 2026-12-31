@@ -199,7 +199,7 @@ inline void _CldNodeEnqueue(int node, void *msg, int infofn) {
 // The type of the object whose pup method or migration constructor the runtime
 // is running on this PE; -1: none. No object may be created meanwhile (P77),
 // except singleton chares in a mainchare's migration constructor (P50).
-// CK_PUP_INIT_CALL: it runs an initnode or initproc routine; the same holds.
+// CK_PUP_INIT_CALL: it runs an initnode or initproc routine; the same holds (P86).
 enum { CK_PUP_NONE = -1, CK_PUP_MAIN_CTOR = -2, CK_PUP_INIT_CALL = -3 };
 CkpvExtern(int, _ckPupChareType);
 
