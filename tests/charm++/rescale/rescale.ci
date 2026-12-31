@@ -10,6 +10,7 @@ mainmodule rescale {
   readonly CProxy_Holder holderProxy;
   readonly CProxy_Sender senderProxy;
   readonly CProxy_Probe probeProxy;
+  readonly CProxy_Demand demandProxy;
 
   message SecMsg;
 
@@ -41,6 +42,8 @@ mainmodule rescale {
     entry [reductiontarget] void requestAnnounced(int n);
     entry void requestReplied(CkDataMsg *m);
     entry void requestQuiet();
+    entry void demandMade();
+    entry void demandPoked();
   };
 
   array [1D] Cell {
@@ -62,6 +65,11 @@ mainmodule rescale {
     entry void delayedContribute();
     entry void holdTwice();
     entry void recv(int n, nocopypost char data[n]);
+  };
+
+  array [1D] Demand {
+    entry Demand();
+    entry [createhere] void poke();
   };
 
   group Sender {
@@ -86,6 +94,7 @@ mainmodule rescale {
     entry void makeCounter();
     entry void dropCounter();
     entry void requestArrived(CkDataMsg *m);
+    entry void pokeDemands();
   };
 
   nodegroup [migratable] NodeTally {

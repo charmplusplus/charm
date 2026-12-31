@@ -193,14 +193,15 @@ seeds with the order switched off; with 40 rounds, 10 of 20). The same test cove
 while sub-section results are arriving, a client set from inside an inline
 client, and the load balancer's record of a multicast sent off home.
 
-Rescaling (`rescale.md`) carries out only the no-op rescale, in which every
-PE stays, so a home PE is never removed. A rescale that removes PEs will
-have to move the records and root entries of the sections homed there. It
-will also have to reset the forwarding order (`seqTo`, `seqFrom`, `early`),
-which is keyed by PE number: after a renumbering a survivor's `seqTo` no
-longer matches the home's `seqFrom` for its new number, and a newcomer that
-reuses a number starts below it. Until then such a rescale is refused at
-the request ([feature-combinations.md](feature-combinations.md), P26 and P49).
+A rescale (`rescale.md`) in which every PE stays leaves the sections as they
+are. One that removes or adds PEs is refused once any PE has made a section
+(`CkReductionCounts::sectionsMade`, counted in `setProxyCookie`;
+[feature-combinations.md](feature-combinations.md), P49). To support it, the
+records and root entries of the sections homed on a PE that leaves would have
+to move, and the forwarding order (`seqTo`, `seqFrom`, `early`), which is keyed
+by PE number, would have to be reset: after a renumbering a PE's `seqTo` no
+longer matches the home's `seqFrom` for its new number, and a new PE that
+reuses a number starts below it.
 
 The proxy itself holds the manager's group id, not a pointer to a branch
 (`CProxy::ckDelegatedTo` in `charm++.h` looks the calling PE's branch up at

@@ -1156,11 +1156,12 @@ Existing Load Balancers and Provided Utilities
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Throughout this manual, we will occasionally refer to the source code of
-two provided load balancers, the random initial placement load balancer
-(``cldb.rand.c``) and the virtual topology-based load balancer
-(``cldb.neighbor.c``) which applies virtual topology including dense
-graph to construct neighbors. The functioning of these balancers is
-described in the Charm++ manual load balancing section.
+the load balancers. On reconverse there are two, and one is chosen when
+reconverse is built: the neighborhood balancer (``src/cldb.neighborhood.cpp``,
+the default), and the random initial placement balancer
+(``src/cldb.rand.cpp``, ``-DRECONVERSE_SEED_LB=rand``). Their functioning is
+described in the Charm++ manual's seed load balancer section and in
+reconverse's ``doc/internals/seed-balancing.md``.
 
 In addition, a special utility is provided that allows us to add and
 remove load-balanced messages from the scheduler’s queue. The source

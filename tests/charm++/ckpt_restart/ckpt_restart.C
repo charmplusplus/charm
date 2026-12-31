@@ -36,8 +36,9 @@
 // - New: elements destroyed before the checkpoint do not exist after the restart
 //   (a broadcast census returns exactly the live set, with matching ids).
 // - New: the checkpoint is written by 1 or 2 processes and restarted in 2 or 1.
-// - New: two 5x7 arrays, each placed by a map group the program created
-//   (FastArrayMap and HilbertArrayMap), get a message from PE 0 at every
+// - New: three 5x7 arrays, each placed by a map group the program created
+//   (FastArrayMap, HilbertArrayMap and CountMap, which keeps the PE count of the
+//   first run and so names PEs that a restart on fewer does not have), get a message from PE 0 at every
 //   element after the checkpoint and after the restart, and each element's
 //   homePe must name an existing PE.
 // - New: device state is not checkpointed. Every ring element pups an empty
@@ -63,6 +64,7 @@
 /*readonly*/ CProxy_UbElem ubProxy;
 /*readonly*/ CProxy_MapElem mapProxy;
 /*readonly*/ CProxy_MapElem hilbertProxy;
+/*readonly*/ CProxy_MapElem countProxy;
 /*readonly*/ CProxy_PlainChare chareProxy;
 /*readonly*/ CProxy_PeGroup groupProxy;
 /*readonly*/ CProxy_NodeData nodeGroupProxy;
@@ -78,7 +80,7 @@ static const int nBase = 24;        // unbounded elements inserted at the start
 static const int nNew = 16;         // inserted at step K, or after a restart
 static const int newBaseStep = 100;  // generation g inserts [100 g, 100 g + 16)
 static const int chareValue = 7;
-static const int mapX = 5, mapY = 7;  // extents of both MapElem arrays
+static const int mapX = 5, mapY = 7;  // extents of the MapElem arrays
 
 void unbufferStdout(void) { setvbuf(stdout, NULL, _IONBF, 0); }
 
@@ -159,6 +161,9 @@ public:
     CkArrayOptions hilbertOpts(mapX, mapY);
     hilbertOpts.setMap(CProxy_HilbertArrayMap::ckNew());
     hilbertProxy = CProxy_MapElem::ckNew(hilbertOpts);
+    CkArrayOptions countOpts(mapX, mapY);
+    countOpts.setMap(CProxy_CountMap::ckNew());
+    countProxy = CProxy_MapElem::ckNew(countOpts);
     groupProxy = CProxy_PeGroup::ckNew();
     nodeGroupProxy = CProxy_NodeData::ckNew();
     chareProxy = CProxy_PlainChare::ckNew(0);
@@ -371,6 +376,8 @@ public:
   // message of a restarted run.
   void resumed()
   {
+    if (CkDiskCheckpointInProgress())
+      CkAbort("The checkpoint is still in progress in its callback\n");
     if (pendingCkpt)
     {
       pendingCkpt = false;
@@ -407,15 +414,16 @@ public:
     checkGroups();
   }
 
-  // Every element of both MapElem arrays, by index from PE 0, then the groups.
+  // Every element of the MapElem arrays, by index from PE 0, then the groups.
   void checkGroups()
   {
-    mapWait = 2 * mapX * mapY;
+    mapWait = 3 * mapX * mapY;
     for (int x = 0; x < mapX; x++)
       for (int y = 0; y < mapY; y++)
       {
         mapProxy(x, y).ping();
         hilbertProxy(x, y).ping();
+        countProxy(x, y).ping();
       }
   }
 
@@ -424,7 +432,7 @@ public:
     if (home < 0 || home >= CkNumPes())
       CkAbort("MapElem %d on PE %d: homePe %d is not a PE\n", flat, pe, home);
     if (--mapWait) return;
-    CkPrintf("All %d MapElem elements reached by index\n", 2 * mapX * mapY);
+    CkPrintf("All %d MapElem elements reached by index\n", 3 * mapX * mapY);
     checkGroupData();
   }
 
@@ -635,6 +643,20 @@ public:
     ckDestroy();
   }
   void pup(PUP::er& p) { CBase_UbElem::pup(p); }
+};
+
+class CountMap : public CBase_CountMap
+{
+  int pes = CkNumPes();
+public:
+  CountMap() {}
+  CountMap(CkMigrateMessage* m) : CBase_CountMap(m) {}
+  void pup(PUP::er& p) { p | pes; }
+  int procNum(int, const CkArrayIndex& i) override
+  {
+    const int* v = i.data();
+    return (v[0] * mapY + v[1]) % pes;
+  }
 };
 
 class MapElem : public CBase_MapElem

@@ -7,6 +7,7 @@ module CkCheckpoint {
     entry CkCheckpointWriteMgr(void);
     entry [exclusive] void Checkpoint(char dirname[strlen(dirname) + 1], CkCallback cb,
                           bool requestStatus, int writersPerNode);
+    // Never sent. Removing it would renumber the entry methods that checkpoints name.
     entry [exclusive] void FinishedCheckpoint(void);
     entry [exclusive] void MigrationCounts(CkReductionMsg *m);
     entry [exclusive] void Write(void);

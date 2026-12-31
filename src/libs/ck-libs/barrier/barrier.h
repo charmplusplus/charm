@@ -23,4 +23,6 @@ public:
   void callFP(void);
   void reset(void);
   void atBarrier(FP *);
+
+  const char *ckRescaleRefusal() const { return "its tree is made for the PEs at its creation"; }
 };

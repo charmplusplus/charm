@@ -1,0 +1,150 @@
+mainmodule shrink {
+  extern module CkMulticast;
+  extern module CkIO;
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Cell cells;
+  readonly CProxy_Cell twins;
+  readonly CProxy_Branch branches;
+  readonly CProxy_NodeBranch nodeBranches;
+  readonly CProxy_Extra extras;
+  readonly CProxy_Demand demands;
+  readonly CProxy_Slot slots;
+  readonly CProxy_Grid grid;
+  readonly int numCells;
+  readonly bool startup;
+  readonly bool loops;
+  readonly bool staleMap;
+  readonly bool resetGroup;
+  readonly CkGroupID mcastId;
+  readonly CProxySection_Cell sectionProxy;
+  message SectionMsg;
+  mainchare [migratable] Main {
+    entry Main(CkArgMsg *m);
+    entry void next();
+    entry void inserted();
+    entry void earlyArrived();
+    entry void reusedArrived();
+    entry void gridPinged();
+    entry void ioOpened(Ck::IO::FileReadyMsg *m);
+    entry void ioReady(Ck::IO::SessionReadyMsg *m);
+    entry [reductiontarget] void sum(CmiInt8 s);
+    entry [reductiontarget] void sectionSum(CmiInt8 s);
+    entry void dynMade();
+    entry void passed();
+    entry [reductiontarget] void census(int n[len], int len);
+    entry [reductiontarget] void branchCount(int n);
+    entry [reductiontarget] void nodeBranchCount(int n);
+    entry void replied(CkDataMsg *m);
+    entry [reductiontarget] void lateCount(int n);
+    entry [reductiontarget] void extraCount(int n);
+    entry [reductiontarget] void slotCount(int n);
+    entry [reductiontarget] void gridCount(int n);
+    entry void writeCheckpoint();
+    entry void written();
+    entry [reductiontarget] void marksChecked();
+    entry [reductiontarget] void freshCount(int n);
+    entry [reductiontarget] void lateNodeCount(int n);
+    entry void lateNodeMade(CkGroupID g);
+    entry void pingLateNodes();
+    entry void heard(int pe, int leaving);
+    entry void workerAnswered(int pe);
+    entry void demandMade();
+    entry void propMade();
+    entry [reductiontarget] void keptCount(int n);
+    entry [reductiontarget] void countedCount(int n, int made[n]);
+  };
+  array [1D] Cell {
+    entry Cell(bool twin);
+    entry void step(int it, bool balance);
+    entry void recv(int it, CmiInt8 v);
+    entry void balance();
+    entry void section(SectionMsg *m);
+  };
+  chare Worker {
+    entry Worker();
+    entry void ping();
+  };
+  array [1D] Demand {
+    entry Demand();
+    entry [createhere] void poke();
+  };
+  array [1D] Prop {
+    entry Prop();
+  };
+  array [1D] Slot {
+    entry Slot();
+    entry void count();
+  };
+  array [2D] Grid {
+    entry Grid();
+    entry void ping();
+    entry void balance();
+    entry void count();
+  };
+  array [6D] Extra {
+    entry Extra();
+    entry void early();
+    entry void reused();
+    entry void balance();
+    entry void count();
+  };
+  array [6D] Fresh {
+    entry Fresh(int start);
+  };
+  nodegroup [migratable] LateNode {
+    entry LateNode();
+    entry [exclusive] void ping();
+  };
+  group [migratable] CountMap : CkArrayMap {
+    entry CountMap();
+  };
+  group [migratable] LoadsMap : CkArrayMap {
+    entry LoadsMap();
+  };
+  group [migratable] KeptMap : CkArrayMap {
+    entry KeptMap();
+  };
+  array [1D] Kept {
+    entry Kept();
+  };
+  array [2D] Counted {
+    entry Counted();
+  };
+  array [1D] Mapped {
+    entry Mapped();
+  };
+  group [migratable] Fixed {
+    entry Fixed();
+  };
+  group Gone {
+    entry Gone();
+    entry void leave();
+  };
+  group [migratable] Late {
+    entry Late();
+    entry void ping();
+  };
+  group [migratable] Branch {
+    entry Branch();
+    entry void make(int round, CProxy_Fresh fresh);
+    entry void pingLate();
+    entry void ping(int it);
+    entry void insertReused();
+    entry void pingGrid();
+    entry void pingReused();
+    entry void announced(CkDataMsg *m);
+    entry void makeLateChare();
+    entry void checkpointLate();
+    entry void mark();
+    entry void checkMark();
+    entry void makeSection(int kind);
+    entry void haveSection(CProxySection_Cell s);
+    entry void multicast(int it);
+  };
+  nodegroup [migratable] NodeBranch {
+    entry NodeBranch();
+    entry [exclusive] void ping(int it);
+    entry [exclusive] void mark();
+    entry [exclusive] void checkMark();
+  };
+};

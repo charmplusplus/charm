@@ -91,6 +91,14 @@ struct CkLocEntry {
 };
 PUPbytes(CkLocEntry);
 
+bool _ckRescaleMoved();  // ckrescale.h
+extern bool _restarted;  // ckcheckpoint.h
+// The PE a map names. After a rescale that changed the PEs, or a restart, a map may
+// still name one that is not there any more; every PE wraps it to the same one.
+inline int _ckRescaleWrapPe(int pe)
+{
+  return pe >= CkNumPes() && (_ckRescaleMoved() || _restarted) ? pe % CkNumPes() : pe;
+}
 #include "cklocnode.h"
 #include "CkLocation.decl.h"
 
@@ -190,6 +198,12 @@ public:
   }
 
   virtual void pup(PUP::er& p);
+
+  // The number of PEs changed: recompute what depends on it, the same on every
+  // PE. Called once for each map on every PE that stays, used by an array or not.
+  // It recomputes the map's own data, and creates no group or array.
+  // CkLocMgr wraps the answers of a map that does not.
+  virtual void rescaleReset() {}
 
   CkArrayOptions storeOpts;
   std::unordered_map<int, bool> dynamicIns;
@@ -759,6 +773,12 @@ public:
   // TODO: This is currently only needed for checkpointing, but should be removed
   bool isLocMgr(void) { return true; }
 
+  // After a rescale point: forgets what this PE recorded as a home and tells every
+  // local element's home, under the current PE count, where it is.
+  void rescaleReset();
+  // next null: appends the homes of some indices. Else compares them with homes[*next...].
+  void rescaleHomes(std::vector<int>& homes, size_t* next);
+
   CkGroupID getLocationCache() const { return cacheID; }
 
   bool isWideCollection() const { return wideCollection; }
@@ -801,7 +821,9 @@ public:
   int homePe(const CkArrayIndex& idx) const
   {
     if (compressor)
-      return CMK_RANK_0(map->homePe(mapHandle, idx));
+    {
+      return CMK_RANK_0(_ckRescaleWrapPe(map->homePe(mapHandle, idx)));
+    }
     return hashedHomePe(ck::objid::indexHashKey(idx));
   }
   int homePe(const CmiUInt8 id) const
@@ -812,7 +834,7 @@ public:
   }
   int procNum(const CkArrayIndex& idx) const
   {
-    return CMK_RANK_0(map->procNum(mapHandle, idx));
+    return CMK_RANK_0(_ckRescaleWrapPe(map->procNum(mapHandle, idx)));
   }
   bool isHome(const CkArrayIndex& idx) const { return homePe(idx) == CkMyPe(); }
   int whichPe(const CmiUInt8 id) const { return cache->getPe(id); }
@@ -1038,6 +1060,9 @@ public:
   void requestLocation(const CkArrayIndex& idx);
   bool requestLocation(const CkArrayIndex& idx, int peToTell);
   void updateLocation(const CkArrayIndex& idx, const CkLocEntry& e);
+  // rescaleReset's notices to a home, and the home's answer.
+  void rescaleInformHome(int from, int n, const CkArrayIndex* idx, const CkLocEntry* e);
+  void rescaleHomeInformed();
 #if CMK_LBDB_ON && CMK_GLOBAL_LOCATION_UPDATE
   /// A migration the load balancer decided (UpdateLocation): record, by id, that the
   /// element is about to live on pe, before the move is acted on.
@@ -1082,5 +1107,14 @@ inline CmiUInt8 CkLocCache::key(const CmiUInt8 id) const
   CkAssert(mgr != nullptr);
   return mgr->makeID(id).getID();
 }
+
+/// After a rescale point, on every PE: the process's location table keeps only the
+/// elements that are here, and every location manager resets (rescaleReset). See
+/// doc/internals/rescale.md, "Location managers".
+void CkLocationRescaleReset();
+/// Homes of some indices of each array: collected on PE 0, and compared on a PE that
+/// joins with the homes that its own array maps give.
+void CkLocationRescaleGetHomes(std::vector<int>& homes);
+void CkLocationRescaleCheckHomes(std::vector<int>& homes);
 
 #endif /*def(thisHeader)*/

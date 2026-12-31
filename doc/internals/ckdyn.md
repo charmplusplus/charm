@@ -181,7 +181,7 @@ always taken from `g_hooks`.
 | `reduce(global, reducer_id, views, n, builder)` | `ckdynForeignReduce` | combining contributions to the foreign reducer |
 | `future(global, pe, id, view)` | `CkDynMgr::deposit` | a value for a binding future arrives |
 | `section_joined(bd, handle, sid)` | `sectionJoin` | a member received its section's creation multicast; optional (NULL: not called) |
-| `map_proc_num(bd, handle, aid, ndims, index)` | `ArrayMapDyn::procNum` | the array manager asks where an index lives |
+| `map_proc_num(bd, handle, aid, ndims, index)` | `ArrayMapDyn::procNum` | the array manager asks where an index lives; compute the answer from the current number of PEs at each call, because there is no hook for `rescaleReset()`; it can be asked for any index within the bounds, also one without an element |
 | `resume_from_sync(bd, handle)` | `ArrayElemDyn::ResumeFromSync` | after a load balancing step, only for elements created with `CKDYN_MSG_USESATSYNC` |
 | `error(global, what)` | `bindingError` | before CkDyn aborts on the binding's behalf |
 
@@ -715,8 +715,10 @@ member list (its cookie, the section's record on the root PE, could travel).
 combine with remote parts learns only later). Generation 0 is never valid.
 
 `reserved` holds `CkDynMgr::restarts`, the number of restarts from a
-checkpoint (modulo 256): `CkDynMgr::pup` writes it, and unpacking it, which
-happens only on a restart, adds one. The section table is not checkpointed,
+checkpoint (modulo 256): `CkDynMgr::pup` writes it, and unpacking it on a
+restart adds one; a PE that joins a running job takes PE 0's number as it is.
+A request that removes or adds PEs is refused once a section has been made
+([rescale.md](rescale.md), "Refusals"). The section table is not checkpointed,
 so after a restart `newSection` hands out index 0, generation 1 again, and an
 id held in restored object state would otherwise name the new section.
 `CkDynMgr::checkRun` compares the field with the counter at every use of an

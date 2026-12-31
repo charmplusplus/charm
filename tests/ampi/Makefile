@@ -40,6 +40,11 @@ ifeq ($(CMK_MEM_CHECKPOINT),1)
   DIRS += memckpt
 endif
 
+# Needs a build with the shrinkexpand option.
+ifeq ($(CMK_SHRINK_EXPAND),1)
+  DIRS += rescale_refused
+endif
+
 # Needs a CUDA or HIP build, and a GPU to run.
 ifneq ($(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP)),)
   DIRS += gpu_invoke_wr
