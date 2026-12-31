@@ -520,7 +520,12 @@ endif
 	$(call shrinks,3,-fixed 1 $(SHRINK_OPTS),3)
 	$(call shrinkaborts,3,2 $(SHRINK_OPTS) +LBCentPE 2,request 1: the request removes PE 2$(COMMA) where the central balancer runs (+LBCentPE) \[combo P26\])
 	$(call shrinks,4,-chare=3 1 $(SHRINK_OPTS),4)
+	$(call shrinks,4,-chare=0 -by=3 1 $(SHRINK_OPTS),4)
 	$(call shrinks,4,-chare=1 3 $(SHRINK_OPTS),3)
+	@# a message to a dead chare whose PE left, and with it, or not, the PE that made the chare
+	$(call shrinkaborts,4,-deadchare=2 2$(COMMA)3 $(SHRINK_OPTS),id 2:1$(COMMA) which no longer exists: it was deleted)
+	$(call shrinkaborts,4,-deadchare=0 2$(COMMA)3 $(SHRINK_OPTS),id 0:1$(COMMA) which no longer exists: it was deleted)
+	$(call shrinks,4,-chare=1 2 2 $(SHRINK_OPTS),2)
 	$(call shrinks,4,-ckloop 1 $(SHRINK_OPTS),3)
 	$(call shrinks,3,1 $(SHRINK_OPTS) +balancer GreedyCentralLB,2)
 	@# .done before and after a rescale that renumbers PE 2 to PE 1; with -early also after the postponed rescale point
@@ -545,6 +550,10 @@ endif
 	$(call expands,2,1,:1 $(EXPAND_OPTS),3,JOIN_ARGS=+region_messages)
 	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
+	@# singleton chares: PEs join, one with the number of a PE that left; one that made a chare before it joined
+	$(call expands,2,2,-chare=1 :2 $(EXPAND_OPTS),4)
+	$(call expands,3,2,-chare=1 2:1 2:1 $(EXPAND_OPTS),3)
+	$(call expandaborts,2,1,-earlychare :1 $(EXPAND_OPTS),before it joined the job.*\[combo P83\])
 	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)
 	$(call expands,2,3,:1 1 :2 $(EXPAND_OPTS),4)
 	$(call expands,2,3,-section :1 1 :2 $(EXPAND_OPTS),4)
@@ -584,7 +593,7 @@ endif
 	$(call shrinks,4,-ckpt=shrink.ckpt 1 $(SHRINK_OPTS),3)
 	$(call shrinks,3,+restart shrink.ckpt $(SHRINK_OPTS),3)
 	@rm -rf shrink.ckpt
-	$(call expands,2,1,-ckpt=shrink.ckpt :1 $(EXPAND_OPTS),3)
+	$(call expands,2,1,-chare=1 -ckpt=shrink.ckpt :1 $(EXPAND_OPTS),3)
 	$(call shrinks,3,+restart shrink.ckpt $(SHRINK_OPTS),3)
 	@rm -rf shrink.ckpt
 endif

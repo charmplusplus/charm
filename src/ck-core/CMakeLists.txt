@@ -23,7 +23,7 @@ set(ck-cxx-sources
     ../util/ckbitvector.C ../util/ckregex.C
     ck.C ckarray.C ckarrayoptions.C ckcallback.C ckdevicechannel.C ckdyn.C
     ckcheckpoint.C ckfutures.C ckIgetControl.C ckrescale.C
-    cklocation.C cklocnode.C ckmemcheckpoint.C ckmulticast.C
+    cklocation.C cklocnode.C cksingleton.C ckmemcheckpoint.C ckmulticast.C
     ckpersistent.C ckrdma.C ckrdmadevice.C ckreduction.C cksyncbarrier.C debug-charm.C
     debug-message.C init.C mpi-interoperate.C msgalloc.C
     qd.C register.C sdag.C waitqd.C
@@ -32,7 +32,7 @@ set(ck-cxx-sources
 set(ck-h-sources XArraySectionReducer.h charm++.h charm++_type_traits.h
     charm-api.h charm.h ck.h ckIgetControl.h ckarray.h ckarrayindex.h
     ckarrayoptions.h ckcallback-ccs.h ckcallback.h ckcheckpoint.h ckrescale.h ckdevicechannel.h ckdyn.h ckdyn-impl.h
-    ckmarshall.h ckfutures.h cklocation.h cklocnode.h cklocrec.h
+    ckmarshall.h ckfutures.h cklocation.h cklocnode.h cksingleton.h cklocrec.h
     ckmemcheckpoint.h ckmessage.h ckmigratable.h ckmulticast.h
     ckobjQ.h ckpersistent.h ckpersistent-impl.h ckrdma.h ckrdmadevice.h ckreduction.h cksection.h
     ckstream.h cksyncbarrier.h debug-charm.h envelope-path.h envelope.h init.h

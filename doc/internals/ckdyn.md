@@ -63,8 +63,8 @@ and flags, and contiguous from `ClassRec::relayFirst`; its `EpRec::relayTo`
 names the main chare entry it stands for. A `TARGET` callback to a main chare
 is sent to the relay entry on `CkDynMgr` of the main chare's PE (see
 Callbacks and futures), because the main chare's `CkChareID` holds an object
-pointer (`thishandle.objPtr` is the object itself for main chares, which are
-not in `chare_objs`) and a process restarted from a checkpoint allocates the
+pointer (`thishandle.objPtr` is the object itself for main chares, which have no
+object id) and a process restarted from a checkpoint allocates the
 main chare elsewhere.
 
 `ckFlagsOf` maps the entry attributes to Charm++ entry flags, for the
@@ -194,7 +194,7 @@ index for arrays. CkDyn converts array indices to and from `CkArrayIndex`
 (`mkIndex`, `fillIndex`), which stores four to six dimensions as shorts;
 `mkIndex` aborts on a component outside 16 bits in that case. A `MAINCHARE`
 target is resolved through `_mainTable[...]->getObj()` (`localChare`),
-because main chares are not in `chare_objs`.
+because main chares have no object id.
 
 All hooks run on the PE that owns the object, inside the scheduler, except
 `reduce`, which runs inside the reduction manager on whichever PE combines.
@@ -417,9 +417,10 @@ the constructor ep into the header and call `CkCreateChare`,
 `CkDynCreateArray` sets `ArrayEltInitMsg` and builds `CkArrayOptions` from
 `CkDynArrayOpts` (dimensions, map, `bindTo`, anytime migration, static
 insertion); it aborts when the dimension count differs from the class's.
-`CkDynCreateChare` returns in `*out` the id `CkCreateChare` fills in, a
-virtual chare id (negative PE) that is usable for sends and callbacks at
-once; `construct` receives the real id. `CkDynArrayInsert` takes the
+`CkDynCreateChare` returns in `*out` the handle `CkCreateChare` fills in: the
+chare's id with a negative PE, because the chare is not placed yet, usable for
+sends and callbacks at once; `construct` receives the chare's own handle, the
+same id with its PE. `CkDynArrayInsert` takes the
 constructor ep from the message header, so the binding must have finished the
 message with the class's `first_ep`; it aborts unless that ep is the
 constructor of an array class, or when that class differs from the array's.

@@ -60,7 +60,7 @@ or counter belongs to the PE that created it.
 `sameObj` compares an origin id with the running object. An origin id is made
 from a proxy (`CkOrigin`), which carries no element id and no incarnation, so
 array elements compare by array and index. A chare is named by its own
-`thisProxy`; the proxy that `ckNew` returns names a virtual chare id, which
+`thisProxy`; the proxy that `ckNew` returns does not say which PE the chare is on, which
 `CkOrigin` refuses.
 
 ## The running object

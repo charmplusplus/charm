@@ -10294,8 +10294,7 @@ referred to. The only caveat to this is when the application is
 restarted on a different number of processors than it was checkpointed
 on, in which case non-location invariant chares have special behavior:
 singleton chares are not created or restored at all (a message sent
-to one aborts, unless a chare created after the restart has reused
-its id: charm#4474) and
+to one aborts) and
 group/nodegroup chares are created per PE/node, but each
 group/nodegroup element is restored from the checkpoint corresponding
 to the element originally on PE/node 0. This does not effect
@@ -10304,12 +10303,11 @@ mainchares, which are always restarted on PE 0.
 A mainchare's migration constructor runs after the singleton chares of
 PE 0 have been restored and before the groups are. It may create
 singleton chares (``CProxy_Foo::ckNew``); their constructors run after
-the restart has completed, and when the restart uses the checkpoint's
-number of PEs they get ids distinct from those of the restored ones. It
-must not create groups, nodegroups or chare arrays: create those in the
-restart callback. This is the one exception to the rule that no object is
-created in a migration constructor or a ``pup`` method
-(:numref:`arraymigratable`).
+the restart has completed, and they get ids distinct from those of the
+restored ones. It must not create groups, nodegroups or chare arrays:
+create those in the restart callback. This is the one exception to the
+rule that no object is created in a migration constructor or a ``pup``
+method (:numref:`arraymigratable`).
 
 The checkpoint must be recorded at a synchronization point in the
 application, to ensure a consistent state upon restart. One easy way to
@@ -15026,8 +15024,8 @@ initialization, so a more typical use would be:
      finishCommLib(p,...); // Calls ckUndelegate on proxy
      p.someEntry4(...); //Back to foo
 
-Sync entry methods, group and nodegroup multicast messages, and messages
-for virtual chares that have not yet been created are never delegated.
+Sync entry methods and group and nodegroup multicast messages are never
+delegated.
 Instead, these kinds of entry methods execute as usual, even if the
 proxy is delegated.
 
@@ -15767,7 +15765,8 @@ parentheses):
 - a migration: a ``migrateMe`` request, an element on its way to its new
   PE (until its ``pup_buffer`` data has landed there), a migration that
   waits for holds, or a zero-copy post message waiting for its buffer
-  (``migrations and post messages``);
+  (``migrations and post messages``, which also counts the runtime's own
+  messages about singleton chares just created or deleted);
 - regions, counters or targets of the persistent family, device channels
   (``CkChannel``) or Converse persistent channels that exist
   (``regions and channels``). A rescale point ordered with

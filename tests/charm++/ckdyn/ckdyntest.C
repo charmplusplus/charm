@@ -1776,8 +1776,8 @@ public:
      an INLINE entry, CKDYN_SEND_INLINE to a plain entry, and a TARGET callback
      to the INLINE entry. Each must run inside the call. */
   void runInlineChare() {
-    /* the constructor's own target: CkDynCreateChare's is a virtual chare id,
-       which CkSendMsgInline sends through the scheduler */
+    /* the constructor's own target: CkDynCreateChare's does not name a PE,
+       and CkSendMsgInline sends through the scheduler */
     CHECK(g_singleHereSet && g_singleHere.u.chare.pe == CkMyPe(), "inline_chare: no Single on PE 0");
     const CkDynTarget &single = g_singleHere;
     g_singleSeen = 0;

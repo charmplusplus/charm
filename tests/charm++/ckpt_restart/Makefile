@@ -154,22 +154,21 @@ test-plain-main: ckpt_plain_main
 	fi
 	-rm -rf plain_main.log abort-plain-main.out
 
-# Singleton (plain) chares deleted before a checkpoint: the restart on the same
-# PE count must keep the surviving chares at their slots and their virtual ids
-# (the ids ckNew returns) at theirs (it crashed on the first deleted chare
-# before the fix). A message to a deleted chare (by its own id, or through its
-# virtual id from PE 0 or from PE 1), and a message to a singleton chare after a
-# restart on a different PE count (which does not restore singleton chares),
-# must abort with the runtime's message, which for a deleted chare names the id
-# kind and index the lookup failed on (slot 2 for the own id, virtual id 2 for
-# the virtual id). A singleton chare whose migration constructor creates a
-# chare while the others are restored must abort with the virtual id check
-# (ckNew appends the virtual id at once; the chare comes from a queued
-# message, so the chare slot check is not reached). The abort runs use one
-# process: an abort in one process of an lcrun job may leave the other running.
-SINGLETON_DELETED_MSG = 2 on PE 0, which no longer exists
+# Singleton (plain) chares, some deleted before a checkpoint: the restart on the
+# same PE count must restore the surviving chares under their ids and nothing
+# else (also when the directory held an earlier checkpoint), deliver what they
+# send each other during the restore, and give the chares it creates other ids
+# (also after a second restart). A chare that creates one in its migration
+# constructor must abort, and so must a message to a deleted chare (by its own
+# handle, or by the one ckNew returned, from PE 0 or from PE 1), a message to a
+# singleton chare after a restart on a different PE count (which does not restore
+# singleton chares), and an older version's file must abort with the runtime's
+# message. The abort runs use one process: an abort in one process of an lcrun
+# job may leave the other running.
+SINGLETON_DELETED_MSG = id 0:3, which no longer exists
+SINGLETON_OLD_MSG = were written by an older Charm++ build
 SINGLETON_PES_MSG = singleton chares are not restored by a restart on a different number of PEs
-SINGLETON_EARLY_MSG = created before its singleton chares were restored \[combo P51\]
+SINGLETON_EARLY_MSG = before its singleton chares were restored \[combo P51\]
 SINGLETON_NESTED_MSG = A chare is created in the pup method or the migration constructor of S \[combo P77\]
 # $(1): arguments of a run that must abort; $(2): text its output must contain.
 define singleton_abort
@@ -183,17 +182,45 @@ define singleton_abort
 	fi
 endef
 test-singleton: ckpt_singleton
-	-rm -rf singleton.log
+	-rm -rf singleton.log singleton2.log
 	$(call run, ./ckpt_singleton +p2 )
 	-sync
 	$(call run, ./ckpt_singleton +p2 +restart singleton.log )
-	$(call singleton_abort,+p2 +restart singleton.log -send-deleted,slot $(SINGLETON_DELETED_MSG))
-	$(call singleton_abort,+p2 +restart singleton.log -send-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
-	$(call singleton_abort,+p2 +restart singleton.log -relay-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
+	$(call run, ./ckpt_singleton +p2 +restart singleton.log -greet )
+	$(call run, ./ckpt_singleton +p2 +restart singleton.log -again )
+	-sync
+	$(call run, ./ckpt_singleton +p2 +restart singleton2.log )
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+	$(call singleton_abort,+p2 +restart singleton.log -send-deleted,$(SINGLETON_DELETED_MSG))
+	$(call singleton_abort,+p2 +restart singleton.log -send-deleted-new,$(SINGLETON_DELETED_MSG))
+	$(call singleton_abort,+p2 +restart singleton.log -relay-deleted-new,$(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p2 +restart singleton.log -nested,$(SINGLETON_NESTED_MSG))
 	$(call singleton_abort,+p2 +restart singleton.log -early,$(SINGLETON_EARLY_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log,$(SINGLETON_PES_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log -own-ids,$(SINGLETON_PES_MSG))
+	-rm -rf singleton2.log
+	# Two restarts in a row on another PE count: 3 is not a multiple of 2. One
+	# process only: 3 PEs do not divide into 2.
+	$(call run, ./ckpt_singleton +p3 +restart singleton.log -fresh-only -again )
+	-sync
+	$(call run, ./ckpt_singleton +p3 +restart singleton2.log -fresh-only )
+	# A version without ids wrote the size of a table first.
+	printf '\005\000\000\000' | dd of=singleton.log/sub0/Chares_0.dat bs=1 conv=notrunc 2>/dev/null
+	$(call singleton_abort,+p2 +restart singleton.log,$(SINGLETON_OLD_MSG))
+endif
+	# A second checkpoint into one directory, when PE 1 has no chares any more.
+	-rm -rf singleton.log singleton2.log
+	$(call run, ./ckpt_singleton +p2 -twice )
+	-sync
+	$(call run, ./ckpt_singleton +p2 +restart singleton.log -twice )
+	# A creation message, or a death notice, that arrives only when the
+	# checkpoint waits for it.
+	for w in -late-creation -late-notice; do \
+	  rm -rf singleton.log; \
+	  $(call run, ./ckpt_singleton +p2 $$w ) || exit 1; \
+	  sync; \
+	  $(call run, ./ckpt_singleton +p2 +restart singleton.log ) || exit 1; \
+	done
 	-rm -rf singleton.log abort-singleton.out
 
 # A disk checkpoint after a CkIO read session was closed, which deletes the
@@ -351,4 +378,4 @@ smptest:
 clean:
 	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio ckpt_groupid create_in_pup ckpt_ckloop charmrun \
 	  ref.chk abort-plain-main.out abort-singleton.out abort-create.out distlb-restart.out ckpt_ckio.dat
-	rm -rf log/ plain_main.log singleton.log ckio.log groupid.log create.log ckloop.log
+	rm -rf log/ plain_main.log singleton.log singleton2.log ckio.log groupid.log create.log ckloop.log
