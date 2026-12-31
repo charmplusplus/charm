@@ -653,9 +653,13 @@ std::string _ckBuildIdentity()
   return s + "program with registrations " + hash + "\n";
 }
 
-// A restart refuses another build's checkpoint before reading anything else.
+// A restart refuses another build's checkpoint before reading anything else. A
+// process that joins had the job's identity at its start.
 static void refuseBuild(const std::string& why)
 {
+  if (_ckRescaleJoining())
+    CkAbort("This process cannot join the job: the program registered a reducer or a class after"
+            " its start, which a new process does not have. Register it in an initnode routine.\n");
   CkAbort("%s. Restart with the program and Charm++ build that wrote the"
           " checkpoint.\n", why.c_str());
 }

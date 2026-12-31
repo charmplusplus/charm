@@ -582,7 +582,7 @@ endif
 	@rm -rf giveup.ckpt
 	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
-	@# another program does not join, and the job is not disturbed
+	@# another program does not join (expand.sh then ends the job)
 	$(call expandaborts,2,1,:1 $(EXPAND_OPTS),did not join: it has .program with registrations [0-9a-f]*.$(COMMA) and the job .program with registrations,JOIN_PROG=./giveup)
 	@# singleton chares: PEs join, one with the number of a PE that left; one that made a chare before it joined
 	$(call expands,2,2,-chare=1 :2 $(EXPAND_OPTS),4)

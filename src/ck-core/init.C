@@ -1803,8 +1803,8 @@ void _initCharm(int unused_argc, char **argv)
 	CpdFinishInitialization();
 #endif
 	_registerDone();
-	if (_ckRescalable && CkMyRank() == 0) CmiRescaleSetIdentity(_ckBuildIdentity().c_str());
 	CmiNodeAllBarrier();
+	if (_ckRescalable && CkMyRank() == 0) CmiRescaleSetIdentity(_ckBuildIdentity().c_str());
 
 	CkpvAccess(_myStats) = new Stats();
 	CkpvAccess(_msgPool) = new MsgPool();
