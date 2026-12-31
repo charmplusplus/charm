@@ -1,4 +1,4 @@
 module CkSparseContiguousReducer
 {
-  initproc void registerReducers(void);
+  initnode void registerReducers(void);
 };

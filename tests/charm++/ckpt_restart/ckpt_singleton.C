@@ -172,6 +172,9 @@ class Main : public CBase_Main {
 };
 
 class S : public CBase_S {
+#ifdef EXTRA_MEMBER
+  double extra = 0;  // ckpt_singleton_extra: one more member, packed first
+#endif
   int tag = -1;
   int value = -1;
 
@@ -193,6 +196,9 @@ class S : public CBase_S {
 
   void pup(PUP::er &p) {
     CBase_S::pup(p);
+#ifdef EXTRA_MEMBER
+    p | extra;
+#endif
     p | tag;
     p | value;
   }

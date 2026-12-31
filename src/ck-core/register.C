@@ -26,13 +26,15 @@ static int __registerDone = 0;
 /* Registration after _registerDone is accepted while this is nonzero
  * (_registerLateBegin/_registerLateEnd, used by CkDynRegisterClassLate). */
 static int __registerLateOpen = 0;
+static int __registeredLate = 0;  // late registrations so far
 
 static inline bool lateRegistrationAllowed(void)
 {
   return !__registerDone || __registerLateOpen > 0;
 }
 
-void _registerLateBegin(void) { __registerLateOpen++; }
+void _registerLateBegin(void) { __registerLateOpen++; __registeredLate++; }
+int _registeredLate(void) { return __registeredLate; }
 int _registerIsDone(void) { return __registerDone; }
 void _registerLateEnd(void) { __registerLateOpen--; }
 
