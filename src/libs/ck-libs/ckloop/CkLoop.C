@@ -148,6 +148,20 @@ static FuncCkLoop *globalCkLoop = NULL;
 
 FuncCkLoop::FuncCkLoop(int mode_, int numThreads_) {
   init(mode_, numThreads_);
+  if (mode == CKLOOP_USECHARM) createHelpers();
+}
+
+void FuncCkLoop::createHelpers() {
+  int pestart = CkNodeFirst(CkMyNode());
+
+  for (int i=0; i<numHelpers; i++) {
+    CkChareID helper;
+    CProxy_FuncSingleHelper::ckNew(&helper, pestart+i);
+  }
+}
+
+bool FuncCkLoop::noHelperYet() const {
+  return mode == CKLOOP_USECHARM && helperPtr[CkMyRank()] == nullptr;
 }
 
 void FuncCkLoop::init(int mode_, int numThreads_) {
@@ -166,18 +180,12 @@ void FuncCkLoop::init(int mode_, int numThreads_) {
   if (mode == CKLOOP_USECHARM) {
       //CkPrintf("FuncCkLoop created on node %d\n", CkMyNode());
       numHelpers = CkMyNodeSize();
-      helperPtr = new FuncSingleHelper *[numHelpers];
+      helperPtr = new FuncSingleHelper *[numHelpers]();
 #if CMK_NODE_QUEUE_AVAILABLE
       schedPolicy = (numHelpers >= USE_TREE_BROADCAST_THRESHOLD ? CKLOOP_NODE_QUEUE : CKLOOP_LIST);
 #else
       schedPolicy =  (numHelpers >= USE_TREE_BROADCAST_THRESHOLD ? CKLOOP_TREE : CKLOOP_LIST);
 #endif
-      int pestart = CkNodeFirst(CkMyNode());
-
-      for (int i=0; i<numHelpers; i++) {
-          CkChareID helper;
-          CProxy_FuncSingleHelper::ckNew(&helper, pestart+i);
-      }
   } else if (mode == CKLOOP_PTHREAD) {
       helperPtr = NULL;
 
@@ -238,7 +246,7 @@ void FuncCkLoop::parallelizeFunc(HelperFn func, int paramNum, void * param,
      * see below) it attempts to offload func while executing cfunc on the
      * calling PE, in an attempt to overlap their executions.
      */
-    if (mode == CKLOOP_NOOP || numChunks + !!cfunc < 2) {
+    if (mode == CKLOOP_NOOP || noHelperYet() || numChunks + !!cfunc < 2) {
       func(lowerRange, upperRange, redResult, paramNum, param);
       if (cfunc != NULL) {
         cfunc(cparamNum, cparam);
@@ -557,6 +565,8 @@ void FuncCkLoop::pup(PUP::er &p) {
   p|numHelpers;
   if (p.isUnpacking()) {
     init(mode, numHelpers);
+    // By a message: pup may not create chares.
+    if (mode == CKLOOP_USECHARM) thisProxy[CkMyNode()].createHelpers();
   }
 }
 

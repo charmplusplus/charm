@@ -51,6 +51,13 @@
  *                     step resumes Part[0]. Checked over PEs: 1 held arrival,
  *                     2 deferred destroys, 1 arrival reported after the
  *                     deletion
+ * Under +region_messages (make test-messages) Org[0]'s target goes by
+ * messages: no access update is sent and no arrival is held (0 held
+ * arrivals, Org[0]'s entry keeps epoch 0; bound_array_gone: 0, 0, 0), and
+ * bound_absent and bound_owner_absent pass as bound_step does, the step
+ * resuming the element that joined it. bound_async and bound_async_rev are
+ * not run there: once the regions let the pair migrate, TreeLB (RotateLB)
+ * refuses the arrival of Part[0], which joined with AtSync(0).
  */
 #include "region_bound.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere, CkTargetStateForTest
@@ -67,9 +74,11 @@ static const char* modeNames[NMODES] = {"bound_kill", "bound_carry", "bound_carr
                                         "bound_absent", "bound_async", "bound_owner_absent", "bound_array_gone",
                                         "bound_async_rev"};
 static bool stepMode(int m) { return m >= BOUND_STEP; }
-// the modes that must abort at the migration
+// the modes that must abort at the migration; under +region_messages none
+// does (cells M24, M40): Own[0]'s targets go by messages
 static bool abortMode(int m) {
-  return m == BOUND_ABSENT || m == BOUND_ASYNC || m == BOUND_OWNER_ABSENT || m == BOUND_ASYNC_REV;
+  return !CkPersistentMessageMode() &&
+         (m == BOUND_ABSENT || m == BOUND_ASYNC || m == BOUND_OWNER_ABSENT || m == BOUND_ASYNC_REV);
 }
 // Own's constructor argument: joins the step; destroys its array at its arrival
 enum { JOINS = 1, GONE = 2 };
@@ -130,7 +139,9 @@ public:
   void report() {
     uint32_t epoch = 0;
     const int state = CkTargetStateForTest(tgt, &epoch);
-    if (epoch != 1) CkAbort("region_bound: Org[0]'s entry has epoch %u (state %d), expected 1\n", epoch, state);
+    const uint32_t want = CkPersistentMessageMode() ? 0 : 1;  // message mode: no access update
+    if (epoch != want)
+      CkAbort("region_bound: Org[0]'s entry has epoch %u (state %d), expected %u\n", epoch, state, want);
     fill(src, 4);
     CkPut(tgt, src.data(), B);  // the second round, to the owner's new PE
   }
@@ -407,19 +418,23 @@ public:
       qd(3);
       return;
     }
-    if (++events == 2) spins.held();
+    // message mode: an element that did not join is not resumed
+    const int joined = cur == BOUND_ABSENT || cur == BOUND_OWNER_ABSENT ? 1 : 2;
+    if (++events == joined) spins.held();
   }
   void goneCounts(int n, int* c) {
-    if (c[0] != 1 || c[1] != 2 || c[2] != 1)
-      CkAbort("region_bound: bound_array_gone: %d held arrivals (expected 1), %d deferred destroys (expected 2), "
-              "%d arrivals reported after the deletion (expected 1)\n",
-              c[0], c[1], c[2]);
+    const int k = CkPersistentMessageMode() ? 0 : 1;  // message mode: nothing waits for an update
+    if (c[0] != k || c[1] != 2 * k || c[2] != k)
+      CkAbort("region_bound: bound_array_gone: %d held arrivals (expected %d), %d deferred destroys (expected %d), "
+              "%d arrivals reported after the deletion (expected %d)\n",
+              c[0], k, c[1], 2 * k, c[2], k);
     part[0].kill();
     qd(4);
   }
   void ownJoined() { part[0].doSync0(); }  // bound_async_rev
   void heldCount(int n) {
-    if (n != 1) CkAbort("region_bound: bound_step: %d held arrivals, expected 1\n", n);
+    const int want = CkPersistentMessageMode() ? 0 : 1;
+    if (n != want) CkAbort("region_bound: %s: %d held arrivals, expected %d\n", modeNames[cur], n, want);
     org[0].report();  // checks its epoch, then the second round
   }
   // the group's region and counter are destroyed: the pair holds no live target

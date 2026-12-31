@@ -503,6 +503,14 @@ public:
     }
   }  // End of indexInit
 
+  // The arrays without an end share handle 1, whose homes are hashed.
+  int registerArray(const CkArrayIndex& numElements, CkArrayID aid)
+  {
+    if (numElements.dimension != 0) return 0;
+    dynamicIns[1] = true;
+    return 1;
+  }
+
   int procNum(int arrayHdl, const CkArrayIndex& i)
   {
     if (i.dimension == 1)
@@ -687,6 +695,7 @@ public:
     int idx = amaps.size();
     amaps.resize(idx + 1);
     amaps[idx] = new arrayMapInfo(numElements);
+    if (numElements.dimension == 0) dynamicIns[idx] = true;  // for RRMap::procNum
     return idx;
   }
 
@@ -702,7 +711,6 @@ public:
     auto& info = amaps[arrayHdl];
     if (info->_nelems.dimension == 0)
     {
-      dynamicIns[arrayHdl] = true;
       return RRMap::procNum(arrayHdl, i);
     }
 
@@ -1204,7 +1212,7 @@ public:
       CkAbort("CkArrayIndex has more than 6 dimensions!");
     }
 
-    return mapping[flati];
+    return (flati >= 0 && flati < (int)mapping.size()) ? mapping[flati] : -1;
   }
 
   void pup(PUP::er& p)
@@ -1271,7 +1279,7 @@ public:
       CkAbort("CkArrayIndex has more than 1 dimension for a 1D map!");
     }
 
-    return mapping[flati];
+    return (flati >= 0 && flati < (int)mapping.size()) ? mapping[flati] : -1;
   }
 
   void pup(PUP::er& p){
@@ -1619,7 +1627,7 @@ public:
     CkpvInitialize(double*, rem);
     DEBC((AA "Creating PropMap\n" AB));
   }
-  PropMap(CkMigrateMessage* m) {}
+  PropMap(CkMigrateMessage* m) { CkpvInitialize(double*, rem); }
   int registerArray(const CkArrayIndex& numElements, CkArrayID aid)
   {
     int idx = arrs.size();
@@ -2237,6 +2245,7 @@ void CkMigratable::recordLBSizes()
   if (_lb_psizer_on || _lb_args.metaLbOn())
   {
     PUP::sizer ps(PUP::er::IS_MIGRATION);
+    CkPupScope scope(ckGetChareType());
     this->virtual_pup(ps);
     if (_lb_psizer_on)
       setPupSize(ps.size());
@@ -2977,7 +2986,8 @@ static void holdPoll(void*, double)
   std::vector<std::pair<double, CkLocRec*>> due;  // since, record
   for (auto& w : H.waiting)
   {
-    // region and counter work at a step has its own warning (ckpersistent.C stepHoldPoll)
+    // region and counter work, at a step or (+region_messages) outside one, has
+    // its own warning (ckpersistent.C stepHoldPoll)
     if (w.first->holdKinds == (unsigned char)CkMigrationHoldKind::RegionWork) continue;
     if (w.second.warned < 0 ? now - w.second.since < _migrationHoldWarnSeconds
                             : now - w.second.warned < kHoldWarnEvery)
@@ -4482,40 +4492,73 @@ void CkLocationRescaleReset()
     // index's new home cannot trace to the index.
     ck::objid::indexTable().forgetAll();
   }
-  for (const CkGroupID& id : *CkpvAccess(_groupIDTable))
+  // By number: a map's rescaleReset() that creates a group is found below.
+  const size_t numGroups = CkpvAccess(_groupIDTable)->size();
+  for (size_t g = 0; g < numGroups; g++)
+  {
+    const CkGroupID id = (*CkpvAccess(_groupIDTable))[g];
     if (auto* map = dynamic_cast<CkArrayMap*>(CkpvAccess(_groupTable)->find(id).getObj()))
       map->rescaleReset();
+    if (CkpvAccess(_groupIDTable)->size() != numGroups)
+      CkAbort("Rescale: rescaleReset() of the array map %s created a group or an array. It may "
+              "only recompute the map's own data (manual, \"Array Map\") [combo P26]\n",
+              _chareTable[CkpvAccess(_groupTable)->find(id).getcIdx()]->name);
+  }
   CKLOCMGR_LOOP(mgr->rescaleReset(););
 }
 
-void CkLocMgr::rescaleCompareHomes(PUP::er& p)
+// Up to 64 indices spread over the extent, the last one included: a block map's
+// answers for the elements on PE 0 can be right when others are wrong. Their
+// distances vary: a cyclic map's answers for the multiples of one stride can agree.
+void CkLocMgr::rescaleHomes(std::vector<int>& homes, size_t* next)
 {
-  int n = std::min((int)hash.size(), 64);
-  p | n;
-  auto it = hash.begin();
-  for (int i = 0; i < n; i++)
+  if (!compressor) return;  // hashed homes do not depend on the map
+  const bool shorts = bounds.dimension > 3;
+  auto extent = [&](int d) { return (CmiUInt8)(shorts ? bounds.indexShorts[d] : bounds.index[d]); };
+  CmiUInt8 size = 1;
+  for (int d = 0; d < bounds.dimension; d++) size *= extent(d);
+  const CmiUInt8 n = std::min(size, (CmiUInt8)64);
+  for (CmiUInt8 i = 0; i < n; i++)
   {
-    CkArrayIndex idx;
-    int home = -1;
-    if (!p.isUnpacking())
+    CmiUInt8 at = n > 1 ? i * (size - 1) / (n - 1) : 0;
+    if (i + 1 < n) at += i * i % ((i + 1) * (size - 1) / (n - 1) - at);
+    CkArrayIndex idx = bounds;
+    for (int d = bounds.dimension - 1; d >= 0; d--)
     {
-      idx = (it++)->second->getIndex();
-      home = homePe(idx);
+      if (shorts)
+        idx.indexShorts[d] = (short)(at % extent(d));
+      else
+        idx.index[d] = (int)(at % extent(d));
+      at /= extent(d);
     }
-    p | idx;
-    p | home;
-    if (p.isUnpacking() && homePe(idx) != home)
-      CkAbort("Rescale: PE %d has joined, and its array map %s gives element %s the home PE %d, "
+    const int mine = homePe(idx);
+    if (next == nullptr)
+    {
+      homes.push_back(mine);
+      continue;
+    }
+    if (*next >= homes.size())
+      CkAbort("Rescale: PE %d has joined, and has more arrays than PE 0 told it of\n", CkMyPe());
+    const int home = homes[(*next)++];
+    if (home != mine)
+      CkAbort("Rescale: PE %d has joined, and its array map %s gives index %s the home PE %d, "
               "but PE 0's gives PE %d. A map that keeps the number of PEs, or something computed "
-              "from it, must compute it again in rescaleReset() (manual, \"Array Map\")\n",
+              "from it, must compute it again in rescaleReset(), and its pup must restore the "
+              "rest of its state on the new PE (manual, \"Array Map\") [combo P26]\n",
               CkMyPe(), _chareTable[CkpvAccess(_groupTable)->find(mapID).getcIdx()]->name,
-              idx2str(idx), homePe(idx), home);
+              idx2str(idx), mine, home);
   }
 }
 
-void CkLocationRescaleCompareHomes(PUP::er& p)
+void CkLocationRescaleGetHomes(std::vector<int>& homes)
 {
-  CKLOCMGR_LOOP(mgr->rescaleCompareHomes(p););
+  CKLOCMGR_LOOP(mgr->rescaleHomes(homes, nullptr););
+}
+
+void CkLocationRescaleCheckHomes(std::vector<int>& homes)
+{
+  size_t next = 0;
+  CKLOCMGR_LOOP(mgr->rescaleHomes(homes, &next););
 }
 
 // Life tags (section 3.5): unique per creation in the run, so the home can tell a
@@ -5170,6 +5213,7 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
       // Create the element
       CkMigratable* elt = arr->allocateMigrated(elCType, type);
       int migCtorIdx = _chareTable[elCType]->getMigCtor();
+      CkPupScope scope(elCType);
       // Insert into our tables and call migration constructor
       if (!addElementToRec(rec, arr, elt, migCtorIdx, NULL))
         return;
@@ -5197,6 +5241,7 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
         }
         CkPostPupElement(p, elt);  // its post messages whose matches wait for a buffer
       }
+      CkPupScope pupScope(elt->ckGetChareType());
       elt->virtual_pup(p);
 #if CMK_ERROR_CHECKING
       if (p.isUnpacking())
@@ -5369,9 +5414,10 @@ static void ckNotePackSource(void* ctx, const void* src, size_t bytes, void* str
 // The migration to toPe is the one a load-balancing step ordered for an
 // element whose every bound element joined that step with a blocking AtSync
 // (waitForMigration), outside +LBAsync: the only migration of an element with
-// regions, counters or attachments of the persistent family. absent: the
-// arrays whose element of rec did not join the step with a blocking AtSync,
-// when that is why the migration is refused.
+// regions, counters or attachments of the persistent family, except those
+// that +region_messages lets migrate at any time (CkPersistentBeforeMigrate).
+// absent: the arrays whose element of rec did not join the step with a
+// blocking AtSync, when that is why the migration is refused.
 bool CkLocMgr::migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& absent)
 {
 #if CMK_LBDB_ON
@@ -5438,7 +5484,8 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     }
   }
 
-  // regions, counters and attachments migrate only at a blocking AtSync step
+  // regions, counters and attachments migrate only at a blocking AtSync step,
+  // or under +region_messages at any time (CkPersistentBeforeMigrate decides)
   std::vector<int> absent;
   const bool atSyncStep = rec->persistent != nullptr && migratesAtSyncStep(rec, toPe, absent);
   if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec, atSyncStep, absent.data(), (int)absent.size());

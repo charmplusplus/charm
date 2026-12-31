@@ -108,12 +108,12 @@ class CkLBArgs
   // Steps at which a rescale request may be postponed before it is refused
   // (+rescale_max_postponements).
   int _lb_rescaleMaxPostponements;
-  // A rescale request may drop PEs: its step empties them, and the PE count
-  // stays (+rescale_test_evacuate; doc/internals/rescale.md).
-  bool _lb_rescaleTestEvacuate;
   // Seconds before a stall report (+LBStallReportDelay); negative: 120, 10
   // with +LBDebug.
   double _lb_stallReportDelay;
+  // A rescale request may drop PEs: its step empties them, and the PE count
+  // stays (+rescale_test_evacuate; doc/internals/rescale.md).
+  bool _lb_rescaleTestEvacuate;
 
  public:
   CkLBArgs()
@@ -153,8 +153,8 @@ class CkLBArgs
     _lb_greedyRefineTolerance = 1.1;  // 10% over greedy; <=0 searches instead
     _lb_evacuateOnly = false;
     _lb_rescaleMaxPostponements = 10;
-    _lb_rescaleTestEvacuate = false;
     _lb_stallReportDelay = -1.0;
+    _lb_rescaleTestEvacuate = false;
   }
   inline double& stallReportDelay() { return _lb_stallReportDelay; }
   inline int& rescaleMaxPostponements() { return _lb_rescaleMaxPostponements; }
@@ -454,10 +454,10 @@ class LBManager : public CBase_LBManager
   int rescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply,
                      double giveUpAfter);
   void rescaleGiveUp(int seq);  // PE 0: the request's give-up time has come
-  void RescaleAnnounced(int seq, std::vector<char> keep);
-  // PE 0, after a rescale: every PE's elements are known at their homes.
-  void RescaleExpired(int seq, bool announced);  // entry, every PE
-  void RescaleHomesInformed(CkReductionMsg* m);  // entry, every PE
+  void RescaleAnnounced(int seq, std::vector<char> keep);  // entry, every PE
+  void RescaleExpired(int seq, bool announced);            // entry, every PE
+  // Entry, PE 0, after a rescale: every PE's elements are known at their homes.
+  void RescaleHomesInformed(CkReductionMsg* m);
   void RescaleSectionStage();                    // entry, every PE
   void rescaleFinished(int seq);
   int rescaleArmed() const { return rescale_armed; }

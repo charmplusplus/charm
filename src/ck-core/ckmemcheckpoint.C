@@ -686,13 +686,13 @@ static inline void _handleProcData(PUP::er &p)
     // save readonlys, and callback BTW
     CkPupROData(p);
 
-    // save mainchares 
-    if(CkMyPe()==0) CkPupMainChareData(p, (CkArgMsg*)NULL);
-	
 #ifndef CMK_CHARE_USE_PTR
     // save non-migratable chare
     CkPupChareData(p);
 #endif
+
+    // save mainchares, after the singleton chares as in CkRestartMain
+    if(CkMyPe()==0) CkPupMainChareData(p, (CkArgMsg*)NULL);
 
     // save groups into Groups.dat
     //std::vector<GroupInfo> groupMetadata = CkPupGroupMetadata(p);

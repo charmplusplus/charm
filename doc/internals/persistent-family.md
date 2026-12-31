@@ -241,12 +241,17 @@ has not landed. `localIssued` does not travel with a migrating counter: the
 landed count starts again at the new PE, and the migration's check found every
 completion in. A destroy whose Converse destroy waits for `.local` completions is
 counted in `CkPersistentMigrationCounts::localHeld`, for tests.
-`.done(cb)` takes a counter of 1 from the PE's pool
-(`DoneSlot`, `CMI_COUNTER_AUTO_REARM`), whose action sends `cb` and returns
-the slot to the pool. Each `.done` transfer in flight holds one of the PE's
-Converse counters (at most 65,536, `+counter_table`), and the pool never
-frees its slots, so it keeps the peak; past the limit `CmiCounterCreate`
-aborts. The manual points to `.local` for many transfers.
+`.done(cb)` makes a Converse counter of 1 (`DoneSlot`) for the transfer, whose
+action destroys it and sends `cb`. The counter is in no target and its action
+is running, not queued, so the destroy completes at once and frees the
+counter's index (reconverse `CmiCounterDestroy`). Each `.done` transfer in flight holds one of the
+PE's Converse counters (at most 65,536, `+counter_table`) until `cb` runs;
+past the limit `CmiCounterCreate` aborts. The manual points to `.local` for
+many transfers. No `.done` counter outlives its transfer, so a rescale that
+gives the process another PE number finds none: quiescence detection counts
+each from the moment it is made (at the issue; for a get in message mode at
+the reply, and the request and reply messages before that) until its action
+runs, and the rescale point checks quiescence.
 
 The load-balancer edge: for an array owner, `recordEdge` adds the transfer's
 bytes to the load-balancing database's communication graph as a message from
@@ -538,8 +543,8 @@ for an index without an id). When the death notice adds the id to
 `homeDeadIds` (`CkLocMgr::homeNoteDeath`) and `homeKnowsDeleted` holds, each
 array of the location manager re-checks the messages it holds for that id and
 index (`CkArray::abortDeletedHeld`), and one sent with
-`CkArray_IfNotThere_abortdeleted` aborts as it would have on arriving after
-the notice; otherwise it would wait for a location that never comes. No test
+`CkArray_IfNotThere_abortdeleted` aborts (or is dropped, for an entry whose
+hook returns) as it would have on arriving after the notice; otherwise it would wait for a location that never comes. No test
 reaches this order deterministically in one process: the element's deletion
 sends its death notice to the home before the owner can learn of the
 deletion and destroy, so the notice is queued first.
@@ -1205,7 +1210,8 @@ migrated at a step makes no destroy between its arrival and its
 `ResumeFromSync`, its `pup` and `ckJustMigrated` included. The record's
 `arrived` is set during the element's `pup` (`pupOwnerSection`, before the
 element's own data) until `CkPersistentArrived`, which sets `stepArrived`
-when the owner brought live regions or counters;
+when the owner brought live regions or counters and is not a message-mode
+owner (`msgOwner`, which has `arrived` only);
 `CkPersistentResumeFromSync`, called by `ckResumeFromSync` before the
 element's `ResumeFromSync`, clears `stepArrived`. While either is set,
 `CkRegion::destroy`, `CkCounter::destroy` and the release of a live handle (assigning over it, its
@@ -1382,6 +1388,306 @@ together from one source, and only a registered copy has a `cache`, so no
 path gives a flagged copy an entry. A region or counter handle unpacked
 from a checkpoint is marked `restored`, and every call on it aborts.
 
+## Message mode
+
+Under `+region_messages` (`g_messages`, read in `CkPersistentInit`) the
+transfers of some targets are Charm++ messages instead of Converse
+transfers, so that their owners and origins may migrate at any time
+(feature-combination cells P3, M24, M40; design 10.4, a mode chosen per
+run), and an element may keep using its targets after its `AtSync` (M42:
+`region_async -nostop`). Nothing protects an element whose `[threaded]` entry method is
+suspended (for example in a get's `.done` with `CkCallbackResumeThread`): its
+thread does not migrate, and the manual's rule (Kale's decision Q252) forbids
+its migration until the entry method returns. The Gets hold ends in
+`handleGetReply` before `.done` resumes such a thread. Regions and counters still abort under
+`+LBNoSyncResume` (P62): no program needs the flag with them. The choice is static, made from the owner's kind alone on both sides
+(`msgKind`: at the origin from the target's owner, at the owner from its
+record, `msgOwner`): a target goes by messages when its owner is an array
+element. Under the option an array element owns no region of device memory:
+`newRegion` aborts at its creation (cell M94 msgDeviceRefused, Kale's decision Q209, until
+stage S1b), since its host regions would go by messages while the device
+region kept it from migrating outside a step. So every target of an array
+element goes by messages; the regions of group branches, nodegroup branches
+and chares, device regions included, and all their targets, stay direct.
+
+**Transport.** `CkTargetPath::enter` branches before `prepare`, so a
+message-mode entry never attaches and never records an LB edge (the array
+layer records the message as any other). `putMsg`, `getMsg` and `CkSignal`
+build a `CkDataMsg` holding a `DataHdr` (op, piece, region and counter ids,
+the owner record's incarnation, offset, bytes, a get's token, the origin)
+and the put's bytes, and send it with `sendData`: an array message to
+`ArrayElement::ckPersistentData` (`ckarray.ci`), not expedited, with the
+policy `CkArray_IfNotThere_abortdeleted`, as the control messages: the
+element's home decides, and a message for an element its home knows was
+deleted is passed to the entry's `ifDeleted` hook (`dataDeleted`, which counts
+it, or aborts for a get: `getToDeleted`, rule M120 msgGetUnanswered, Kale's decision Q207, as
+`handleOwnerData` does for a get that finds a newer owner at the index).
+Rule M120 msgGetUnanswered also aborts at the origin (`getUnanswered`, one function for every
+site): in `getMsg` when the owner's array is destroyed on the get's PE
+(`sendData` would drop the request), and in `CkPersistentArrayGone` for a get
+in `msgGets` whose target's entry (`CkMsgGet::key`) is not yet ended by its
+region's destroy. A destroy that reached the origin is not checked: one the
+program started and waited for has waited for the get, whose reply is then on
+its way; one started by the owner's deletion, or not waited for before the
+array's destruction, gives up when the owner's record goes (`stagedDone`), and
+the get is then lost with no abort (rule-unchecked, M120 msgGetUnanswered's row). Tests: `region_async -destroy-get` and `-gone-get`. A hook that returns has the message dropped
+(`CkArray::abortDeleted` frees it; also for messages the home held when it
+learned of the death, `abortDeletedHeld`); the control messages' hook always
+aborts. A message for an array destroyed on the sending PE is dropped there. The
+location manager forwards a message to an element that migrated, so the
+same handler serves both.
+
+**Priority** (Kale's decision Q206). A put or signal through a target whose
+counter has an action with a priority (`CkCounterImpl::prio`, the
+`CkEntryOptions` given to `CkCounter`) is sent at that priority, so the
+message that completes a round is handled where the round's action would
+be, and an action at a high priority is not delayed behind ordinary
+messages. The owner copies the priority into the target when it makes it
+(`CkTargetPath::setPrio`, from `CkRegion::makeTarget` and
+`CkCounter::target`; `CkTarget::prioSet`, `prioQueueing`, `prioBits`,
+`prioWords`, packed with the target), so the origin learns it with no
+message of its own; `newDataMsg` puts it in the message's envelope
+(`MsgPrio`). A bitvector priority keeps its first 64 bits. A put without a
+counter, a signal or put through a counter without an action (or one
+whose action has no priority), and a get's request go at the default
+priority; a get's reply is a Converse message. Test: `region_sdag
+priority` under `+region_messages` (the action at priority -1000 runs
+before entry methods at -100, as without the option; it runs after them
+when the put's message goes at the default priority). The element's targets
+go through `CkTarget::pup` before its puts, so the check covers the
+priority an unpacked target carries.
+
+**Owner apply** (`handleOwnerData`, from `CkPersistentData`). The record must
+be the one the target names (incarnation); one of a newer element at the
+index drops the message. The region and piece are found by id and the bounds
+checked against the piece, then the bytes are copied to `r->base`, the
+region's current address. A counted put or a signal calls
+`CmiCounterContribute(c->conv, 1)`, whose completing contribution queues the
+fire message (the action never runs inside the handler); a get replies with
+the piece's bytes in a Converse message to the PE that issued it
+(`replyPe`), where `dataHandler` finds the origin's record by its
+incarnation (`origin.inc`, `byInc`) and the get by its token, and copies the
+get's own size (`CkMsgGet::bytes`, which the reply must match). The origin
+has not migrated meanwhile (the Gets hold below); a record or get no longer
+there (the origin was deleted, which drops its gets) drops the reply,
+counted. A message whose region or
+counter is gone, or whose Converse destroy has begun, is dropped if its
+origin's array is destroyed on this PE (the destroy stopped waiting for it,
+`CkPersistentArrayGone`), or if the owner stopped waiting for a destroyed
+array's origins on an earlier PE, and aborts otherwise. Under
+`+region_messages` an origin's transfer has completed once its `.local` or
+`.done` has fired, so the program may destroy the origin's array while its
+messages are in flight, and the owner may migrate to a PE that the array's
+destruction has not yet reached. The owner record therefore keeps one flag,
+`originsGone`, set where `CkPersistentArrayGone` erases an array's origin
+records or ends a teardown's wait for its elements, and where `sendDetaches`
+skips an origin whose array is gone (`noteOriginsGone`; packed with the
+owner next to `msgBal`), and `dataLate` drops a late message from any
+origin once it is set, wherever the owner is (tests `region_msgdestroy
+array_gone_migrated`, `detach_gone_migrated` and `teardown_gone_migrated`,
+one per site, in two processes). It keeps no array ids, so after one origin
+array is destroyed a late message of a live array's origin is dropped too,
+not reported: a weaker diagnostic of a runtime defect (the destroy's wait per
+origin, `msgBal`, is what keeps such messages from being late). Before any
+origin array is destroyed, a late message still aborts.
+
+**Completions.** `.local` and `.done` mean that the source (a get's
+destination) may be used again. A put's source is copied into the message,
+so `putMsg` completes it at once with `CmiCounterContribute` on the `.local`
+counter (`localIssued` counted as for a direct put) or on the transfer's
+`.done` counter (`doneCounter`): the action or callback runs from the
+scheduler, as a direct in-process put's does. A get's completes in
+`handleGetReply`. Neither needs an acknowledgement from the owner.
+
+**Counts** (hazard 1 of the survey). Each origin entry counts its message
+transfers in `staged` (puts, signals and gets), apart from `issued`; both
+travel with the origin (`CkPersistentPupElement`), and `staged` is reported
+only in a detach reply (`CkTargetCount::staged`). The owner keeps a balance
+per origin object and target (`msgBal`, keyed as the origin records,
+`CkOriginRec`): each message applied adds one (a get counts where its key
+does), each detach reply subtracts its count (`handleReply`). The part of a
+balance below zero is owed: `stagedOwed` of the counter, or of the region for
+an uncounted target (`stagedBalance`). A detach reply is applied only while
+its destroy is in progress, and a destroyed region's or counter's balances go
+with it (`dropBalances`, which takes what a negative one owed back out of a
+counter that still lives), so nothing is owed outside a destroy. A destroy in
+progress aborts a migration at a step and delays one outside a step, so
+`stagedOwed` is 0 at every pack (`pupCounterFields` and `CkRegion::pup`
+check it) and only `msgBal` travels with the owner (`pupOwnerSection`).
+`counterLanded` and `regionLanded`
+need nothing owed, or the owner deleted (`stagedDone`: its record has lost
+its location record, and the messages to it are dropped). The balance is per
+origin so that a destroy waits for exactly the messages of the origins it
+detached: messages applied from an origin no destroy asked cannot make up
+for another origin's still in flight (test `region_msgdestroy lost_count`).
+An origin deleted with its array reports none of its messages
+(`CkPersistentElementDeleted` sends a count reply for direct transfers,
+`issued`, only), and a destroy stops waiting for the array's elements
+(`sendDetaches` skips one whose array is gone on the owner's PE,
+`CkPersistentArrayGone` ends a teardown's wait for them). So no destroy
+waits for that origin's messages, which is right: the array may be destroyed
+only after its transfers have completed, which in message mode means after
+their `.local` or `.done` fired, so its messages still in flight are applied
+if they come before the region's Converse destroy begins and dropped at the
+owner, wherever it has migrated, if they come later (`dataLate`; tests `region_msgdestroy
+origin_deleted`, and `origin_deleted_migrated`, where the owner migrates
+between the origin's deletion and the destroy). Where the array's
+destruction reaches the owner's PE, `CkPersistentArrayGone` erases its
+elements' positive balances, messages applied that no reply will report, so
+they do not travel with every later migration of the owner; a negative one
+stays, since the messages it owes are on their way and their arrival clears
+it (test `region_msgdestroy origin_deleted_applied`).
+A message applied here
+adds its contribution to the counter's `expected` (`handleOwnerData`), since
+`CmiCounterLanded` counts the contribution `CmiCounterContribute` made; both
+start again at 0 at the owner's arrival (`expected` is not packed, and
+`CmiCounterCreateFrom` starts the landed count at 0), so the landed count is
+compared with what is owed as in direct mode (test `region_async
+-local-get-msgs`: a counter with messages applied waits at its destroy for a
+`.local` get).
+
+**A counter destroyed before its region.** The manual allows destroying a
+region and its counter in either order without waiting. Converse completes a
+counter's destroy only after the destroys of the regions paired with it
+(`tryCompleteCounter`; `makeTarget` pairs them), so the counter stays in
+`po->counters` until then. A message through a region that still exists and
+a counter whose Converse destroy has begun (`convDestroying`) is applied
+without its contribution (`handleOwnerData`; counted in `msgToDestroying`):
+`CmiCounterContribute` needs a live Converse counter, and the counter's
+rounds are over (`ckCounterFired` drops a round once the destroy is called,
+as Converse does for a direct put after `CmiCounterDestroy`). Its balance
+is still recorded, which is what the region's destroy waits for through the
+counter's `stagedOwed`. A message through a counter-only target goes to
+`dataLate`. Cell P3 (and M24, M40); test `region_msgdestroy counter_first`,
+`region_first` and `counter_first_migrated` (with `-fifo`, at least one put
+applied to the destroying counter, and its destroy callback after the
+region's), each aborting in `dataLate` without the rule.
+
+**Pairing after a migration.** `CmiCounterCreateFrom` makes a counter that no
+`CmiTargetMake` has paired with a region, so its Converse destroy would not
+wait for the region's. `sendUpdates` pairs each region again with every
+counter in its `counterIds` (the pairs `makeTarget` made), in both modes,
+also when `CkPersistentArrayGone` has erased every origin record of the pair
+(Owner migration step 4, #4648); for message-mode regions it then sends no
+update. The pairing is required: without it the counter's Converse destroy
+completes at once and frees the Converse counter, while a message through
+the region still needs it and `regionLanded` still reads its landed count
+(tests `region_msgdestroy origins_gone_migrated`, and `region_pairs` in both
+modes: "CmiCounterLanded: the counter belongs to PE 0" without it). The Q36
+refusal before the owner's arrival completes (`arrived`: its unpacking pup,
+or an `[inline]` or `[local]` call while its `pup_buffer` data is still
+being fetched) holds in message mode too, for a migration at a step or
+outside one: a counter destroyed there would complete its Converse destroy
+at once and the pairing would read it (tests `region_errors destroy_in_pup`
+and `release_in_pup` in both modes, and `destroy_in_pup_migrateme`, a
+`migrateMe` under the option, in the PR tier).
+
+**Migration at any time.** `msgOwner`: an array element under the option
+(it owns no device region, M94 msgDeviceRefused). `CkPersistentBeforeMigrate` refuses a migration outside a
+blocking step only for a record with direct attachments (`handles`) or one
+that owns live regions or counters and is not a `msgOwner`; the refusal
+names the three cells it covers, `[combo P3/M24/M40]` (P3: `migrateMe` or
+`ckMigrate`; M24: `+LBAsync`, `AtSync(0)` or `AtSyncStart(0)`; M40: the
+element did not join the step; a bound element that did not join has its own
+abort, `[combo M40]`, which names it) and, without the option, names it as the remedy
+(`msgRemedy`; under the option it says that direct attachments are not covered). `CkPersistentPack` lets such a record be packed outside a
+step (`packsAsync` counts it). `hasOtherOrigins` and `askedOrigins` skip a
+`msgOwner`'s records, and `sendUpdates` pairs its regions with their
+counters again but sends no access update for its records, so it asks no
+counts, sends no access updates, needs no synchronized resume, has no held
+arrival, and is not `stepArrived`: Q41, and Q36 after the arrival, protect
+the access updates it does not send. Q36's refusal before the arrival
+completes (`arrived`: its unpacking pup, or an `[inline]` or `[local]` call
+while its `pup_buffer` data is still being fetched, multi-process only)
+applies to it, at a step or outside one, since the pairing at the arrival
+reads its counters (Pairing after a migration). Migrations outside a step
+raise the same `CkLocRec` hold as the step
+holds (`raiseStepHold`, `heldAsync` set), for these causes:
+
+| Cause | Why | Released by | Supported cell, and the test that fails without it |
+|---|---|---|---|
+| `Pending`, `Queued` (existing causes, now raised outside a step too) | `CmiCounterMove` aborts while a round's action is pending; a queued action is dropped by the pack | `ckCounterFired`, `queuedActionHandler`, the poll | P3, M24: `region_async` (a neighbor migrates with `ckMigrate` right after a put whose `.local` counter's round fired; `-prio` queues it) |
+| `Gets` | a reply writes into the origin's memory (`dst`) | `handleGetReply`, the poll | P3, M24: `region_async` (the same migration, right after a get) |
+| `Destroying` (outside a step only) | the pack aborts while a destroy is in progress; the destroy's replies come to this PE | `regionConvDone`, `counterConvDone`, the poll | P3: `region_async` (each element migrates at once after starting its destroys) |
+
+`heldBy` counts the gets waiting, so `CkPersistentPack` aborts for a get
+issued in `ckAboutToMigrate`, after the hold was checked. A hold outside a
+step counts each new cause a recheck finds (`countHold`), for the tests.
+`stepHoldCause` checks direct transfers, then the owner's causes, then gets. The
+warning a hold that lasts prints (`stepHoldPoll`) describes each record with
+`holdText`, which names a destroy in progress for a hold outside a step
+(`stepHoldCause` has no text for it) and marks such holds. A destroyed
+counter that a live region's targets name is named with that region: its
+destroy ends only after the region's, so a program that destroys the region
+only after the migration holds the migration for ever (the manual says to
+destroy such regions before the migration or together with the counter).
+A stream of new gets, or of rounds whose actions keep firing, delays the
+migration until it pauses, as for the post API's hold (M60).
+
+At a step a `msgOwner` asks no counts, so its migration does not wait for
+the transfers its origins issued before their `AtSync`: they follow it.
+Neither mode tells a program anything at `ResumeFromSync` about the
+transfers issued before `AtSync` (Kale's decision Q219, 2026-12-25). Direct
+mode waits for them only to migrate an owner (`requestCounts`, whose one
+caller is `CkPersistentBeforeMigrate` for an element leaving its PE), so that
+the migration loses no data; an owner that stays can resume before they land,
+and a get can read a piece after its owner resumed. The rules for programs are
+the manual's, in both modes ("What a program may rely on at
+`ResumeFromSync`"): a counter's action (for puts without a counter,
+quiescence detection or a destroy) says that puts have landed, and the owner
+changes a piece only after the origins that read it have signalled that
+their gets are done. `region_holds halo -nocounter` and `-nocounter -get`
+follow these rules with any balancer, in `make test` and `make
+test-messages`, and check that no transfer is lost across a migration: each
+owner checks its piece once quiescence is detected after the round (and,
+without the option, in `ckAboutToMigrate`, after the wait), counting the
+puts still on their way at its migration under the option; each getter
+checks its bytes at its get's `.done`, then signals the owner, whose action
+writes the next round's bytes. Without `requestCounts` the direct lines fail
+in two processes (a piece or a get without the round's bytes), and with a
+forwarded data message dropped the message-mode lines fail in two processes
+(a piece without its put; a get or signal lost, the watchdog).
+
+**Known limits of the home's decision.** A message for a deleted owner is
+dropped only where the element's home knows of the death
+(`CkLocMgr::homeKnowsDeleted`); two cases inherited from
+`abortdeleted`, which for the control messages abort or wait, now lose a put
+or signal silently or wait forever:
+
+- An owner of a bound array whose bound partner lives: no home records the
+  deleted element's death, and `CkArray::sendToPe` holds the message in
+  `bufferedIDMsgs` until the job ends. A put or signal is neither dropped nor
+  counted (its memory is kept); a get neither aborts nor completes, and its
+  origin's Gets hold never ends.
+- An owner deleted and re-created at the same index on a PE other than the
+  home, with a message reaching the home before the home learns the new
+  element's location: the id is still in `homeDeadIds`, so the message for
+  the live new owner is dropped (a put) and its round never completes. The
+  incarnation check (`handleOwnerData`: a message naming an earlier owner
+  record is dropped) needs the message to reach the element, which this
+  does not. No program in the tests reaches this order.
+
+Neither is in a supported cell's tests; a program that deletes owners while
+transfers to them may be in flight should not also bind their arrays or
+re-create them at the same index.
+
+**What the mode does not cover.** A message-mode transfer with a stream aborts
+with P35's message, and error-checking builds abort on a device source or
+destination, which `memcpy` cannot read or write (`msgHostPointer`, from
+`putMsg` and `getMsg`; direct mode checks it in reconverse; tests
+`region_errors msg_device_src` and `msg_device_dst`). One transfer moves at
+most `INT_MAX` bytes less the `DataHdr` and 1 KiB for the other headers (`kMsgMaxBytes`; `checkMsgBytes`
+aborts above that with M121 msgTooBig's message, in `newDataMsg` for a put and in
+`getMsg` for a get, whose reply carries the bytes), and a large put is copied twice:
+into the message at the origin and into the region at the owner's PE, where
+every put into that owner lands. `CheckRounds` sees only contributions through
+attachments. A rescale (M30) is refused while regions, counters or targets
+exist, in message mode as in direct mode; message-mode regions crossing a
+rescale (S4) wait until an application needs regions together with rescale.
+The run-time switch between modes (S2, S3) will not be built: the mode is
+chosen once per run (Kale, 2026-12-27). Device regions (S1b) are a later
+stage.
+
 ## Quiescence detection
 
 | event | created | processed |
@@ -1401,6 +1707,8 @@ from a checkpoint is marked `restored`, and every call on it aborts.
 | a destroy waiting for reported transfers to land (`landWaitPoll`) | counted by the destroy's own 1 | |
 | transfers and rounds | by Converse through `CmiRegionSetQdHook(qdHook)`, installed in `CkPersistentInit` before any contribution | the same |
 | a round's action message | Charm++'s own accounting of the send, inline or queued | the same |
+| a put, signal or get request under `+region_messages` (`sendData`, an array message to the owner element) | Charm++'s own count of the array message, for each hop | the same, as it arrives (`_processArrayEltMsg`) |
+| a get's reply under `+region_messages` (`sendDataConverse`) | 1 at the send | 1 in `dataHandler` |
 
 `qdHook` turns Converse's counts into `QdState::create` and `process` calls on
 the PE thread where Converse reports them (see the Converse chapter's section
@@ -1598,9 +1906,10 @@ and under 13 ns between processes on Anvil.
 
 ## What remains
 
-- **Migration at any time** (milestone 2b, branch `persistent-m2b`): `migrateMe`,
-  `ckMigrate` and asynchronous load balancing for elements with live regions,
-  counters or attachments.
+- **Migration at any time** for direct targets (milestone 2b, branch
+  `persistent-m2b`): the owner
+  closes its origins before an asynchronous migration. `+region_messages`
+  (Message mode) covers host regions of array elements for a whole run.
 - **Converse's detach reply as an urgent message** (item (b)):
   `sendDetachReply` (reconverse `conv-region-attach.cpp`) uses a non-urgent
   `CmiSyncNodeSendAndFree`, while design 10.2 sends teardown messages urgent.
@@ -1656,6 +1965,7 @@ and under 13 ns between processes on Anvil.
 - `src/ck-core/ckarray.ci`, `ckarray.h`, `ckarray.C`:
   `ArrayElement::ckPersistentControl`, the expedited option recorded in
   `msg_prepareSend` and restored in `CkArray::sendToPe`, `CkArrayElementConstructing`,
+  `ArrayElement::ckPersistentData` (Message mode),
   `CkArrayGoneHere`, `CkPersistentElementDeleted` in `ckDestroy`,
   `CkPersistentElementDestroyed` in `~ArrayElement`, a `CkPersistentScope`
   around each element's `ckDestroy` in `CkArray::ckDestroy` and
@@ -1677,5 +1987,7 @@ and under 13 ns between processes on Anvil.
   `region_holds` (step holds), `region_pairs` (a counter's destroy after its
   regions' once the owner migrated with no origin record of the pair left;
   `mixed_origins`: a record left for the region and another counter;
-  `-device`: the region is a device region, under the mock device).
+  `-device`: the region is a device region, under the mock device),
+  `region_async` (Message mode; `make test-messages` runs every line again
+  under `+region_messages`).
   `benchmarks/charm++/persistent`: `putcost`.

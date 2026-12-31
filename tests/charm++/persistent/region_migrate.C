@@ -104,6 +104,12 @@
  *                new PE. The chain starts once all three elements exist.
  *
  * Each mode has a 60 s watchdog (measure: 300 s) that aborts with its state.
+ *
+ * Under +region_messages (make test-messages) the array owners' targets go by
+ * messages: no access update is sent, so the entries' epochs are not
+ * checked, the counts of updates and held arrivals are 0 (late_target: no
+ * held arrival), and measure checks nothing. Every step still resumes on
+ * every PE together (owner_sync, flip), as by default in either mode.
  */
 #include "region_migrate.decl.h"
 #include "ckpersistent-impl.h"  // the test hooks: CkPersistentMigrationCountsHere, CkTargetStateForTest
@@ -336,7 +342,8 @@ class Main : public CBase_Main {
     eGet[k] = eg;
     if (++resumedN < n) return;
     steps++;
-    if (cur == OWNER_SYNC && CkNumPes() > 1)
+    // under +region_messages no access update is sent: the epochs stay
+    if (cur == OWNER_SYNC && CkNumPes() > 1 && !CkPersistentMessageMode())
       for (int i = 0; i < n; i++) {
         const int l = (i + n - 1) % n, r = (i + 1) % n;
         if (ePut[i] != cellMigs[r] || eSig[i] != cellMigs[l] || eGet[i] != cellMigs[l])
@@ -365,7 +372,9 @@ class Main : public CBase_Main {
     // steps resumed on every PE together, summed over the PEs
     const unsigned long long P = CkNumPes(), together = c[4];
     CkPrintf("region_migrate: %s: %llu PE-steps resumed together\n", modeNames[cur], together);
-    // (with one PE a step can end without the balancer: nothing can migrate)
+    const bool msg = CkPersistentMessageMode();
+    // every step resumes on every PE together (the default, #4609), in either
+    // mode; with one PE a step can end without the balancer: nothing can migrate
     if (P > 1 && (together % P != 0 || together == 0 || (!anyLb && together != P * steps)))
       CkAbort("region_migrate: %s: %llu PE-steps resumed together in %d steps on %llu PEs\n",
               modeNames[cur], together, steps, P);
@@ -377,8 +386,8 @@ class Main : public CBase_Main {
       if (cur == OWNER_SYNC) {
         if (c[0] != (unsigned long long)moves)
           CkAbort("region_migrate: owner_sync: %llu owner records moved, %d migrations\n", c[0], moves);
-        // each cell's update goes to its two neighbours and the reader
-        if (c[1] != 3 * c[0] || c[2] != c[1] || c[3] != c[0])
+        // each cell's update goes to its two neighbours and the reader (none in message mode)
+        if (msg ? (c[1] != 0 || c[2] != 0 || c[3] != 0) : (c[1] != 3 * c[0] || c[2] != c[1] || c[3] != c[0]))
           CkAbort("region_migrate: owner_sync: %llu updates, %llu acknowledged, %llu arrivals held, for %llu "
                   "migrations\n",
                   c[1], c[2], c[3], c[0]);
@@ -447,7 +456,8 @@ class Main : public CBase_Main {
              "step_round_us=%.1f\n",
              CkNumPes(), CkNumNodes(), st.origins.mean(), mBytes, mig.size(), 1e6 * st.ackWait.mean(),
              1e6 * st.reattach.mean(), med, migMean);
-    if (CkNumPes() > 1 && mMigs > 0) {
+    // message mode: no access update, so nothing to measure
+    if (CkNumPes() > 1 && mMigs > 0 && !CkPersistentMessageMode()) {
       if (st.origins.n == 0)
         CkAbort("region_migrate: measure: no statistics were recorded; run with CHARM_PERSISTENT_STATS=1\n");
       if ((int)st.ackWait.n != mMigs || (int)mig.size() != mMigs)
@@ -958,7 +968,7 @@ class Reader : public CBase_Reader {
     round = r;
     left = n;
     for (int i = 0; i < n; i++) {
-      if (CkNumPes() > 1 && r > 1) checkEpoch(ts[i], migs[i], "owner_sync, the reader's target of a cell's region");
+      if (CkNumPes() > 1 && r > 1 && !CkPersistentMessageMode()) checkEpoch(ts[i], migs[i], "owner_sync, the reader's target of a cell's region");
       dst[i].assign(B, 0);
       CkGet(dst[i].data(), B, ts[i], CkPutOpts().done(CkCallback(CkIndex_Reader::getDone(), thisProxy[CkMyPe()])));
     }
@@ -1095,7 +1105,8 @@ class Late : public CBase_Late {
   void maybePut() {
     if (thisIndex != 1 || !have || !resumed) return;
     // the owner's arrival was held until this origin had its new access
-    checkEpoch(t, 1, "late_target, element 1's target after the step");
+    // (under +region_messages no access update is sent: the epoch stays)
+    if (!CkPersistentMessageMode()) checkEpoch(t, 1, "late_target, element 1's target after the step");
     src.resize(B);
     fill(src.data(), B, 1, 0);
     CkPut(t, src.data(), B, CkPutOpts().done(CkCallback(CkIndex_Late::putDone(), thisProxy[thisIndex])));
@@ -1107,14 +1118,17 @@ class Late : public CBase_Late {
     mainProxy.lateConstructed();
   }
   Late(CkMigrateMessage* m) : CBase_Late(m) {}
-  // element 0's arrival waits for element 1's acknowledgement (CkPersistentPack)
+  // element 0's arrival waits for element 1's acknowledgement (CkPersistentPack);
+  // under +region_messages it is not held
   void ckJustMigrated() override {
     CBase_Late::ckJustMigrated();
     if (thisIndex != 0) return;
     const uint64_t held = CkPersistentMigrationCountsHere().heldArrivals - drv.ckLocalBranch()->lateHeldBase;
-    if (held != 1)
-      CkAbort("region_migrate: late_target: PE %d counted %" PRIu64 " held arrivals for element 0, expected 1\n",
-              CkMyPe(), held);
+    const uint64_t want = CkPersistentMessageMode() ? 0 : 1;
+    if (held != want)
+      CkAbort("region_migrate: late_target: PE %d counted %" PRIu64 " held arrivals for element 0, expected %" PRIu64
+              "\n",
+              CkMyPe(), held, want);
   }
   void pup(PUP::er& p) override {
     p | fromPe;

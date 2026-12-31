@@ -19,6 +19,8 @@ mainmodule shrink {
   readonly bool half;
   readonly bool atResume;
   readonly bool staleMap;
+  readonly bool resetGroup;
+  readonly bool regionMessages;
   readonly CkGroupID mcastId;
   readonly CProxySection_Cell sectionProxy;
   message SectionMsg;
@@ -50,6 +52,7 @@ mainmodule shrink {
     entry void writeCheckpoint();
     entry void written();
     entry [reductiontarget] void marksChecked();
+    entry void destroyDead();
     entry [reductiontarget] void freshCount(int n);
     entry [reductiontarget] void lateNodeCount(int n);
     entry void lateNodeMade(CkGroupID g);
@@ -59,7 +62,9 @@ mainmodule shrink {
     entry void demandMade();
     entry void propMade();
     entry [reductiontarget] void keptCount(int n);
-    entry [reductiontarget] void countedCount(int n);
+    entry void donePart();
+    entry void doneDestroyed();
+    entry [reductiontarget] void countedCount(int n, int made[n]);
   };
   array [1D] Cell {
     entry Cell(bool twin);
@@ -78,6 +83,9 @@ mainmodule shrink {
   chare Worker {
     entry Worker();
     entry void ping();
+  };
+  array [1D] Dead {
+    entry Dead();
   };
   array [1D] Demand {
     entry Demand();
@@ -105,6 +113,12 @@ mainmodule shrink {
   };
   array [6D] Fresh {
     entry Fresh(int start);
+  };
+  array [1D] Holder {
+    entry Holder(int round);
+    entry void landed();
+    entry void destroyRegion();
+    entry void destroyed();
   };
   nodegroup [migratable] LateNode {
     entry LateNode();
@@ -155,6 +169,7 @@ mainmodule shrink {
     entry void pingReused();
     entry void announced(CkDataMsg *m);
     entry void makeLateChare();
+    entry void makeDead(CProxy_Dead dead);
     entry void checkpointLate();
     entry void mark();
     entry void checkMark();
@@ -163,6 +178,9 @@ mainmodule shrink {
     entry void haveSection(CProxySection_Cell s);
     entry [reductiontarget] void sectionSum(CmiInt8 s);
     entry void multicast(int it);
+    entry void doneTarget(CkTarget t, int owner, int round);
+    entry void putDone();
+    entry void getDone();
   };
   nodegroup [migratable] NodeBranch {
     entry NodeBranch();

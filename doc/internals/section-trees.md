@@ -224,6 +224,10 @@ bytes differ from those it sent (a section was made, given another client or
 used for a reduction), the point is postponed (vote entry 8), and the next
 step sends them again.
 
+A record lives as long as the program, also when its array is destroyed. Such a
+section refuses no removal, whatever its client, and `buildTrees` empties its
+member list, so its new tree has no member (test: `shrink -deadsection`).
+
 The sub-sections of a cross-array section have the same home, so they get the
 same next home, which makes a new final reducer and shared callback for them
 (`pupSection`). The result of one sub-section can wait in the reducer

@@ -30,7 +30,8 @@
  *                  {C2, C}, went to Q2[0], on PE 0 in a third array, which
  *                  never puts and stays alive (not migratable): at the step
  *                  P[0] still has that origin record and asks Q2[0] for its
- *                  counts (checked: one request). P[0] destroys C, then R,
+ *                  counts (checked: one request; none under +region_messages,
+ *                  where an owner asks no origin). P[0] destroys C, then R,
  *                  then C2
  *
  * The destroy callbacks are C functions, run when each destroy completes.
@@ -198,8 +199,10 @@ public:
     p[0].step();
   }
   void modeDone(int fromPe, int toPe) {
-    // mixed_origins: Q2[0]'s array is alive at the step, and Q2[0] is asked
-    const uint64_t asked = cur == MIXED_ORIGINS ? 1 : 0;
+    // mixed_origins: Q2[0]'s array is alive at the step, and Q2[0] is asked;
+    // under +region_messages no origin is asked (message mode: no count
+    // request), and only counterIds pairs the region with its counters
+    const uint64_t asked = cur == MIXED_ORIGINS && !CkPersistentMessageMode() ? 1 : 0;
     const uint64_t n = CkPersistentMigrationCountsHere().countRequests - countRequests;
     if (n != asked)
       CkAbort("region_pairs: %s: the owner asked origins for their counts at %llu steps, expected %llu\n",

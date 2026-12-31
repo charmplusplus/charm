@@ -165,7 +165,7 @@ endef
 
 # shrink in $(1) processes, one PE each, with options $(2): PEs leave, and it
 # ends with $(3) PEs. LCI can remove a process with its OFI backend only.
-# $(4): the program, if not shrink.
+# $(4): the program, if not shrink. $(5), $(6): lines it also prints, if given.
 define shrinks
 	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./$(or $(4),shrink) +p$(1) $(2)) > shrink.out 2>&1; rc=$$?; \
 	cat shrink.out; \
@@ -173,6 +173,10 @@ define shrinks
 	  echo "shrink $(2) in $(1) processes: exit $$rc"; exit 1; \
 	elif ! grep -q "shrink: PASSED, $(3) PEs at the end" shrink.out; then \
 	  echo "shrink $(2) in $(1) processes: did not pass with $(3) PEs"; exit 1; \
+	elif [ -n "$(5)" ] && ! grep -q "$(5)" shrink.out; then \
+	  echo "shrink $(2) in $(1) processes: '$(5)' missing"; exit 1; \
+	elif [ -n "$(6)" ] && ! grep -q "$(6)" shrink.out; then \
+	  echo "shrink $(2) in $(1) processes: '$(6)' missing"; exit 1; \
 	fi
 	rm -f shrink.out
 endef
@@ -192,7 +196,8 @@ define shrinkaborts
 endef
 
 # shrink in $(1) processes, one PE each, with options $(3), while $(2) more
-# processes wait to join; it ends with $(4) PEs. $(5): environment.
+# processes wait to join; it ends with $(4) PEs. $(5): environment. $(6): a
+# line it also prints, if given.
 define expands
 	@$(5) LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
 	cat shrink.out; \
@@ -200,6 +205,8 @@ define expands
 	  echo "shrink $(3) in $(1) processes and $(2) that join: exit $$rc"; exit 1; \
 	elif ! grep -q "shrink: PASSED, $(4) PEs at the end" shrink.out; then \
 	  echo "shrink $(3) in $(1) processes and $(2) that join: did not pass with $(4) PEs"; exit 1; \
+	elif [ -n "$(6)" ] && ! grep -q "$(6)" shrink.out; then \
+	  echo "shrink $(3) in $(1) processes and $(2) that join: '$(6)' missing"; exit 1; \
 	fi
 	rm -f shrink.out
 endef
@@ -310,7 +317,7 @@ LB_INLINE = lbrescale: request 2 made inside the reply to request 1
 LB_ORDERRETRY = lbrescale: CkRescaleOrderPoint during request 1's rescale point: postponed once, then carried out
 LB_ASYNC = Warning: rescale request 1 postponed at LB step 0 (1 of 10): [0-9]* elements that joined with AtSync(0)
 LB_NOT_STARTUP = CkRescaleRequest: called before Charm++ startup finished.*\[combo P23\]
-LB_EVACUATE = $(LB) +rescale_test_evacuate
+LB_EVACUATE = $(LB) +LBNoBackground +rescale_test_evacuate
 LB_EVACUATED = evacuate only (host time): moved 7 object(s) off 1 unavailable PE(s)
 LB_EMPTIED = lbrescale: PE 2 was empty after step 0, which carried out its request, and held Cells after each of the 2 steps after it
 LB_EMPTIED_AT = lbrescale: PE 2 was empty after step $(1), which carried out its request
@@ -325,6 +332,11 @@ CKPT_LATE = a disk checkpoint is in progress .* found at the .* \[combo P76\]
 EXPAND_OPTS = +balancer GreedyRefineCentralLB
 SHRINK_OPTS = +rescalable $(EXPAND_OPTS)
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
+# shrink -done: the Branch of the process renumbered from PE 2 to PE 1 ran its .done callbacks
+DONE_RENUMBERED = shrink: -done: PE 1, PE 2 before the rescale, ran the .done callbacks of a CkPut and a CkGet
+DONE_POSTPONED = $(POSTPONE_WARNING): held array messages
+# shrink -done :1: the round after the rescale that adds the joining process's PE
+DONE_JOINED = shrink: -done round 1: a CkPut and a CkGet with .done on each of 3 PEs, 1 rescales carried out
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
 test: rescale lbrescale shrink giveup badmap $(TRACED)
@@ -421,7 +433,7 @@ ifneq ($(RUN_PROCS),)
 	$(call lbpasses,2,$(LB) -asyncelsewhere,$(LB_REFUSED)at step [0-9]*.*CkLBSetAsync.*\[combo M23\],$(LB_PASSED))
 	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1, and 0 processes wait to join.*\[combo P26\])
 	$(call lbpasses,3,$(LB_EVACUATE) +LBDebug 1 -keeplast,$(LB_EVACUATED),$(LB_EMPTIED))
-	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -slowstep,$(LB_PASSED),$(LB_EMPTIED))
+	$(call lbpasses,3,$(LB) +rescale_test_evacuate -keeplast -slowstep,$(LB_PASSED),$(LB_EMPTIED))
 	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
 ifneq ($(TEST_TIER),pr)
 	$(call lbpasses,4,$(LB_EVACUATE) +LBDebug 1 -keepmid,$(LB_EVACUATED),$(LB_EMPTIED))
@@ -435,7 +447,7 @@ ifneq ($(TEST_TIER),pr)
 	$(call lbpasses,4,$(LB_EVACUATE) -keepmid +LBPeerDecision +LBScatterThreshold 1 +LBCentPE 2,$(LB_PASSED),$(LB_EMPTIED))
 	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -oneatsync,$(LB_PASSED),$(LB_EMPTIED))
 	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -oneatsync -readylate,$(LB_READYLATE),$(call LB_EMPTIED_AT,1))
-	$(call lbpasses,3,$(LB_EVACUATE) +LBNoBackground -keeplast -asyncjoin,$(call LB_EMPTIED_AT,1),$(LB_ASYNC))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -asyncjoin,$(call LB_EMPTIED_AT,1),$(LB_ASYNC))
 	$(call lbpasses,4,$(LB_EVACUATE) -avail 1 -keeplast -keepall,$(LB_PASSED),lbrescale: PE 1 was empty after each of the 4 steps, and PE 0's vector is the program's)
 	$(call lbaborts,2,$(LB_EVACUATE) -avail 0 -keeplast,CkRescaleRequest: request 1 drops every PE that set_avail_vector leaves available.*\[combo P55\])
 endif
@@ -497,6 +509,7 @@ ifneq ($(TESTRUN_PROCS),2)
 	$(call shrinks,4,-own -once 3 1 1 $(SHRINK_OPTS),1)
 	$(call shrinks,6,-homed=2 -cross -once 1$(COMMA)4 2 1 $(SHRINK_OPTS),2)
 	$(call shrinks,3,-section -copy 1 $(SHRINK_OPTS),2)
+	$(call shrinks,3,-deadsection 1 $(SHRINK_OPTS),2)
 	$(call shrinks,6,-homed=4 -copy 4$(COMMA)5 1 1 $(SHRINK_OPTS),2)
 	$(call shrinkaborts,3,-stale 1 $(SHRINK_OPTS),PE . has no member of its section \[combo P49\])
 ifneq ($(TRACED),)
@@ -511,9 +524,14 @@ endif
 	$(call shrinks,4,-chare=1 3 $(SHRINK_OPTS),3)
 	$(call shrinks,4,-ckloop 1 $(SHRINK_OPTS),3)
 	$(call shrinks,3,1 $(SHRINK_OPTS) +balancer GreedyCentralLB,2)
+	@# .done before and after a rescale that renumbers PE 2 to PE 1; with -early also after the postponed rescale point
+	$(call shrinks,3,-done 1 $(SHRINK_OPTS),2,,$(DONE_RENUMBERED))
+	$(call shrinks,3,-done 1 $(SHRINK_OPTS) +region_messages,2,,$(DONE_RENUMBERED))
+	$(call shrinks,3,-done -early 1 $(SHRINK_OPTS) +region_messages,2,,$(DONE_RENUMBERED),$(DONE_POSTPONED))
 	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
 	$(call shrinks,4,-latechare=3 1 $(SHRINK_OPTS),4)
 	$(call shrinks,3,-latechare=1 1 $(SHRINK_OPTS),3)
+	$(call shrinkaborts,2,-resetgroup 1 $(SHRINK_OPTS),rescaleReset() of the array map CountMap created a group or an array.*\[combo P26\])
 	$(call shrinkaborts,2,-allgather 1 $(SHRINK_OPTS),AllGather does not support that: it is made for the PEs at its creation.*\[combo P26\])
 	$(call shrinkaborts,2,-iosession 1 $(SHRINK_OPTS),BufferNodeMap does not support that: it maps an open CkIO read session.*\[combo P26\])
 	$(call shrinks,6,1$(COMMA)2 1 $(SHRINK_OPTS),3)
@@ -524,6 +542,8 @@ endif
 	$(call expands,3,1,-reuse :1 $(EXPAND_OPTS),4)
 	@# a job restarted from a checkpoint: the process that joins ignores +restart
 	$(call expands,1,1,:1 $(EXPAND_OPTS),2,JOIN_ARGS="+restart no-such-dir")
+	@# the process that joins has the option and the job does not: the job's holds
+	$(call expands,2,1,:1 $(EXPAND_OPTS),3,JOIN_ARGS=+region_messages)
 	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
 	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)
@@ -537,9 +557,16 @@ endif
 	$(call expands,3,2,-homed=1 -copy 1:1 :1 $(EXPAND_OPTS) +LBNoSyncResume,4)
 	$(call expands,3,3,-own -once 1:1 2:1 1:1 $(EXPAND_OPTS),3)
 	$(call expands,2,1,-dyn :1 $(EXPAND_OPTS),3)
+	@# the PE that joins resumes a step as the others do
+	$(call expands,2,1,-wasasync :1 $(EXPAND_OPTS),3)
+	$(call expands,2,1,-wasasync 1:1 $(EXPAND_OPTS) +LBScatterThreshold 1,2)
+	$(call expands,2,1,:1 $(EXPAND_OPTS) +LBNoSyncResume,3)
 	$(call expands,2,1,-destroygroup 1:1 $(EXPAND_OPTS),2)
 	$(call expands,2,1,-livegroup :1 $(EXPAND_OPTS),2,REFUSED=1)
+	$(call expands,2,1,-latehandler :1 $(EXPAND_OPTS),2,REFUSED=1)
+	$(call expandaborts,4,1,-stalemap :1 $(EXPAND_OPTS),array map CountMap gives index 83 .*\[combo P26\])
 	$(call expands,2,1,-early :1 $(EXPAND_OPTS),3)
+	$(call expands,2,1,-done :1 $(EXPAND_OPTS) +region_messages,3,,$(DONE_JOINED))
 	$(call expands,3,1,-objloads 2:1 $(EXPAND_OPTS),3)
 	$(call expands,1,3,:3 1$(COMMA)2$(COMMA)3 $(EXPAND_OPTS),1)
 	$(call expands,4,2,1$(COMMA)2:2 $(EXPAND_OPTS),4)
@@ -550,7 +577,6 @@ endif
 	$(call expands,4,2,-startup :2 $(EXPAND_OPTS),6)
 	@# disk checkpoints: one in the step that carries a request aborts; restarts from one written after a rescale
 	@rm -rf shrink.ckpt
-	$(call expandaborts,3,1,-stalemap :1 $(EXPAND_OPTS),array map CountMap gives element)
 	$(call expandaborts,2,1,-ckptstep=shrink.ckpt :1 $(EXPAND_OPTS),$(CKPT_IN_STEP))
 	$(call shrinkaborts,3,-ckptstep=shrink.ckpt 1 $(SHRINK_OPTS),$(CKPT_IN_STEP))
 	$(call shrinkaborts,3,-ckptlate=shrink.ckpt 1 $(SHRINK_OPTS),$(CKPT_LATE))

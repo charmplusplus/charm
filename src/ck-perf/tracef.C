@@ -68,6 +68,7 @@ void ftraceregisteruserevent(char *x, int *ein, int *eout, int len)
   strncpy(newstr, x, len);
   newstr[len] = 0;
   int newe = traceRegisterUserEvent(newstr, *ein);
+  delete [] newstr;
   *eout = newe;
 }
 

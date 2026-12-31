@@ -89,8 +89,16 @@
  * be refused if it drops PEs. If not, a section id made at the end on the last
  * PE, which joined, must be of the same run as one made on PE 0.
  *
+ * -deadsection: before the first iteration every PE makes a section of an array,
+ * with a client on that PE, and Main destroys the array. The sections must not
+ * hinder a removal.
+ *
  * -stale: as -section, and after the first rescale a member contributes with a
  * cookie of a section that has no member on its PE, which must abort.
+ *
+ * -wasasync: before the first iteration Main turns asynchronous load balancing
+ * on and off again (CkLBSetAsync), which leaves the steps resumed on every PE
+ * together. A PE that joins must do the same.
  *
  * -objloads: an answer to the CCS request LBObjLoads (LBManager::collectObjLoads)
  * begins on PE 1 before that PE has finished the rescale and on the others when
@@ -101,6 +109,8 @@
  *
  * -livegroup: a group that is not [migratable] exists, so a request that adds
  * PEs must be refused.
+ * -latehandler: PE 0 registers a Converse handler before the first request, which
+ * adds a PE and must be refused.
  * -fixed: Main creates a group that refuses a change of the PEs
  * (ckRescaleRefusal); the first request must be refused with its reason.
  *
@@ -147,7 +157,10 @@
  * join, with at most one line of output per second.
  *
  * -stalemap, with a process that joins: CountMap does not compute the number of
- * PEs again on the PEs that stay. The PE that joins must abort.
+ * PEs again on the PEs that stay. The PE that joins must abort, for an index of
+ * an array of 400 without elements, whose first 80 homes are right.
+ *
+ * -resetgroup: CountMap creates a group in rescaleReset(), which must abort.
  *
  * -early: Main sends a message to an Extra that it inserts only after the
  * second load balancing step. The first request must be postponed until then,
@@ -156,6 +169,18 @@
  * -reuse: some Extras get a message from PE 0 and are destroyed before the first
  * request. After its rescale the last PE inserts them again, most with a new id
  * (it knows the old one only as a home). Each must get a message from every PE.
+ *
+ * -done: before the first request and after each rescale (with -early, also
+ * once after the first postponed rescale point), Main makes one array element
+ * (Holder) on every PE, which makes a region; the Branch on the next PE puts
+ * into its first half and gets its second half, each with CkPutOpts::done. The
+ * Holder checks the put's data in its region's action, the Branch the get's in
+ * its done callback, and the Holders destroy their regions and are deleted
+ * before the next request (combo M30). It checks that the .done callbacks of
+ * a CkPut and a CkGet run before the request and after a rescale that
+ * renumbers the process (message mode checks a counter's calls against the PE
+ * number it was made under): a Branch whose PE a rescale renumbered prints
+ * that its callbacks ran.
  *
  * In a GPU build every Cell also has device memory that moves with it and is
  * checked in every iteration and after every step.
@@ -174,6 +199,7 @@
 #include "ckdyn.h"
 #include "allGather.h"
 #include "ckio.h"
+#include "ckpersistent-impl.h"  // CkPersistentMessageMode
 #include "CkLoopAPI.h"
 #include "LBManager.h"
 #include "shrink.decl.h"
@@ -204,6 +230,8 @@
 /* readonly */ bool atResume;  // members contribute in ResumeFromSync, too
 /* readonly */ bool half;
 /* readonly */ bool staleMap;
+/* readonly */ bool resetGroup;
+/* readonly */ bool regionMessages;  // PE 0's +region_messages; every branch compares
 /* readonly */ CkGroupID mcastId;
 /* readonly */ CProxySection_Cell sectionProxy;
 
@@ -224,7 +252,9 @@ static const int MORE_LATES = 3;
 static const int TWINS = 7;
 static const int HALF_IT = 1;  // the iteration of -half
 static const int SLOTS = 40;  // indices of Slots
-static const int ROWS = 3, COLUMNS = 5;  // of the Grid
+static const int ROWS = 2, COLUMNS = 4;  // of the Grid
+static const int WIDE = 400;             // -stalemap: bounds of the array it is about
+static const int DONE_WORDS = 64;  // -done: the half of a Holder's region that one transfer covers
 
 static const char *stepDir = nullptr;  // PE 0: -ckptstep, -ckptlate
 
@@ -246,6 +276,11 @@ static void checkLoops() {
   CkLoop_ParallelizeHybrid(0.5, addRange, 0, nullptr, 8, 0, 99, 1, &hybrid, CKLOOP_INT_SUM);
   if (sum != 4950 || hybrid != 4950) CkAbort("shrink: CkLoop sums %d and %d, expected 4950\n", sum, hybrid);
 }
+
+// -done: word k of the halves of owner's region in a round, written by the
+// put and read by the get.
+static CmiInt8 donePut(int owner, int k, int round) { return 1000000LL * (round + 1) + 1000 * owner + k; }
+static CmiInt8 doneGet(int owner, int k, int round) { return -donePut(owner, k, round); }
 
 static int ceilLog2(int n) {
   int b = 0;
@@ -304,12 +339,15 @@ class Main : public CBase_Main {
   double printed = -1;     // when -run printed last
   int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1, lateCharePe = -1;
   CProxy_Worker worker;
-  CkGroupID keptMap, unusedMap;  // used only by the arrays made at the end
-  bool quiet = false, chain = false, run = false, section = false, fixed = false, live = false, early = false, gotEarly = false;
+  CkGroupID keptMap, unusedMap, propMap;  // used only by the arrays made at the end
+  bool quiet = false, chain = false, run = false, section = false, fixed = false, live = false, early = false, gotEarly = false, lateHandler = false;
   bool again = false, once = false, cookiesOld = true;
+  int asyncCalls = 0;  // -wasasync: calls of CkLBSetAsync still to make
   bool objLoads = false;
   std::string ckptDir;  // -ckpt, until it is written
   bool restarted = false, ckptLate = false;
+  bool deadSection = false;
+  CProxy_Dead deadArray;
   bool stale = false, groupSection = false, own = false, lateClient = false;
   bool late = false, refusedFirst = false, dyn = false, partClients = false;
   int parts = 0;  // of partTotal
@@ -317,6 +355,11 @@ class Main : public CBase_Main {
   int cClient = 0;  // 1: a CkCallback of a C function, 2: function and parameter
   int homePe = -1, clientPe = -1;
   CProxySection_Branch branchSection;
+  // -done: the rescales carried out at the last round; the round after the
+  // postponed point (-early) has run; rounds run; answers awaited
+  bool doneTest = false, donePostponed = false;
+  int doneCarried = -1, doneRounds = 0, doneLeft = 0;
+  CProxy_Holder holders;
 
   void part() {
     if (--waiting == 0) next();
@@ -324,9 +367,18 @@ class Main : public CBase_Main {
 
 public:
   Main(CkArgMsg *m) {
+    regionMessages = CkPersistentMessageMode();
     for (int i = 1; i < m->argc; i++) {
+      if (!strcmp(m->argv[i], "-latehandler")) {
+        lateHandler = true;
+        continue;
+      }
       if (!strcmp(m->argv[i], "-stalemap")) {
         staleMap = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-resetgroup")) {
+        resetGroup = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-early")) {
@@ -340,6 +392,10 @@ public:
       if (!strncmp(m->argv[i], "-channel", 8)) {
         channel = 0;
         channelLate = !strcmp(m->argv[i] + 8, "=late");
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-done")) {
+        doneTest = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-reuse")) {
@@ -356,6 +412,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-run")) {
         run = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-wasasync")) {
+        asyncCalls = 2;
         continue;
       }
       if (!strcmp(m->argv[i], "-destroygroup")) {
@@ -394,6 +454,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-copy")) {
         copies = once = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-deadsection")) {
+        deadSection = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-stale")) {
@@ -503,10 +567,22 @@ public:
     opts.setBounds(SLOTS).setStart(CkArrayIndex1D(SLOTS)).setEnd(CkArrayIndex1D(SLOTS));  // none is created yet
     slots = CProxy_Slot::ckNew(opts);
     demands = CProxy_Demand::ckNew(DEMANDS);
+    // Arrays that stay empty, with no end, so that PE 0 asks for no home before a rescale.
+    CkArrayOptions noEnd;
+    noEnd.setBounds(ROWS, COLUMNS);
+    CProxy_Counted(CProxy_Counted::ckNew(noEnd)).doneInserting();
+    noEnd.setMap(CProxy_FastArrayMap::ckNew());
+    CProxy_Counted(CProxy_Counted::ckNew(noEnd)).doneInserting();
+    if (staleMap) {
+      CkArrayOptions wide;
+      wide.setBounds(WIDE).setMap(CProxy_CountMap::ckNew());
+      CProxy_Slot(CProxy_Slot::ckNew(wide)).doneInserting();
+    }
     CkArrayOptions counted(ROWS, COLUMNS);
     counted.setMap(CProxy_CountMap::ckNew());
     grid = CProxy_Grid::ckNew(counted);
     unusedMap = CProxy_CountMap::ckNew();
+    propMap = CProxy_PropMap::ckNew();
     if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
     if (lateCharePe >= 0) branches[lateCharePe].makeLateChare();
     if (pendingCount) branches[0].countPending();
@@ -533,6 +609,11 @@ public:
       branchSection = CProxySection_Branch(branches.ckGetGroupID(), pes.data(), CkNumPes());
       branchSection.ckSectionDelegate(CProxy_CkMulticastMgr(mcastId).ckLocalBranch());
     }
+    if (deadSection) branches.makeDead(deadArray = CProxy_Dead::ckNew(8));
+    CkStartQD(CkCallback(deadSection ? CkIndex_Main::destroyDead() : CkIndex_Main::next(), thisProxy));
+  }
+  void destroyDead() {
+    CProxy_CkArray(deadArray.ckGetArrayID()).ckDestroy();
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
   }
 
@@ -540,7 +621,7 @@ public:
   // At -ckpt: no request is left, and no iteration is running.
   void pup(PUP::er &p) {
     p | lists; p | latesOf; p | lateNodes; p | fresh; p | requested; p | carried;
-    p | it; p | expectPes; p | made; p | numExtras; p | keptMap; p | unusedMap; p | numDemands; p | freshCounts;
+    p | it; p | expectPes; p | made; p | numExtras; p | keptMap; p | unusedMap; p | propMap; p | numDemands; p | freshCounts;
   }
 
   void writeCheckpoint() {
@@ -638,6 +719,11 @@ public:
   }
 
   void next() {
+    if (asyncCalls > 0) {
+      CkLBSetAsync(asyncCalls-- == 2);
+      CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
+      return;
+    }
     if (quiet) {
       if (waiting != 0 || latePings != numLate)
         CkAbort("shrink: %d of %d Late groups answered\n", latePings, numLate);
@@ -647,8 +733,8 @@ public:
       if (gridPings != ROWS * COLUMNS * CkNumPes())
         CkAbort("shrink: %d messages reached the Grid, expected %d\n", gridPings,
                 ROWS * COLUMNS * CkNumPes());
-      if (numProps != PROPS * CkNumPes())
-        CkAbort("shrink: %d Props, expected %d\n", numProps, PROPS * CkNumPes());
+      if (numProps != PROPS * CkNumPes() + 1)
+        CkAbort("shrink: %d Props, expected %d\n", numProps, PROPS * CkNumPes() + 1);
       if (dyn) branches[CkNumPes() - 1].dynSection(dynSection().reserved);
       else passed();
       return;
@@ -672,6 +758,13 @@ public:
       channelStep();
       return;
     }
+    const bool donePending = doneCarried < (int)carried;
+    if (doneTest && (donePending || (early && !donePostponed && it == 1 && requested > carried))) {
+      if (donePending) doneCarried = (int)carried;
+      else donePostponed = true;
+      doneRound();
+      return;
+    }
     if (reuse >= 0 && reuse < (carried > 0 ? 6 : 3)) {
       reuseStep();
       return;
@@ -693,14 +786,14 @@ public:
       branches.pingLate();
       branches.pingGrid();
       thisProxy.pingLateNodes();
-      // Created now, with PropMap: every PE has speed 1, so gets PROPS elements.
-      CkArrayOptions opts(PROPS * CkNumPes());
-      opts.setMap(CProxy_PropMap::ckNew());
+      // Every PE has speed 1, so gets PROPS elements, and one of them one more.
+      CkArrayOptions opts(PROPS * CkNumPes() + 1);
+      opts.setMap(propMap);
       CProxy_Prop::ckNew(opts);
       CkArrayOptions kept(KEPTS);
       kept.setMap(keptMap);
       CProxy_Kept::ckNew(kept);
-      CkArrayOptions counted(KEPTS / 4, COLUMNS);
+      CkArrayOptions counted(ROWS, COLUMNS);
       counted.setMap(unusedMap);
       CProxy_Counted::ckNew(counted);
       CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
@@ -734,12 +827,35 @@ public:
     nodeBranches.ping(it);
   }
 
+  // -done: every PE's Holder and the Branch after it; then the regions are destroyed.
+  void doneRound() {
+    doneLeft = 2 * CkNumPes();
+    holders = CProxy_Holder::ckNew();
+    for (int pe = 0; pe < CkNumPes(); pe++) holders[pe].insert(doneRounds, pe);
+    holders.doneInserting();
+  }
+  void donePart() {
+    if (--doneLeft > 0) return;
+    doneLeft = CkNumPes();
+    holders.destroyRegion();
+  }
+  void doneDestroyed() {
+    if (--doneLeft > 0) return;
+    CkPrintf("shrink: -done round %d: a CkPut and a CkGet with .done on each of %d PEs, %d rescales "
+             "carried out%s\n", doneRounds, CkNumPes(), (int)carried,
+             requested > carried ? ", after a postponed rescale point" : "");
+    doneRounds++;
+    next();
+  }
+
   void passed() {
+    if (doneTest && early && !donePostponed) CkAbort("shrink: -done -early: no round after the postponed point\n");
     CkPrintf("shrink: PASSED, %d PEs at the end\n", CkNumPes());
     CkExit();
   }
 
   void request() {
+    if (lateHandler) CmiRegisterHandler([](void *m) { CmiFree(m); });
     std::vector<char> keep(CkNumPes(), 1);
     const Change &c = lists[requested++];
     if (dyn && !c.leave.empty()) dynSection();
@@ -907,9 +1023,9 @@ public:
     if (n != KEPTS) CkAbort("shrink: %d Kepts, expected %d\n", n, KEPTS);
     waiting--;
   }
-  void countedCount(int n) {
-    if (n != KEPTS / 4 * COLUMNS)
-      CkAbort("shrink: %d Counteds, expected %d\n", n, KEPTS / 4 * COLUMNS);
+  void countedCount(int n, int *made) {
+    for (int i = 0; i < n; i++)
+      if (made[i] != 1) CkAbort("shrink: Counted %d was created %d times\n", i, made[i]);
     waiting--;
   }
   void workerAnswered(int pe) {
@@ -932,6 +1048,15 @@ public:
       expectPes = CkNumPes();
       lists.erase(lists.begin());
       requested = heardFrom = 0;
+      return;
+    }
+    if (lateHandler) {
+      if (r.outcome != CK_RESCALE_REFUSED ||
+          !strstr(r.text, "a Converse handler was registered after the start function"))
+        CkAbort("shrink: the request was not refused for the handler\n");
+      expectPes = CkNumPes();
+      lists.clear();
+      requested = 0;
       return;
     }
     const std::vector<int> &leave = lists.at(carried).leave;
@@ -1202,7 +1327,7 @@ public:
   }
 };
 
-// Keeps the number of PEs in a member, and computes it again as the manual says.
+// Blocks. Keeps the number of PEs in a member, and computes it again as the manual says.
 class CountMap : public CBase_CountMap {
   int pes = CkNumPes();
 
@@ -1210,10 +1335,12 @@ public:
   CountMap() {}
   CountMap(CkMigrateMessage *m) : CBase_CountMap(m) {}
   int procNum(int, const CkArrayIndex &idx) override {
-    return (idx.data()[0] * COLUMNS + idx.data()[1]) % pes;
+    if (idx.dimension == 1) return idx.data()[0] * pes / WIDE;
+    return (idx.data()[0] * COLUMNS + idx.data()[1]) * pes / (ROWS * COLUMNS);
   }
   void rescaleReset() override {
     if (!staleMap) pes = CkNumPes();
+    if (resetGroup) CProxy_KeptMap::ckNew();
   }
   void pup(PUP::er &p) override {
     CBase_CountMap::pup(p);
@@ -1255,8 +1382,9 @@ public:
 class Counted : public CBase_Counted {
 public:
   Counted() {
-    int one = 1;
-    contribute(sizeof(int), &one, CkReduction::sum_int,
+    int made[ROWS * COLUMNS] = {};
+    made[thisIndex.x * COLUMNS + thisIndex.y] = 1;
+    contribute(sizeof(made), made, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, countedCount), mainProxy));
   }
   Counted(CkMigrateMessage *) {}
@@ -1272,6 +1400,13 @@ class Worker : public CBase_Worker {
 public:
   Worker() {}
   void ping() { mainProxy.workerAnswered(CkMyPe()); }
+};
+
+// -deadsection
+class Dead : public CBase_Dead {
+public:
+  Dead() { usesAutoMeasure = false; }
+  Dead(CkMigrateMessage *) {}
 };
 
 class Demand : public CBase_Demand {
@@ -1303,7 +1438,8 @@ public:
 class Prop : public CBase_Prop {
 public:
   Prop() {
-    if (thisIndex / PROPS != CkMyPe())
+    const int at = thisIndex - PROPS * CkMyPe();
+    if (at < 0 || at > PROPS)
       CkAbort("shrink: Prop %d was created on PE %d\n", thisIndex, CkMyPe());
     mainProxy.propMade();
   }
@@ -1368,9 +1504,54 @@ public:
   }
 };
 
+// -done: one round's owner of a region, on the PE of its index.
+class Holder : public CBase_Holder {
+  int round;
+  std::vector<CmiInt8> buf;
+  CkRegion reg;
+
+public:
+  Holder(int round_) : round(round_), buf(2 * DONE_WORDS, 0) {
+    if (thisIndex != CkMyPe()) CkAbort("shrink: Holder %d on PE %d\n", thisIndex, CkMyPe());
+    for (int k = 0; k < DONE_WORDS; k++) buf[DONE_WORDS + k] = doneGet(thisIndex, k, round);
+    reg = CkRegion(buf.data(), buf.size() * sizeof(CmiInt8),
+                   CkCallback(CkIndex_Holder::landed(), thisProxy[thisIndex]));
+    const int origin = (thisIndex + 1) % CkNumPes();
+    branches[origin].doneTarget(reg.target(CkOrigin(branches[origin])), thisIndex, round);
+  }
+  Holder(CkMigrateMessage *m) : CBase_Holder(m) {}
+  // the region's action: the put has landed
+  void landed() {
+    for (int k = 0; k < DONE_WORDS; k++)
+      if (buf[k] != donePut(thisIndex, k, round))
+        CkAbort("shrink: Holder %d of round %d: word %d is %lld after the put, expected %lld\n", thisIndex,
+                round, k, (long long)buf[k], (long long)donePut(thisIndex, k, round));
+    mainProxy.donePart();
+  }
+  void destroyRegion() { reg.destroy(CkCallback(CkIndex_Holder::destroyed(), thisProxy[thisIndex])); }
+  void destroyed() {
+    mainProxy.doneDestroyed();
+    ckDestroy();
+  }
+};
+
 class Branch : public CBase_Branch {
   std::vector<CProxy_Late> late;
   int start = -1, marked = -1;
+  // -done: the target of this round's Holder, the transfers' buffers, the
+  // callbacks still to run
+  CkTarget doneT;
+  std::vector<CmiInt8> doneSrc, doneDst;
+  int doneOwner = -1, doneRoundNo = -1, doneLeft = 0;
+
+  void doneFinish() {
+    if (--doneLeft > 0) return;
+    doneT = CkTarget();
+    if (start >= 0 && start != CkMyPe())
+      CkPrintf("shrink: -done: PE %d, PE %d before the rescale, ran the .done callbacks of a CkPut and a "
+               "CkGet\n", CkMyPe(), start);
+    mainProxy.donePart();
+  }
 
 public:
   Branch() : start(CkMyPe()) { listen(); }
@@ -1403,6 +1584,14 @@ public:
   }
   void listen() {
     CkRescaleOnRequest(CkCallback(CkIndex_Branch::announced(nullptr), CkMyPe(), thisgroup));
+  }
+  // -deadsection
+  void makeDead(CProxy_Dead dead) {
+    CkMulticastMgr *mgr = CProxy_CkMulticastMgr(mcastId).ckLocalBranch();
+    CProxySection_Dead s = CProxySection_Dead::ckNew(dead, 0, 7, 1);
+    s.ckSectionDelegate(mgr);
+    CkCallback cb(CkReductionTarget(Branch, sectionSum), thisProxy[CkMyPe()]);
+    mgr->setReductionClient(s, &cb);
   }
   // -latechare
   void makeLateChare() { LBManager::Object()->AddMigrationDoneFn(chareAfterStep); }
@@ -1484,6 +1673,8 @@ public:
   }
   void make(int round, CProxy_Fresh fresh) {
     if (thisIndex != CkMyPe()) CkAbort("shrink: branch %d on PE %d\n", thisIndex, CkMyPe());
+    if (CkPersistentMessageMode() != regionMessages)
+      CkAbort("shrink: +region_messages is not PE 0's on PE %d\n", CkMyPe());
     for (int k = 0; k < latesPerRound(CkMyPe()); k++) late.push_back(CProxy_Late::ckNew());
     if (CkMyPe() == CkNumPes() - 1) mainProxy.lateNodeMade(CProxy_LateNode::ckNew());
     fresh(CkMyPe(), 0, 0, 1, 2, 3).insert(start, CkMyPe());
@@ -1548,6 +1739,28 @@ public:
   }
   void pingLate() {
     for (CProxy_Late &l : late) l.ping();
+  }
+  void doneTarget(CkTarget t, int owner, int round) {
+    doneT = t;
+    doneOwner = owner;
+    doneRoundNo = round;
+    doneLeft = 2;
+    doneSrc.resize(DONE_WORDS);
+    for (int k = 0; k < DONE_WORDS; k++) doneSrc[k] = donePut(owner, k, round);
+    doneDst.assign(DONE_WORDS, 0);
+    const size_t bytes = DONE_WORDS * sizeof(CmiInt8);
+    CkPut(doneT, doneSrc.data(), bytes,
+          CkPutOpts().done(CkCallback(CkIndex_Branch::putDone(), CkMyPe(), thisgroup)));
+    CkGet(doneDst.data(), bytes, doneT,
+          CkPutOpts().offset(bytes).done(CkCallback(CkIndex_Branch::getDone(), CkMyPe(), thisgroup)));
+  }
+  void putDone() { doneFinish(); }
+  void getDone() {
+    for (int k = 0; k < DONE_WORDS; k++)
+      if (doneDst[k] != doneGet(doneOwner, k, doneRoundNo))
+        CkAbort("shrink: branch %d: word %d of the get from Holder %d is %lld, expected %lld\n", CkMyPe(), k,
+                doneOwner, (long long)doneDst[k], (long long)doneGet(doneOwner, k, doneRoundNo));
+    doneFinish();
   }
   void ping(int it) {
     if (pending) QdProcess(1);
