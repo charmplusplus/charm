@@ -115,6 +115,10 @@ endif
 	-sync
 	$(call run, ./ckpt_restart +p4 +restart log -expect-check ref.chk )
 	-rm -rf log
+	# In random message order, the callback must find the checkpoint finished.
+	for s in 1 2 3 4 5 6 7 8; do \
+	  $(call run, $(CKPT) +p1 +randomized_msgq +randomized_seed $$s ) || exit 1; rm -rf log; \
+	done
 	# A chain of three restarts, each from the checkpoint the previous one wrote (-c).
 	$(call run, $(CKPT) +p4 +balancer RotateLB -expect-check ref.chk )
 	$(call run, ./ckpt_restart +p4 +restart log -c -expect-check ref.chk )
