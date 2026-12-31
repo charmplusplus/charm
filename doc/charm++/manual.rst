@@ -15408,7 +15408,9 @@ processes that wait. A request whose target is the number of PEs kept plus
   also in the output of the others; of an abort elsewhere, only in the output
   of the processes started together. If the coordinator has ended, only the
   processes that were started together end, and the others must be stopped by
-  hand.
+  hand. If the host of a process loses its power or its network, the
+  coordinator does not notice, and the processes of the other launches must be
+  stopped by hand too.
 - It gets array elements at once: after the step that carries the request,
   when the new PEs are there, another balancing step runs before the
   elements receive ``ResumeFromSync``. It uses the loads measured before
