@@ -22,6 +22,7 @@ using std::ostringstream;
 #include "ck.h"
 #include "ckcheckpoint.h"
 #include "pup_stl.h"
+#include "lbdb.h"
 #include "cksyncbarrier.h"
 #include "memory-isomalloc.h"
 #include "CkCheckpoint.decl.h"
@@ -509,7 +510,7 @@ void CkCheckpointMgr::SendRestartCB(void){
 }
 
 extern const char* const CmiCommitID;
-bool _ckptTestOtherBuild = false;  // +checkpoint_test_other_build (init.C)
+bool _ckptTestOtherBuild = false;  // +checkpoint_test_other_build (init.C): inverts the hash read
 
 // First in RO.dat and in every CkPupROData: a file written by a build without it
 // starts with its PE count or its readonly count instead.
@@ -549,6 +550,27 @@ static std::vector<std::pair<const char*, int>> layoutOptions()
 #else
       {"binomial reduction tree", 0},
 #endif
+#if CMK_GPU
+      {"GPU", 1},
+#else
+      {"GPU", 0},
+#endif
+#if CMK_LB_CPUTIMER
+      {"LB CPU timer", 1},
+#else
+      {"LB CPU timer", 0},
+#endif
+#if CMK_LB_USER_DATA
+      {"LB user data", 1},
+#else
+      {"LB user data", 0},
+#endif
+#if COMPRESS_LDB
+      {"compressed LB data", 1},
+#else
+      {"compressed LB data", 0},
+#endif
+      {"LB time bytes", (int)sizeof(LBRealType)},
       {"refnum bytes", (int)sizeof(CMK_REFNUM_TYPE)},
       {"array index ints", CK_ARRAYINDEX_MAXLEN},
       {"array listener ints", CK_ARRAYLISTENER_MAXLEN},
@@ -604,9 +626,12 @@ static CmiUInt8 registrationHash()
     addName(_readonlyMsgs[i]->name);
     addName(_readonlyMsgs[i]->type);
   }
+  // An unnamed reducer hashes as its index, so two unnamed custom reducers that
+  // trade places are not detected.
   const std::vector<const char*> reducers = CkReduction::reducerNames();
   addInt(reducers.size());
-  for (const char* name : reducers) addName(name);
+  for (size_t i = 0; i < reducers.size(); ++i)
+    addName(reducers[i] ? reducers[i] : ("(unnamed reducer " + std::to_string(i) + ")").c_str());
   return h;
 }
 
@@ -687,10 +712,8 @@ static void pupReadonlies(PUP::er &p)
 
 	p|_numReadonlies;
 
-	if (p.isUnpacking()) {
-	  if (_numReadonlies != _readonlyTable.size())
-	    CkAbort("You cannot add readonlies and restore from checkpoint...");
-	}
+	// The build identity, read first, covers both readonly counts.
+	CkAssert(!p.isUnpacking() || _numReadonlies == (int)_readonlyTable.size());
 	for(int i=0;i<_numReadonlies;i++) _readonlyTable[i]->pupData(p);
 
 	// The element id layout of the launch that wrote the checkpoint: hash keys of
@@ -699,9 +722,7 @@ static void pupReadonlies(PUP::er &p)
 	ck::objid::pupLayout(p);
 	if (!p.isUnpacking()) _numReadonlyMsgs=_readonlyMsgs.size();
         p|_numReadonlyMsgs;
-	if (p.isUnpacking() && _numReadonlyMsgs != (int)_readonlyMsgs.size())
-	  CkAbort("Checkpoint has %d readonly messages; this program has %zu.\n",
-	          _numReadonlyMsgs, _readonlyMsgs.size());
+	CkAssert(!p.isUnpacking() || _numReadonlyMsgs == (int)_readonlyMsgs.size());
 	for(int i=0;i<_numReadonlyMsgs; i++){
 		ReadonlyMsgInfo *c = _readonlyMsgs[i];
 		CkPupMessage(p,c->pMsg);

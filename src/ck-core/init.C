@@ -421,7 +421,7 @@ static inline void _parseCommandLineOpts(char **argv)
   _roZcSizesLast = CmiGetArgFlagDesc(argv, "+roZcSizesLast",
                         "Handle the readonly sizes message after the descriptors (for testing)");
   _ckptTestOtherBuild = CmiGetArgFlagDesc(argv, "+checkpoint_test_other_build",
-                        "Testing: a restart reads the checkpoint as written by another program");
+                        "Testing: a disk or in-memory restart, or a process joining a rescale, sees the checkpoint or the job as another program");
   ck::objid::_objidDiag = CmiGetArgFlagDesc(argv, "+objid_diag",
                         "Count location-table events and print them per process at exit");
   _ckCoroFakeMigratePup = CmiGetArgFlagDesc(argv, "+ck_fakemigrate_pup",
