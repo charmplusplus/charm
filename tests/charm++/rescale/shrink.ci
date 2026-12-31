@@ -51,6 +51,7 @@ mainmodule shrink {
     entry void writeCheckpoint();
     entry void written();
     entry [reductiontarget] void marksChecked();
+    entry void destroyDead();
     entry [reductiontarget] void freshCount(int n);
     entry [reductiontarget] void lateNodeCount(int n);
     entry void lateNodeMade(CkGroupID g);
@@ -81,6 +82,9 @@ mainmodule shrink {
   chare Worker {
     entry Worker();
     entry void ping();
+  };
+  array [1D] Dead {
+    entry Dead();
   };
   array [1D] Demand {
     entry Demand();
@@ -158,6 +162,7 @@ mainmodule shrink {
     entry void pingReused();
     entry void announced(CkDataMsg *m);
     entry void makeLateChare();
+    entry void makeDead(CProxy_Dead dead);
     entry void checkpointLate();
     entry void mark();
     entry void checkMark();

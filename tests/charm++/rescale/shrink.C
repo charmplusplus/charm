@@ -89,8 +89,16 @@
  * be refused if it drops PEs. If not, a section id made at the end on the last
  * PE, which joined, must be of the same run as one made on PE 0.
  *
+ * -deadsection: before the first iteration every PE makes a section of an array,
+ * with a client on that PE, and Main destroys the array. The sections must not
+ * hinder a removal.
+ *
  * -stale: as -section, and after the first rescale a member contributes with a
  * cookie of a section that has no member on its PE, which must abort.
+ *
+ * -wasasync: before the first iteration Main turns asynchronous load balancing
+ * on and off again (CkLBSetAsync), which leaves the steps resumed on every PE
+ * together. A PE that joins must do the same.
  *
  * -objloads: an answer to the CCS request LBObjLoads (LBManager::collectObjLoads)
  * begins on PE 1 before that PE has finished the rescale and on the others when
@@ -314,6 +322,8 @@ class Main : public CBase_Main {
   bool objLoads = false;
   std::string ckptDir;  // -ckpt, until it is written
   bool restarted = false, ckptLate = false;
+  bool deadSection = false;
+  CProxy_Dead deadArray;
   bool stale = false, groupSection = false, own = false, lateClient = false;
   bool late = false, refusedFirst = false, dyn = false, partClients = false;
   int parts = 0;  // of partTotal
@@ -411,6 +421,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-copy")) {
         copies = once = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-deadsection")) {
+        deadSection = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-stale")) {
@@ -561,6 +575,11 @@ public:
       branchSection = CProxySection_Branch(branches.ckGetGroupID(), pes.data(), CkNumPes());
       branchSection.ckSectionDelegate(CProxy_CkMulticastMgr(mcastId).ckLocalBranch());
     }
+    if (deadSection) branches.makeDead(deadArray = CProxy_Dead::ckNew(8));
+    CkStartQD(CkCallback(deadSection ? CkIndex_Main::destroyDead() : CkIndex_Main::next(), thisProxy));
+  }
+  void destroyDead() {
+    CProxy_CkArray(deadArray.ckGetArrayID()).ckDestroy();
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
   }
 
@@ -1278,6 +1297,13 @@ public:
   void ping() { mainProxy.workerAnswered(CkMyPe()); }
 };
 
+// -deadsection
+class Dead : public CBase_Dead {
+public:
+  Dead() { usesAutoMeasure = false; }
+  Dead(CkMigrateMessage *) {}
+};
+
 class Demand : public CBase_Demand {
 public:
   Demand() {
@@ -1453,6 +1479,14 @@ public:
   }
   void listen() {
     CkRescaleOnRequest(CkCallback(CkIndex_Branch::announced(nullptr), CkMyPe(), thisgroup));
+  }
+  // -deadsection
+  void makeDead(CProxy_Dead dead) {
+    CkMulticastMgr *mgr = CProxy_CkMulticastMgr(mcastId).ckLocalBranch();
+    CProxySection_Dead s = CProxySection_Dead::ckNew(dead, 0, 7, 1);
+    s.ckSectionDelegate(mgr);
+    CkCallback cb(CkReductionTarget(Branch, sectionSum), thisProxy[CkMyPe()]);
+    mgr->setReductionClient(s, &cb);
   }
   // -latechare
   void makeLateChare() { LBManager::Object()->AddMigrationDoneFn(chareAfterStep); }

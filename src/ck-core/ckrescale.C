@@ -51,7 +51,7 @@ struct RescaleStateMsg {
   int resumeEpoch;            // LBManager's
   int lbIndex;                // LBManager's current balancer
   int centralPe;              // +LBCentPE's, in the present numbering
-  int syncResume;             // _lb_args': 0 under +LBNoSyncResume
+  int syncResume;             // _lb_args': CkLBSetAsync(true) leaves it set
   int regionMessages;         // +region_messages
   size_t size;
 };

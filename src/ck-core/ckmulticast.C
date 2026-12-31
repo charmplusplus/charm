@@ -204,7 +204,7 @@ class mCastEntry
                 next->red.redNo++;
         }
         /// Get a handle on the array ID this tree is a member of
-        inline CkArrayID getAid() { return aid; }
+        inline CkArrayID getAid() const { return aid; }
         inline void print() {
             CmiPrintf("[%d] mCastEntry: %p, numChild: %d pe: %d flag: %d asm_msg:%p asm_fill:%d\n", CkMyPe(), (void *)this, numChild, pe, flag, (void *)asm_msg, asm_fill);
         }
@@ -1926,6 +1926,9 @@ int _ckSectionEpoch = 0;
 /// PE has the same vector.
 static std::vector<int> heirs;
 
+/// NULL if the program has destroyed the array
+static CkArray *arrayOf(const mCastEntry *e) { return CProxy_ArrayBase(e->getAid()).ckLocalBranch(); }
+
 static int heirOf(int pe) { return heirs[pe % heirs.size()]; }
 
 /// The PE on which the client of a section homed here runs is one of those with
@@ -1947,7 +1950,7 @@ int CkMulticastMgr::sectionsRefusingRemoval(const std::vector<char> &stays) cons
 {
   int n = 0;
   for (const mCastRoot *rec : homes)
-    n += rec->cur->isGrpSec() || !clientStays(rec, stays);
+    n += rec->cur->isGrpSec() || (arrayOf(rec->cur) != NULL && !clientStays(rec, stays));
   return n;
 }
 
@@ -2103,7 +2106,8 @@ void CkMulticastMgr::buildTrees()
   located.clear();
   for (size_t s = 0; s < homes.size(); s++) {
     mCastEntry *e = homes[s]->cur;
-    CkArray *array = CProxy_ArrayBase(e->getAid()).ckLocalBranch();
+    CkArray *array = arrayOf(e);
+    if (array == NULL) e->allElem.clear();
     located.emplace_back(e->allElem.size());
     for (size_t i = 0; i < e->allElem.size(); i++)
       asked[array->homePe(e->allElem[i])].emplace_back(s, i);
