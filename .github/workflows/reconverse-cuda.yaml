@@ -382,6 +382,12 @@ jobs:
         run: |
           make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/chanattach \
             OPTS="-g"
+      - name: chanrestart compiles
+        # A device channel exchanged again after a restart from a disk
+        # checkpoint; running it needs GPUs.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/chanrestart \
+            OPTS="-g"
       - name: gpumapnone compiles
         # +gpumap none with devices selected by the program.
         run: |

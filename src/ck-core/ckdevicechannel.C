@@ -3034,6 +3034,8 @@ void CkChannel::pup(PUP::er& p) {
     destroying = false; destroy_hold = false; self_owned = false; closing_held = false;
     destroy_cb = CkCallback(CkCallback::ignore);
     closing_t0 = 0.0; resolve_t0 = 0.0;
+    // A restart: the channel is exchanged again, possibly under the same id (operator='s check).
+    if (p.isCheckpoint()) send_seq = 0;
   }
 }
 

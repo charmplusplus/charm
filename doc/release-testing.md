@@ -137,6 +137,12 @@ attaches from `ckJustMigrated`; in variant 3 the answer is the news of the
 receiver's destroy. Every run must print `[chanattach] PASS`; a run that
 prints "did not reach the case" tested nothing: record it and run again.
 
+Then `make` in `tests/charm++/cuda/chanrestart` and, in the first two layouts,
+run `chanrestart +pe 2` and then `chanrestart +pe 2 +restart chanrestart.log`
+three times each: the second run constructs the channel again after the
+restart and the sender assigns it over its restored copy, as the manual says
+to do. The second run must print `[chanrestart] PASS`.
+
 Every run must print `[chantest] PASS`. Record how many runs read a staged put
 (the `staged put read` count of the `CHAN-STATS` lines); in the third layout
 the reads of staged puts are RDMA reads of a buffer registered on request. The

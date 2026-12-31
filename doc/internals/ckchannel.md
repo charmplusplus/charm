@@ -727,7 +727,12 @@ needs no synchronize.
 - A channel is not restored from a checkpoint. The run token in an endpoint id
   (16 bits, from the time and the process id) almost always differs between a
   run and its restart, so an endpoint restored from a checkpoint is unlikely
-  to name a buffer of the new run.
+  to name a buffer of the new run. A copy unpacked from a checkpoint
+  (`p.isCheckpoint()`: a disk restart or an in-memory rollback) starts with
+  `send_seq` 0, because the channel id can repeat: the per-PE counter starts
+  at 0 in every run, so the receiver's channel constructed again after the
+  restart can get the restored copy's id, and `operator=` would take the
+  assignment over the restored copy for the same channel sent again.
 - `device_channel_destroyed` grows by one entry per owner (and per informed
   copy) deleted on the PE after a destroy, for the life of the run, and does
   not migrate with the element: a late attach that reaches an element whose
@@ -742,9 +747,10 @@ No CI job runs a channel. `.github/workflows/reconverse-cuda.yaml` builds
 `gpudirect/jacobi3d`) and `benchmarks/charm++/cuda` (`gpudirect/channel`); it
 runs nothing, its path filter includes `src/ck-core/ckdevicechannel.*` and the
 core files with CUDA-only channel code, and it is advisory, not a required
-check. It also compiles `tests/charm++/cuda/chanattach`. `reconverse-hip.yaml`,
+check. It also compiles `tests/charm++/cuda/chanattach` and
+`tests/charm++/cuda/chanrestart`. `reconverse-hip.yaml`,
 its HIP counterpart (also advisory), builds with `amd`, so it compiles
-`ckdevicechannel.C` as a HIP build, and compiles `chanattach` as well.
+`ckdevicechannel.C` as a HIP build, and compiles both tests as well.
 `reconverse-ci.yaml` builds without CUDA, where `ckdevicechannel.C` compiles to
 nothing. The `gpudirect` examples are left
 out of `make test` on purpose and carry `test` rules for running by hand.
@@ -819,6 +825,15 @@ only during exit, since a copy with a lookup unanswered cannot be assigned over
 or destroyed ("Copies and `takeOver`"). `chantest -G` reports whether put 4 was queued, and
 says it did not reach the case when put 3's DONE was handled after put 4 was
 made (possible under `+randomized_msgq`).
+
+`tests/charm++/cuda/chanrestart` follows the manual's instruction for a
+restart: run 1 exchanges a channel between two elements on two PEs, makes two
+puts and writes a disk checkpoint; run 2 restarts on the same PEs, and the
+receiver constructs its channel again, which gets the restored copy's id (the
+first channel made on PE 1 in each run); the sender assigns it over its
+restored copy and makes two more puts, all with their data checked. The test
+prints the ids and fails with "did not reach the case" if they differ. Without
+the reset of `send_seq` at a checkpoint's unpack, run 2 aborts in `operator=`.
 
 `doc/release-testing.md`, run 6, is where these run before a release:
 `chantest -a +pe 2`, 25 times per layout with `CHARM_CHANNEL_STATS=1`, in one
