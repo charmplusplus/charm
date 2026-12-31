@@ -1897,7 +1897,7 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
   }
   if (_ckRecordReplay)
     return "a rescale request (+rescalable) in a run that records or replays its messages (+record, "
-           "+replay) is not supported [combo P84]: run without these options to rescale";
+           "+replay) is not supported [combo P85]: run without these options to rescale";
 #if CMK_MEM_CHECKPOINT
   return "a rescale request (+rescalable) in a build with the in-memory checkpoint "
          "(--enable-syncft) is not supported [combo M35]: build Charm++ without it";

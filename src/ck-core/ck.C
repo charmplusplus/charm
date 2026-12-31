@@ -2784,7 +2784,7 @@ void CkMessageWatcherInit(char **argv,CkCoreState *ck) {
       }
     if (CmiRescaleJoining()) {
       // These options are the job's, which refuses to take this process in
-      // (P84). It is PE 0 of its own job and must not open that PE's files.
+      // (P85). It is PE 0 of its own job and must not open that PE's files.
       for (const char *o : {"+record", "+replay"}) CmiGetArgFlag(argv, o);
       for (const char *o : {"+record-detail", "+replay-detail"}) CmiGetArgString(argv, o, &procs);
       return;

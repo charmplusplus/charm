@@ -571,7 +571,7 @@ endif
 ifeq ($(CMK_REPLAYSYSTEM),1)
 	@# a recorded run refuses the request, and the process that waits does not
 	@# write the log of the job's PE 0 (a gap or no log otherwise)
-	$(call expands,2,1,-refusedfirst :1 $(EXPAND_OPTS) +record +recplay-logsize 129,2,JOIN_ARGS=-other REFUSED=1,request 1: .*\[combo P84\])
+	$(call expands,2,1,-refusedfirst :1 $(EXPAND_OPTS) +record +recplay-logsize 129,2,JOIN_ARGS=-other REFUSED=1,request 1: .*\[combo P85\])
 	@test -s shrinkckreplay_0.log && tr -d '\000' < shrinkckreplay_0.log | cmp - shrinkckreplay_0.log
 	@rm -f shrinkckreplay_*
 endif
