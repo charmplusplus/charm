@@ -3309,7 +3309,9 @@ class ampi final : public CBase_ampi {
                           MPI_Datatype recvtype, MPI_Comm intercomm, MPI_Request* request) noexcept;
 };
 
-CMI_WARN_UNUSED_RESULT ampiParent *getAmpiParent() noexcept;
+// Not inlined: a rank can resume on another PE, and inlined code may keep the
+// address of the old PE's thread-local data across the suspend.
+CMI_WARN_UNUSED_RESULT CMI_NOINLINE ampiParent *getAmpiParent() noexcept;
 bool isAmpiThread() noexcept;
 
 /* TCharm Semaphore ID's for AMPI startup */
