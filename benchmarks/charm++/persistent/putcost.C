@@ -30,8 +30,8 @@
  * to the element (Message mode), and the difference is that mode's cost.
  *
  * With -done a block is instead N CkPuts (with -get, N CkGets) of B bytes,
- * each with .done(CkCallback(Bench::transferDone, the origin's branch)); the
- * block ends when the Nth callback has run. The target is the region's piece
+ * each with .done(cb), cb the origin's branch's entry method transferDone;
+ * the block ends when the Nth callback has run. The target is the region's piece
  * with no counter (CkRegion::target(piece, origin)); the CkCounter and the
  * Converse region and counter are still made and destroyed, but nothing
  * counts into them and no CmiPut block runs. It prints the issue time and the

@@ -248,8 +248,9 @@ PE's Converse counters (at most 65,536, `+counter_table`) until `cb` runs;
 past the limit `CmiCounterCreate` aborts. The manual points to `.local` for
 many transfers. No `.done` counter outlives its transfer, so a rescale that
 gives the process another PE number finds none: quiescence detection counts
-each from the issue until its action runs, and the rescale point checks
-quiescence.
+each from the moment it is made (at the issue; for a get in message mode at
+the reply, and the request and reply messages before that) until its action
+runs, and the rescale point checks quiescence.
 
 The load-balancer edge: for an array owner, `recordEdge` adds the transfer's
 bytes to the load-balancing database's communication graph as a message from
