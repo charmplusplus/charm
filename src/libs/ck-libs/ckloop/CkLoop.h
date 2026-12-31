@@ -256,7 +256,6 @@ public:
   FuncSingleHelper *localHelper;
 };
 
-class DestroyNotifyMsg: public CMessage_DestroyNotifyMsg {};
 
 class FuncCkLoop : public CBase_FuncCkLoop {
     friend class FuncSingleHelper;

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "CkLoopAPI.h"
+#include "cklocrec.h"
 
 struct LoopCase
 {
@@ -75,6 +76,16 @@ public:
     contribute(CkCallback(CkReductionTarget(Main, next), mainProxy));
   }
 
+  void destroyHelpers()
+  {
+    if (CkMyRank() == 0) CkLoop_DestroyHelpers();
+  }
+  void checkDestroyed()
+  {
+    if (CkLocalSingletons() != 0) CkAbort("ckloop: a helper was not destroyed\n");
+    contribute(CkCallback(CkReductionTarget(Main, withoutHelpers), mainProxy));
+  }
+
   void run(LoopCase c)
   {
     int errors = 0;
@@ -127,6 +138,7 @@ class Main : public CBase_Main
   std::vector<LoopCase> cases;
   int current;
   int policy;
+  bool helpers = true;
 
 public:
   Main(CkArgMsg* m) : current(0), policy(0)
@@ -165,6 +177,12 @@ public:
   void finished(int errors)
   {
     if (errors) CkAbort("ckloop: test failed\n");
+    if (!helpers)
+    {
+      CkPrintf("ckloop: all tests passed\n");
+      CkExit();
+      return;
+    }
     if (++current < (int)cases.size())
     {
       next();
@@ -175,9 +193,16 @@ public:
     }
     else
     {
-      CkPrintf("ckloop: all tests passed\n");
-      CkExit();
+      callers.destroyHelpers();
+      CkStartQD(CkCallback(CkIndex_Main::destroyed(), thisProxy));
     }
+  }
+  void destroyed() { callers.checkDestroyed(); }
+  // The callers run the chunks themselves.
+  void withoutHelpers()
+  {
+    helpers = false;
+    callers.run(cases.back());
   }
 };
 

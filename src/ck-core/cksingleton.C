@@ -152,6 +152,16 @@ static void hold(Entry* e, envelope* env)
 {
   if (e->held == nullptr) e->held = new std::vector<envelope*>;
   e->held->push_back(env);
+  state().holds++;
+}
+
+bool CkSingletonHold(envelope* env)
+{
+  const CmiUInt8 id = CkSingletonId(env->getObjPtr());
+  Entry* e = id != 0 ? table().find(id) : nullptr;
+  if (e == nullptr || e->obj != nullptr || e->pe != Entry::NOT_PLACED) return false;
+  hold(e, env);
+  return true;
 }
 
 // The home learns that the chare of e is at pe.
@@ -185,14 +195,11 @@ void CkSingletonGone(int ep, CmiUInt8 id)
           CkMyPe());
 }
 
-int CkSingletonDest(CmiUInt8 id, int hint, bool* ask)
+int CkSingletonRoute(CmiUInt8 id, int hint, bool* ask)
 {
   // A PE that is not in this run: the chare does not exist, and this PE aborts.
   const int me = CkMyPe(), pe = hint >= 0 ? hint : -(hint + 1);
   if (pe >= CkNumPes()) return me;
-  // A chare stays where it was constructed, so a handle that names its PE is
-  // right. When chares can move, the table and the cache must come first.
-  if (hint >= 0) return pe;
   if (const Entry* e = table().find(id)) return e->obj == nullptr && e->pe >= 0 ? e->pe : me;
   if (pe == me) return me;  // dead, or not restored yet: CkSingletonForward
   std::vector<PeState::CacheSlot>& cache = state().cache;

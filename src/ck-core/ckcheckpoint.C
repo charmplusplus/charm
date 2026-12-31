@@ -424,9 +424,10 @@ void CkCheckpointMgr::Checkpoint(const char *dirname, CkCallback cb, bool _reque
     success &= checkpointOne(dirname, cb, requestStatus);
   }
 
-  // save singleton chares into Chares.dat, also when there are none: the
-  // directory may hold an earlier checkpoint's file
-  {
+  // save singleton chares into Chares.dat; if this PE has none, remove the file
+  // of an earlier checkpoint in the directory
+  if (CkLocalSingletons() == 0) remove(getCheckpointFileName(dirname, "Chares", CkMyPe()).c_str());
+  else {
     FILE* fChares = openCheckpointFile(dirname, "Chares", "wb", CkMyPe());
     PUP::toDisk pChares(fChares, PUP::er::IS_CHECKPOINT);
     CkPupChareData(pChares);
@@ -895,7 +896,7 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
         // restore chares only when number of pes is the same
         if (CkNumPes() == _numPes)
         {
-          // Older checkpoints have no file for a PE without singleton chares.
+          // There is no file for a PE without singleton chares.
           std::string filename = getCheckpointFileName(dirname, "Chares", CkMyPe());
           FILE* fChares = CmiFopen(filename.c_str(), "rb");
           if (fChares)

@@ -1844,7 +1844,9 @@ void CkSendMsg(int entryIdx, void *msg,const CkChareID *pCid, int opts)
   int destPE=_prepareMsg(entryIdx,msg,pCid);
   _TRACE_CREATION_1(env);
   CpvAccess(_qd)->create();
-  if (opts & CK_MSG_SKIP_OR_IMM)
+  if (destPE == CkMyPe() && CkSingletonHold(env)) {
+    // sent when the location of the chare is known
+  } else if (opts & CK_MSG_SKIP_OR_IMM)
     _noCldEnqueue(destPE, env);
   else
     _CldEnqueue(destPE, env, _infoIdx);

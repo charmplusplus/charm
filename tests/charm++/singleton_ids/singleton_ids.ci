@@ -11,7 +11,7 @@ mainmodule singleton_ids {
   };
   chare Mixed {                              // Chare is not its first base
     entry Mixed();
-    entry void copy();
+    entry void copy(CkCallback die);
     entry void die();
   };
   chare Zc {
