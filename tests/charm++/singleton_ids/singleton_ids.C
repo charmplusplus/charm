@@ -18,7 +18,7 @@
 //    itself by value, is addressable until it is deleted, and then gone;
 //  8 a zero-copy message through a home that is neither the sender's PE nor
 //    the chare's;
-//  9 the location cache: which messages ask the home, and its growth;
+//  9 the location cache: which messages ask the home;
 // 10 a chare that inherits from two chares, where the constructor of the first
 //    runs another chare's: one id, and one deletion.
 //
@@ -170,7 +170,7 @@ class Main : public CBase_Main {
         return CkStartQD(CkCallback(CkIndex_Main::mixedCreated(), thisProxy));
       case 8: mgr[P - 1].sendZc(CProxy_Zc::ckNew(P > 1 ? 1 : 0)); break;
       case 9:
-        if (P > 1) mgr[P - 1].cacheGrowth();
+        if (P > 1) mgr[P - 1].cacheSlots();
         else CkPrintf("phase 9: skipped, it needs 2 PEs\n");
         break;
       case 10:
@@ -198,9 +198,9 @@ class Main : public CBase_Main {
     const CmiUInt8 first = CkpvAccess(_singletons).deathsFirst;
     CkMigrationStarted();  // as the sender of a death notice counts it
     CkSingletonDeathNotice(death);
-    if (CkLocalSingletons() != 1 || CkpvAccess(_singletons).deathsFirst != first + 1)
-      CkAbort("singleton_ids: the home forgot a chare before its location notice\n");
     CkSingletonLocationNotice(location);
+    if (CkpvAccess(_singletons).deathsFirst != first + 1)
+      CkAbort("singleton_ids: the late location notice was not counted\n");
     if (CkLocalSingletons() != 0) CkAbort("singleton_ids: the home kept a dead chare\n");
     CmiFree(death);
     CmiFree(location);
@@ -283,15 +283,11 @@ class Mgr : public CBase_Mgr {
   void spawn(int n) {
     for (int i = 0; i < n; i++) CProxy_Brief::ckNew(0);
   }
-  // Looks up made-up ids whose home is PE 0, and sends nothing. The numbers
-  // follow from CACHE_MIN_LOG2, CACHE_MAX_LOG2 and growth after a quarter of the
-  // slots was displaced; consecutive serials take consecutive slots.
-  void cacheGrowth() {
-    ck::singleton::PeState &s = CkpvAccess(_singletons);
-    std::vector<ck::singleton::PeState::CacheSlot> saved;
-    saved.swap(s.cache);
-    const size_t displaced = s.displaced;
-    s.displaced = 0;
+  // Looks up made-up ids whose home is PE 0, and sends nothing. Consecutive
+  // serials take consecutive slots of the 1024.
+  void cacheSlots() {
+    std::vector<ck::singleton::PeState::CacheSlot> &cache = CkpvAccess(_singletons).cache, saved;
+    saved.swap(cache);
     auto id = [](int i) { return ck::ObjID::singleton(0, (1 << 20) + i).getID(); };
     auto asks = [&](int from, int to) {
       int n = 0;
@@ -305,33 +301,26 @@ class Mgr : public CBase_Mgr {
     auto want = [](long got, long is, const char *what) {
       if (got != is) CkAbort("singleton_ids: location cache: %s: %ld, not %ld\n", what, got, is);
     };
-    want(asks(0, 1280), 1280, "first messages that ask");
-    want(asks(1279, 1280), 0, "second messages that ask");
-    want(s.cache.size(), 1024, "slots before growth");
+    want(asks(0, 1024), 1024, "first messages that ask");
+    want(asks(0, 1024), 0, "second messages that ask");
     envelope *e = UsrToEnv(_allocMsg(FillVidMsg, 0));
-    e->setVidPtr((void *)(uintptr_t)id(1279));
-    e->setNoticePe(1);
+    e->setVidPtr((void *)(uintptr_t)id(1000));
+    e->setNoticePe(-(1 + 1));  // the home's answer: PE 1
     e->setSrcPe(0);
     CkSingletonLocationNotice(e);
     CmiFree(e);
-    want(asks(1280, 1281), 1, "first message that asks and makes the cache grow");
-    want(s.cache.size(), 2048, "slots after growth");
+    want(asks(1024, 1280), 256, "messages that ask and displace others");
     bool ask = false;
-    want(CkSingletonDest(id(1279), -1, &ask), 1, "location kept by the growth");
-    want(asks(1281, 3000), 1719, "more first messages that ask");
-    want(asks(0, 3000), 768, "displaced ids that ask again");
-    want(asks(0, 3000), 0, "ids that ask when all fit");
-    want(s.cache.size(), 4096, "slots for 3000 ids");
+    want(CkSingletonDest(id(1000), -1, &ask), 1, "location that stays");
+    want(asks(0, 1024), 256, "displaced ids that ask again");
+    want(cache.size(), 1024, "slots");
     if (CkNumPes() > 2) {  // the PE that a handle names comes first
       ask = false;
       want(CkSingletonDest(id(500000), 1, &ask), 1, "PE that the handle names");
       want(ask, 0, "messages to the handle's PE that ask");
     }
-    asks(0, 200000);
-    want(s.cache.size(), 65536, "largest size");
-    s.cache.swap(saved);
-    s.displaced = displaced;
-    CkPrintf("phase 9: the location cache grows, keeps locations and stops at its largest size\n");
+    cache.swap(saved);
+    CkPrintf("phase 9: the location cache keeps locations, and a displaced id asks again\n");
   }
   void check(int phase) {
     long v[3] = {CkLocalSingletons(), (long)CkpvAccess(_singletons).deathsFirst,

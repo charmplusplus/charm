@@ -865,6 +865,7 @@ void CkCreateChare(int cIdx, int eIdx, void *msg, CkChareID *pCid, int destPE)
     pCid->objPtr = (void *)(uintptr_t)id;
   }
   env->setVidPtr((void *)(uintptr_t)id);
+  env->setByPe(CkMyPe());
   env->setEpIdx(eIdx);
   env->setSrcPe(CkMyPe());
   CmiSetHandler(env, _charmHandlerIdx);
@@ -1112,7 +1113,7 @@ inline bool isGroupDepUnsatisfied(CkCoreState *ck, envelope *env) {
   return false;
 }
 
-// The message holds the id its sender reserved for the chare, or 0.
+// The message holds the id its creator reserved for the chare, or 0.
 static void _processNewChareMsg(CkCoreState *ck,envelope *env)
 {
   if(isGroupDepUnsatisfied(ck, env))
@@ -1120,7 +1121,7 @@ static void _processNewChareMsg(CkCoreState *ck,envelope *env)
   ck->process(); // ck->process() updates mProcessed count used in QD
   const int type = _entryTable[env->getEpIdx()]->chareIdx;
   Chare *obj = CkAllocateChare(type);
-  const CmiUInt8 id = CkSingletonPlaced((CmiUInt8)(uintptr_t)env->getVidPtr(), obj, type);
+  const CmiUInt8 id = CkSingletonPlaced((CmiUInt8)(uintptr_t)env->getVidPtr(), env->getByPe(), obj, type);
   {
     CkSingletonConstruction constructing(id, obj, type);
     _invokeEntry(env->getEpIdx(),env,obj);

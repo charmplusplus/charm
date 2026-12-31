@@ -119,9 +119,17 @@
  * any other the chare must still answer. In the iterations without a balancing
  * step every PE also calls it, through the handle that ckNew returned, and
  * creates a Brief, a singleton chare on the next PE that tells Main its id and
- * deletes itself. No id may be made twice in the run, also when a PE that joined
- * has the number of one that left. Then every PE must have the entries of the
- * Worker alone in its table of singleton chares.
+ * deletes itself (PE p creates p + 1). No id may be made twice in the run, also
+ * when a PE that joined has the number of one that left. Then every PE must have
+ * the entries of the Worker alone in its table of singleton chares.
+ * -by=<pe>: that PE creates the chare; a request that drops it or one below it
+ * must be refused too.
+ *
+ * -deadchare=<pe>: that PE creates a singleton chare on PE 3, which dies before
+ * the rescale. PE 1 sends to it before and after, which must abort.
+ *
+ * -earlychare: an initproc routine creates a singleton chare on PE 0, also in a
+ * process that joins, which must abort.
  *
  * -latechare=<pe>: that PE creates a singleton chare there after the step that
  * is to carry the first request has counted them. The rescale point must be
@@ -320,6 +328,8 @@ class Main : public CBase_Main {
   int lastIt = 60;         // with no reply by then the test fails
   double printed = -1;     // when -run printed last
   int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1, lateCharePe = -1;
+  int makerPe = 0;         // -by: the PE that creates the Worker
+  int deadMaker = -1;      // -deadchare: the PE that creates the chare
   CProxy_Worker worker;
   std::set<CmiUInt8> briefIds;  // -chare: of the whole run
   int briefs = 0;               // in this iteration
@@ -517,6 +527,15 @@ public:
         workerPe = atoi(m->argv[i] + 7);
         continue;
       }
+      if (!strncmp(m->argv[i], "-by=", 4)) {
+        makerPe = atoi(m->argv[i] + 4);
+        continue;
+      }
+      if (!strncmp(m->argv[i], "-deadchare=", 11)) {
+        deadMaker = atoi(m->argv[i] + 11);
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-earlychare")) continue;  // earlyChare
       Change l = {{}, 0};
       if (char *colon = strchr(m->argv[i], ':')) {
         l.join = atoi(colon + 1);
@@ -558,7 +577,8 @@ public:
     grid = CProxy_Grid::ckNew(counted);
     unusedMap = CProxy_CountMap::ckNew();
     propMap = CProxy_PropMap::ckNew();
-    if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
+    if (workerPe >= 0) branches[makerPe].makeWorker(workerPe);
+    if (deadMaker >= 0) branches[deadMaker].deadChare();
     if (lateCharePe >= 0) branches[lateCharePe].makeLateChare();
     if (ckptLate) branches[0].checkpointLate();
     if (fixed) CProxy_Fixed::ckNew();
@@ -596,6 +616,7 @@ public:
   void pup(PUP::er &p) {
     p | lists; p | latesOf; p | lateNodes; p | fresh; p | requested; p | carried;
     p | it; p | expectPes; p | made; p | numExtras; p | keptMap; p | unusedMap; p | propMap; p | numDemands; p | freshCounts;
+    p | workerPe; p | makerPe; p | worker; p | briefIds;
   }
 
   void writeCheckpoint() {
@@ -988,8 +1009,9 @@ public:
   }
   void briefMade(CmiUInt8 id) {
     if (!briefIds.insert(id).second) CkAbort("shrink: two singleton chares have one id\n");
-    if (++briefs == CkNumPes()) branches.briefsGone(workerPe);
+    if (++briefs == CkNumPes() * (CkNumPes() + 1) / 2) branches.briefsGone(workerPe, makerPe);
   }
+  void workerMade(CkChareID w) { worker = CProxy_Worker(w); }
   void briefsAreGone() { part(); }
   void heard(int pe, int leaving) {
     if (pe >= CkNumPes() || leaving != (int)lists[requested - 1].leave.size())
@@ -1028,7 +1050,7 @@ public:
       requested = 0;
       return;
     }
-    if (workerPe >= 0 && !leave.empty() && workerPe >= *std::min_element(leave.begin(), leave.end())) {
+    if (workerPe >= 0 && !leave.empty() && std::max(workerPe, makerPe) >= *std::min_element(leave.begin(), leave.end())) {
       if (r.outcome != CK_RESCALE_REFUSED || !strstr(r.text, "[combo P73]"))
         CkAbort("shrink: the request was not refused for the chare\n");
       expectPes = CkNumPes();
@@ -1068,6 +1090,7 @@ public:
       CkAbort("shrink: %d of %d PEs heard of the request\n", heardFrom, (int)latesOf.size());
     heardFrom = 0;
     if (workerPe >= 0) workerPe = CmiRescaleNewNode(workerPe);
+    if (deadMaker >= 0) branches[1].pokeChare(CProxy_Brief());
     latesOf = now;
     joinedNow = c.join > 0;
     if (!c.leave.empty()) cookiesOld = true;
@@ -1312,15 +1335,24 @@ public:
 class Brief : public CBase_Brief {
 public:
   Brief() {}
+  Brief(int, int) {}  // -earlychare
   void tell() {
     mainProxy.briefMade((CmiUInt8)(uintptr_t)thishandle.objPtr);
     delete this;
   }
 };
 
+// -earlychare, on PE 0; a process that joins runs this as PE 0 of a job of one
+void earlyChare() {
+  char **argv = CkGetArgv();
+  for (int i = 1; CkMyPe() == 0 && argv[i] != nullptr; i++)
+    if (!strcmp(argv[i], "-earlychare")) CProxy_Brief::ckNew(0, 0, 0);
+}
+
 class Worker : public CBase_Worker {
 public:
   Worker() {}
+  Worker(CkMigrateMessage *) {}
   void ping() { mainProxy.workerAnswered(CkMyPe()); }
 };
 
@@ -1518,13 +1550,25 @@ public:
   // -chare
   void useChares(CProxy_Worker worker) {
     worker.ping();
-    CProxy_Brief b = CProxy_Brief::ckNew((CkMyPe() + 1) % CkNumPes());
-    b.tell();
+    // A different number on each PE, so that keys that overlap give equal ids.
+    for (int i = 0; i <= CkMyPe(); i++) {
+      CProxy_Brief b = CProxy_Brief::ckNew((CkMyPe() + 1) % CkNumPes());
+      b.tell();
+    }
   }
-  // Main created the Worker, on PE 0. The notice of a Brief's death can still be on its way.
-  void briefsGone(int workerPe) {
-    if (CkLocalSingletons() == (CkMyPe() == 0 || CkMyPe() == workerPe)) mainProxy.briefsAreGone();
-    else thisProxy[CkMyPe()].briefsGone(workerPe);
+  // The notice of a Brief's death can still be on its way.
+  void briefsGone(int workerPe, int makerPe) {
+    if (CkLocalSingletons() == (CkMyPe() == makerPe || CkMyPe() == workerPe)) mainProxy.briefsAreGone();
+    else thisProxy[CkMyPe()].briefsGone(workerPe, makerPe);
+  }
+  void makeWorker(int pe) { mainProxy.workerMade(CProxy_Worker::ckNew(pe)); }
+  // -deadchare: a PE makes a chare on PE 3, and PE 1 sends to it, which deletes
+  // it; after the rescale PE 1 sends to it again, with the handle it kept.
+  CProxy_Brief dead;
+  void deadChare() { thisProxy[1].pokeChare(CProxy_Brief::ckNew(3)); }
+  void pokeChare(CProxy_Brief b) {
+    if (CkSingletonId(b.ckGetChareID().objPtr) != 0) dead = b;
+    dead.tell();
   }
   // -latechare
   void makeLateChare() { LBManager::Object()->AddMigrationDoneFn(chareAfterStep); }

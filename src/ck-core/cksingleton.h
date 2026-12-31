@@ -14,11 +14,11 @@ class envelope;
 namespace ck { namespace singleton {
 
 struct Entry {
-  enum { NOT_PLACED = -1, DEAD = -2, NOT_HOME = -3 };
+  enum { NOT_PLACED = -1 };
   CmiUInt8 id = 0;                        // 0: free slot
   Chare* obj = nullptr;                   // the chare, if it is on this PE
   std::vector<envelope*>* held = nullptr; // NOT_PLACED: messages waiting for a location
-  int pe = NOT_HOME;                      // at the home: the chare's PE, NOT_PLACED or DEAD
+  int pe = NOT_PLACED;                    // obj set: the home; else, at the home: the chare's PE
   int type = -1;                          // chare type, if obj is set
 };
 
@@ -78,13 +78,11 @@ struct Constructing {
 struct PeState {
   Table table;
   CmiUInt8 nextSerial = 1;
-  // Where chares with another home are, for handles without a PE: direct mapped;
-  // a displaced entry costs one more trip through the home, and the cache doubles
-  // once a quarter of its size has been displaced, in total, since it last grew.
+  // Where chares with another home are, for handles from ckNew: direct mapped; a
+  // displaced entry costs one more trip through the home.
   struct CacheSlot { CmiUInt8 id = 0; int pe = -1; };  // pe -1: the home was asked
-  enum { CACHE_MIN_LOG2 = 10, CACHE_MAX_LOG2 = 16 };
+  enum { CACHE_SLOTS = 1024 };   // a power of 2
   std::vector<CacheSlot> cache;  // allocated at the first question
-  size_t displaced = 0;          // since the cache last grew
   Constructing constructing;
   // Counted for tests:
   CmiUInt8 homeForwards = 0;  // messages this PE forwarded as a home
@@ -96,10 +94,11 @@ struct PeState {
 
 CkpvExtern(ck::singleton::PeState, _singletons);
 
-// Every id holds a key, and its home is the PE that made it: keys are handed out
-// as base + PE, with a new base at a restart and at a rescale that changes the
-// PEs, so that no id is made twice. Every process has the same list of bases.
-/// The bases, to and from the RO file of a checkpoint. Restoring takes a new base.
+// Every id holds a key: base + the PE that made it, with a new base at a restart
+// and at a rescale that changes the PEs, so that no id is made twice. That PE is
+// the chare's home. The id does not tell it: ckNew's handle, the creation message
+// and the chare's table entry do.
+/// The first unused key, to and from the end of the RO file of a checkpoint.
 void CkSingletonSaveKeys(PUP::er& p);
 void CkSingletonRestoreKeys(FILE* f, int savedPes);
 /// On a PE that stays, after PEs left or joined; oldPes: CkNumPes() before.
@@ -107,13 +106,11 @@ void CkSingletonRescale(int oldPes);
 /// To a PE that joins, from PE 0 after its CkSingletonRescale.
 void CkSingletonPupKeys(PUP::er& p);
 
-/// The PE that made id.
-int CkSingletonHome(CmiUInt8 id);
 /// ckNew: an id for a chare that is not placed yet, with this PE as its home.
 CmiUInt8 CkSingletonReserve();
 /// obj, of this type, is about to be constructed on this PE. id: the one its
-/// creator reserved, or 0 to mint one here. Returns the id.
-CmiUInt8 CkSingletonPlaced(CmiUInt8 id, Chare* obj, int type);
+/// creator, PE home, reserved, or 0 to mint one here. Returns the id.
+CmiUInt8 CkSingletonPlaced(CmiUInt8 id, int home, Chare* obj, int type);
 /// Around the call of a singleton chare's constructor. The constructor may run
 /// the scheduler, and so another chare's, or delete the chare.
 class CkSingletonConstruction {
@@ -134,7 +131,8 @@ inline Chare* CkSingletonLocal(CmiUInt8 id)
 /// *ask if the message should ask the home for a location notice (null: a
 /// preview, which must not ask).
 int CkSingletonDest(CmiUInt8 id, int hint, bool* ask);
-/// env reached this PE, and the chare id is not here: pass env on or hold it.
+/// env reached this PE, and the chare id is not here: as its home, pass env on or
+/// hold it. Aborts if the chare does not exist.
 void CkSingletonForward(CmiUInt8 id, envelope* env);
 /// A FillVidMsg (a chare's location) and a DeleteVidMsg (its death).
 void CkSingletonLocationNotice(envelope* env);

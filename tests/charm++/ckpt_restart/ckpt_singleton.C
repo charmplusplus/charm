@@ -206,7 +206,10 @@ class Main : public CBase_Main {
     }
     CkPrintf("ckpt_singleton: restarted on %d PEs\n", CkNumPes());
     checkNew(fresh);
-    for (CProxy_S &o : older) o.report(kFresh);
+    for (CProxy_S &o : older) {
+      o.report(kFresh);
+      relays[CkNumPes() - 1].relay(o, kFresh);
+    }
     if (!hasArg("-fresh-only")) {
       for (int t = 0; t < kChares; t++)
         if (!deadTag(t)) {
@@ -259,7 +262,7 @@ class Main : public CBase_Main {
   }
 
   void replied() {
-    int expect = older.size() + 1;  // + the restarted Main's chare
+    int expect = 2 * older.size() + 1;  // + the restarted Main's chare
     if (!hasArg("-fresh-only")) {
       for (int t = 0; t < kChares; t++) expect += deadTag(t) ? 0 : 3;
       expect += CkNumPes();

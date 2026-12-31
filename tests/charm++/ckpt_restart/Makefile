@@ -158,14 +158,14 @@ test-plain-main: ckpt_plain_main
 # same PE count must restore the surviving chares under their ids and nothing
 # else (also when the directory held an earlier checkpoint), deliver what they
 # send each other during the restore, and give the chares it creates other ids
-# (also one created by a chare's migration constructor while the others are
-# restored, and after a second restart). A message to a deleted chare (by its own
+# (also after a second restart). A chare that creates one in its migration
+# constructor must abort, and so must a message to a deleted chare (by its own
 # handle, or by the one ckNew returned, from PE 0 or from PE 1), a message to a
 # singleton chare after a restart on a different PE count (which does not restore
 # singleton chares), and an older version's file must abort with the runtime's
 # message. The abort runs use one process: an abort in one process of an lcrun
 # job may leave the other running.
-SINGLETON_DELETED_MSG = id 0:3, home PE 0, which no longer exists
+SINGLETON_DELETED_MSG = id 0:3, which no longer exists
 SINGLETON_OLD_MSG = were written by an older Charm++ build
 SINGLETON_PES_MSG = singleton chares are not restored by a restart on a different number of PEs
 SINGLETON_EARLY_MSG = before its singleton chares were restored \[combo P51\]

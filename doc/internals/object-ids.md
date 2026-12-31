@@ -286,19 +286,17 @@ CkMyPe()`. The base is 0 in a new run. A restart, and a rescale that removes or
 adds PEs, take a new one, above every key used so far, so a PE that gets the
 number of one that left makes other ids.
 
-Every process has the list of bases (`keyBases`, `cksingleton.C`), also those of
-earlier runs, and `CkSingletonHome` subtracts from an id's key the largest base
-not above it. The home of an id therefore does not change with the number of PEs,
-and a rescale moves no home entry and sends no notice. This needs the rule
-P73 (rescaleSingletonChare): a request to remove PEs is refused while a chare, or
-the PE that made its id, is at or above the first PE that leaves. The PEs below
-it keep their numbers. `CkLocalSingletons` is the table's size, since the table
-has just these two kinds of entries. An id whose home is no PE of the run any
-more is that of a dead chare, or of one that a restart did not restore; the
-modulus in `CkSingletonHome` sends a message for it to some PE, which aborts. The
-list gets one number per restart or rescale; a PE that joins gets it from PE 0
-(`CkSingletonPupKeys`). A run that uses up the 2^28 keys or a PE that uses up the
-2^33 serials of its key aborts.
+Every process has the same base (`keyBase`, `cksingleton.C`); a PE that joins gets
+it from PE 0 (`CkSingletonPupKeys`). An id does not tell its home. Those who need
+it have it: the handle from `ckNew`, the creation message, and the chare's entry in
+the table of its PE. A rescale moves no home entry and sends no notice. This needs
+the rule P73 (rescaleSingletonChare): a request to remove PEs is refused while a
+chare, or the PE that made its id, is at or above the first PE that leaves. The PEs
+below it keep their numbers. `CkLocalSingletons` is the table's size, since the
+table has just these two kinds of entries. A handle that names no PE of the run is
+that of a dead chare, or of one that a restart did not restore: a message through
+it aborts at the sender's PE. A run that uses up the 2^28 keys or a PE that uses up
+the 2^33 serials of its key aborts.
 
 **The handle.** `CkChareID` keeps its 16 bytes. For a singleton chare `objPtr`
 holds the id and `onPE` is a hint: the chare's PE in the chare's own
@@ -310,7 +308,7 @@ the tag bits of an address are `000`, which tells the two apart
 
 **The table.** Each PE has one hash table keyed by id (`ck::singleton::Table`),
 with an entry for every chare on the PE and for every live chare whose home it
-is. A home entry gives the chare's PE, or says that the chare is not placed
+is. A chare's entry has its home. A home entry gives the chare's PE, or says that the chare is not placed
 yet, and then holds the messages for it. Entries are erased when the chare
 dies, so the table's size follows the number of live chares, not the number
 created.
@@ -333,20 +331,18 @@ constructor. A restart does the same around the migration constructor.
 the handle names (chares do not move, so it is right; the stage that moves
 chares has to put the table and the cache first); this PE's table; the sender's
 cache; the home. A message for a chare that is not placed yet, or not restored
-yet, is therefore a queued message like any other. A PE that is handed a message
-without having the chare passes it to the home (`CkSingletonForward`), and the
-home sends it to the chare's PE, or holds it.
+yet, is therefore a queued message like any other. A home that is handed a
+message without having the chare sends it to the chare's PE, or holds it
+(`CkSingletonForward`). On any other PE a chare that is missing has died, since
+chares do not move, and the message aborts there.
 
 The first message that a PE sends through the home of an id asks for the
 location (`envelope::wantsLocation`, and a cache slot marked as asked); the home
 answers with one location notice when it forwards that message, and later sends
 go directly. So a burst, or messages held before the placement, cause one notice
-per sender. The cache is direct mapped, 1024 slots per PE allocated at the first
-question; it doubles, up to 65536 slots, when more than a quarter of its size
-has been displaced since it last grew. A displaced entry costs one more trip
-through the home and one more notice. The count is a total, not a rate, and the
-slots of dead chares stay in use, so a PE that sends to many short-lived chares
-through `ckNew`'s handles reaches the largest size (1 MB) in the end.
+per sender. The cache is direct mapped, 1024 slots per PE allocated
+at the first question. A displaced entry costs one more trip through the home and
+one more notice.
 
 **Death.** `~Chare` erases the entry; if the PE is not the home it sends a death
 notice (`DeleteVidMsg`), at which the home erases its own. `CkSingletonDestroyed`
@@ -354,11 +350,9 @@ acts only for a `Chare` base inside the memory of the chare in the table: a copy
 of a chare by value has the same handle. A `Chare`-typed subobject that ends
 before its owner (in a `std::optional`, for example) is not supported: its
 destructor removes the owner from the table. A death notice can reach the home
-before the location notice: the home then marks the entry dead, and the location
-notice erases it. A message to a chare whose id is not at the home aborts there
-(`CkSingletonGone`), naming the entry, the chare and the id. Until the death
-notice arrives, such a message can go back and forth between the home and the
-chare's last PE.
+before the location notice, which then finds no entry and is only counted. A
+message to a dead chare aborts at the home, or at the PE the chare was on
+(`CkSingletonGone`), naming the entry, the chare and the id.
 
 A chare message through a handle without an id aborts in `_prepareMsg` if it does
 not name a PE of this run: checkpoints of versions without ids have such handles.
@@ -381,9 +375,9 @@ it started; a program that keeps creating or deleting chares while the checkpoin
 is being written is outside this guarantee (manual: a checkpoint is taken at a
 synchronization point), and can postpone it for as long as it does so. A
 singleton class with another polymorphic base before `Chare` can be used, but not
-checkpointed: the restore calls `pup` through the start of the object. The bases and the number of keys
-used so far are at the end of the `RO` file; a restart, on any number of PEs,
-takes its base above them, so the chares it creates have ids that no earlier run
+checkpointed: the restore calls `pup` through the start of the object. The first
+unused key is at the end of the `RO` file; a restart, on any number of PEs,
+takes it as its base, so the chares it creates have ids that no earlier run
 used, also those created by a main chare's migration constructor. (A singleton
 chare's must not create any: P77, createInPup.) On the same PE count the restart restores the
 chares under their ids, and a message that one sends while it is restored is

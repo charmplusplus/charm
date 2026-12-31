@@ -57,7 +57,7 @@ mainmodule singleton_ids {
     entry void sendZc(CProxy_Zc p);
     entry void pong();
     entry void spawn(int n);
-    entry void cacheGrowth();
+    entry void cacheSlots();
     entry void check(int phase);
   };
 

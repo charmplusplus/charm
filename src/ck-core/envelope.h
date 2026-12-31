@@ -139,7 +139,7 @@ namespace ck {
       struct s_chare {  // NewChareMsg, ForChareMsg, FillVidMsg, DeleteVidMsg
         void *ptr;      ///< object pointer, or a singleton chare's id (cksingleton.h)
         UInt forAnyPe;  ///< NewChareMsg: any PE may take it. ForChareMsg: the sender wants a location notice
-        int  bype;      ///< FillVidMsg: the PE the chare is on
+        int  bype;      ///< NewChareMsg: the creator's PE. FillVidMsg: getNoticePe
       } chare;
       struct s_group {         // NodeBocInitMsg, BocInitMsg, ForNodeBocMsg, ForBocMsg, ArrayBcastMsg, ArrayBcastFwdMsg
         CkGroupID g;           ///< GroupID
@@ -362,6 +362,9 @@ public:
     }
     bool   wantsLocation(void) const { CkAssert(getMsgtype()==ForChareMsg); return type.chare.forAnyPe; }
     void   setWantsLocation(bool f) { CkAssert(getMsgtype()==ForChareMsg); type.chare.forAnyPe = f; }
+    int    getByPe(void) const { CkAssert(getMsgtype()==NewChareMsg); return type.chare.bype; }
+    void   setByPe(int pe) { CkAssert(getMsgtype()==NewChareMsg); type.chare.bype = pe; }
+    /// The PE the chare is on; -(pe + 1) in the home's answer to a sender
     int    getNoticePe(void) const { CkAssert(getMsgtype()==FillVidMsg); return type.chare.bype; }
     void   setNoticePe(int pe) {
       CkAssert(getMsgtype()==FillVidMsg || getMsgtype()==DeleteVidMsg);
