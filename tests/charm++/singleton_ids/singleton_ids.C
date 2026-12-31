@@ -28,6 +28,8 @@
 //   ./singleton_ids +pN -late -mixed     the same for phase 7's class
 //   ./singleton_ids +pN -deadheld        a death notice while the home still holds
 //                                        a message for the chare: the same abort
+//   ./singleton_ids +pN -depgone         creates a chare that depends on a group
+//                                        that was destroyed: must abort (P85)
 //   ./singleton_ids +pN -badhandle <pe>  a send through a handle without an id
 //                                        that names this PE: must abort
 #include "singleton_ids.decl.h"
@@ -58,7 +60,8 @@ static envelope *notice(int type, CmiUInt8 id) {
 class Main : public CBase_Main {
   int phase = -1, churn = 20, batch = 0;
   int answers = 0, owns = 0;
-  bool late = false, own = false, mixed = false, sentLate = false;
+  bool late = false, own = false, mixed = false, sentLate = false, depGone = false;
+  CProxy_Dep dep;
   CProxy_Target target, ownHandle;
   CProxy_Mixed mixedChare;
   CProxy_Both both;
@@ -77,6 +80,7 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[i], "-late")) late = true;
       else if (!strcmp(m->argv[i], "-own")) own = true;
       else if (!strcmp(m->argv[i], "-mixed")) mixed = true;
+      else if (!strcmp(m->argv[i], "-depgone")) depGone = true;
       else if (!strcmp(m->argv[i], "-deadheld")) {
         const CmiUInt8 id = CkSingletonReserve();
         CkChareID c;
@@ -109,6 +113,22 @@ class Main : public CBase_Main {
         target.hit(0);  // its last
       }
     }
+    if (depGone) {
+      phase = 100;
+      sentLate = true;
+      dep = CProxy_Dep::ckNew();
+    }
+    CkStartQD(CkCallback(depGone ? CkIndex_Main::destroyDep() : CkIndex_Main::next(), thisProxy));
+  }
+
+  void destroyDep() {
+    dep.die();
+    CkStartQD(CkCallback(CkIndex_Main::createWithDep(), thisProxy));
+  }
+  void createWithDep() {
+    CkEntryOptions opts;
+    opts.setGroupDepID(dep.ckGetGroupID());
+    CProxy_Target::ckNew(1, CkNumPes() - 1, &opts);
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
   }
 
@@ -361,6 +381,12 @@ class Target : public CBase_Target {
     if (--left == 0) delete this;
   }
   void pingBack(int from) { mgr[from].pong(); }
+  void die() { delete this; }
+};
+
+class Dep : public CBase_Dep {
+ public:
+  Dep() {}
   void die() { delete this; }
 };
 

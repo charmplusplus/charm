@@ -39,6 +39,8 @@ mainmodule singleton_ids {
     entry void burstDone();
     entry void mixedCreated();
     entry void bothCreated();
+    entry void destroyDep();
+    entry void createWithDep();
     entry void checked(CkReductionMsg *m);   // the table of each PE
     entry void counted(CkReductionMsg *m);   // what homes wait for
     entry void idOf(CProxy_Target p, int pe);
@@ -47,6 +49,8 @@ mainmodule singleton_ids {
     entry void learned(int notices);
     entry void inPlace();
   };
+
+  group Dep { entry Dep(); entry void die(); };              // -depgone
 
   group Mgr {
     entry Mgr();

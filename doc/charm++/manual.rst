@@ -4649,6 +4649,9 @@ right after ``ckNew`` returns.
    // The last argument to `ckNew' is the `CkEntryOptions' object from above
    CkGroupID groupBID = CProxy_GroupB::ckNew(parameters2, opts);
 
+A chare can be created with such a dependence too. If the group is destroyed
+before the chare has been created, the program aborts.
+
 Note that there can be several instances of each group type. In such a
 case, each instance has a unique group identifier, and its own set of
 branches.
