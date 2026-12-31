@@ -15649,10 +15649,9 @@ processes that wait. A request whose target is the number of PEs kept plus
   messages are lost. A PE that joins compares some indices of each array
   and aborts the job when it finds a difference.
 - A process that joins must be built from the same Charm++ commit, with the
-  same build options, as the same program: one that differs aborts when it
-  receives the readonlies, with a message that names the difference, and
-  that abort ends the whole job (next item). A
-  request that adds PEs after a CkDyn late registration is refused.
+  same build options, as the same program, and must have the job's
+  ``LCI_ATTR_PACKET_SIZE``. One that differs does not join: it prints the
+  difference and ends, and the job goes on. A request that adds PEs after a CkDyn late registration is refused.
 - When a process aborts, is killed or crashes, the whole job ends: the processes
   that were started with it as in any job, and all others through the
   coordinator. The message of an abort in process 0 or in a process that joined is

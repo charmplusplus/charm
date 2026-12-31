@@ -2,7 +2,8 @@
 # expand.sh <procs> <joining> <program> <args>: runs the job in <procs> processes
 # and starts <joining> processes that join it, each with TESTRUN (bin/testrun of
 # the build), all with the charm_coordinator that it starts first. If JOIN_ARGS is
-# set, the joining processes get it instead of <args>. A process that aborts ends the
+# set, the joining processes get it instead of <args>; JOIN_PROG is their program,
+# <program> by default. A process that aborts ends the
 # whole job; a joining one that the job refuses is waited for in vain, so this script
 # ends the job then. With REFUSED=1 the job must end without
 # taking them in.
@@ -25,7 +26,7 @@ host=127.0.0.1
 [ -z "$TESTRUN_LAUNCHER" ] || host=$(hostname)
 at="+coordinator $host:$port"
 prog=$1
-joinargs="$prog ${JOIN_ARGS:-$(shift; echo "$@")}"
+joinargs="${JOIN_PROG:-$prog} ${JOIN_ARGS:-$(shift; echo "$@")}"
 
 killtree() {
   for c in $(pgrep -P $1); do killtree $c; done

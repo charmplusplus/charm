@@ -640,15 +640,24 @@ static CmiUInt8 registrationHash()
   return h;
 }
 
-// A restart refuses another build's checkpoint, and a process joining at a
-// rescale refuses the job's state (ckrescale.C), before reading anything else.
-static void refuseBuild(const std::string& restart, const std::string& join)
+// The build identity as text, one item a line. A process that joins at a rescale
+// is refused before its admission if its text is not the job's
+// (CmiRescaleSetIdentity), so no process of another build unpacks PE 0's state.
+std::string _ckBuildIdentity()
 {
-  if (_ckRescaleJoining())
-    CkAbort("This process cannot join the job: %s. Start it with the job's program"
-            " and Charm++ build.\n", join.c_str());
+  std::string s = std::string("Charm++ ") + CmiCommitID + "\n";
+  for (const auto& o : layoutOptions())
+    s += std::string(o.first) + " " + std::to_string(o.second) + "\n";
+  char hash[17];
+  snprintf(hash, sizeof(hash), "%016llx", (unsigned long long)registrationHash());
+  return s + "program with registrations " + hash + "\n";
+}
+
+// A restart refuses another build's checkpoint before reading anything else.
+static void refuseBuild(const std::string& why)
+{
   CkAbort("%s. Restart with the program and Charm++ build that wrote the"
-          " checkpoint.\n", restart.c_str());
+          " checkpoint.\n", why.c_str());
 }
 
 static std::string describeOptions(const std::vector<int>& theirs, const std::vector<int>& ours,
@@ -672,15 +681,12 @@ static void pupBuildIdentity(PUP::er& p)
   p | marker;
   if (p.isUnpacking() && marker != IDENTITY_MARKER)
     refuseBuild("Checkpoint was written by another Charm++ build (one that did not record"
-                " its build); this build cannot restore it",
-                "the job runs another Charm++ build (one that did not record its build)");
+                " its build); this build cannot restore it");
   std::string commit = CmiCommitID;
   p | commit;
   if (p.isUnpacking() && commit != CmiCommitID)
     refuseBuild(std::string("Checkpoint was written by Charm++ ") + commit +
-                    "; this program uses Charm++ " + CmiCommitID,
-                std::string("it was built from Charm++ ") + CmiCommitID +
-                    ", the job from Charm++ " + commit);
+                "; this program uses Charm++ " + CmiCommitID);
   const std::vector<std::pair<const char*, int>> named = layoutOptions();
   std::vector<int> ours;
   for (const auto& o : named) ours.push_back(o.second);
@@ -691,9 +697,7 @@ static void pupBuildIdentity(PUP::er& p)
     const std::string d = describeOptions(options, ours, named);
     refuseBuild("Checkpoint was written by Charm++ " + commit + " built with different options"
                     " (error checking or another option that changes the checkpoint layout: " +
-                    d + ")",
-                "it was built with different options than the job (error checking or another"
-                " option that changes the checkpoint layout: " + d + ")");
+                    d + ")");
   }
   const CmiUInt8 current = registrationHash();
   CmiUInt8 hash = current;
@@ -702,8 +706,7 @@ static void pupBuildIdentity(PUP::er& p)
     refuseBuild("Checkpoint was written with the same Charm++ commit (" + commit +
                     ") and options, but the program's entry methods, chares, messages,"
                     " readonlies or reducers differ from this program's, or classes were"
-                    " registered after start-up (CkDyn late registration)",
-                "it was built from a different program than the job (Charm++ " + commit + ")");
+                    " registered after start-up (CkDyn late registration)");
 }
 
 // The readonlies, the element id layout and the readonly messages.
