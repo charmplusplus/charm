@@ -2004,6 +2004,13 @@ std::vector<CkReduction::reducerStruct>& CkReduction::reducerTable()
   return table;
 }
 
+std::vector<const char*> CkReduction::reducerNames()
+{
+  std::vector<const char*> names;
+  for (const reducerStruct& r : reducerTable()) names.push_back(r.name);
+  return names;
+}
+
 /********** Code added by Sayantan *********************/
 /** Locking is a big problem in the nodegroup code for smp.
  So a few assumptions have had to be made. There is one lock

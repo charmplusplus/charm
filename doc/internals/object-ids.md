@@ -237,9 +237,15 @@ The order of the `managers` map differs between the writing PE and the
 restoring PE when bound arrays were created from several PEs at once, and
 restoring on fewer PEs reads one PE's records in another's order. Only builds
 before 9.0.0-beta1 wrote records without the -2 marker (one chare type per
-manager, in map order), and the restart refuses such a checkpoint at the layout
-record ("OBJ3", `ck::objid::pupLayout`, read from RO.dat by `CkRestartMain`
-before any group or array data); a record without the marker aborts.
+manager, in map order), and the restart refuses such a checkpoint at the build
+identity that starts RO.dat and every `CkPupROData` (`pupBuildIdentity` in
+ckcheckpoint.C): the marker "OBJ4", `CmiCommitID`, the build options that change
+the layout (the id field widths among them) and an FNV-1a hash of the entry,
+chare, message, readonly and reducer tables. A file that does not start with the
+marker, and one whose commit, options or hash differ, aborts before anything
+else is read (`+checkpoint_test_other_build` changes the hash, for the test).
+The layout record (`ck::objid::pupLayout`) follows the readonlies, before any
+group or array data.
 In-memory checkpoints, including the on-disk copy kept by
 `CkDiskCheckPTInfo`, use the same code and so the same layout; the out-of-core
 swap file pups each element directly and does not reach it.

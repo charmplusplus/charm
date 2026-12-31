@@ -10272,6 +10272,22 @@ restarting the old checkpoint on a different number of physical
 processors. This provides the flexibility to expand or shrink your
 application when the availability of computing resources changes.
 
+A checkpoint restarts only with the program and the Charm++ build that
+wrote it. The checkpoint starts with the Charm++ commit, the build
+options that change its layout (error checking, for example) and a hash
+of what the program registered (entry methods; chares with their sizes,
+kinds and array dimensions; messages with their sizes; readonlies and
+reducers). A restart that differs in any of them aborts before it reads
+anything else, with a message that names the difference; restart with
+the program and Charm++ build that wrote the checkpoint. A program
+relinked with another set of ``-module`` or ``-tracemode`` options is a
+different program. Not compared, and so not refused: a ``pup`` method
+that changes what it packs without changing the size of its class, and
+the code of an AMPI program, which registers nothing of its own. The
+commit is the one recorded when the Charm++ build was last configured,
+which a ``make`` in the build directory does not always repeat: after
+pulling new commits, build again with ``./build ... --force``.
+
 Migratable threads (AMPI ranks, TCharm threads and threaded entry
 methods whose stacks Isomalloc manages) are restored at the addresses
 they had when the checkpoint was written, and the restart checks that
@@ -15402,6 +15418,11 @@ processes that wait. A request whose target is the number of PEs kept plus
   Without the override the PEs can disagree about where elements are, and
   messages are lost. A PE that joins compares some indices of each array
   and aborts the job when it finds a difference.
+- A process that joins must be built from the same Charm++ commit, with the
+  same build options, as the same program: one that differs aborts when it
+  receives the readonlies, with a message that names the difference, and
+  that abort ends the whole job (next item). A
+  request that adds PEs after a CkDyn late registration is refused.
 - When a process aborts, is killed or crashes, the whole job ends: the processes
   that were started with it as in any job, and all others through the
   coordinator. The message of an abort in process 0 or in a process that joined is
