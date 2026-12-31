@@ -11767,8 +11767,13 @@ sender as an entry method parameter. The sender keeps its copy (for example
 (it looks up the receiver's buffer and how to reach it); ``attach`` does that
 at once instead, for example in the sender's ``ckJustMigrated``, so that its
 first put after a migration does not wait for the lookup. Until the answer to
-a lookup comes, the attach's or a put's, the sending element does not migrate:
-a migration asked meanwhile waits for it. The lookup is a message to the
+a lookup comes, the attach's or a put's, the sending element does not migrate
+(unless the lookup was made in ``ckAboutToMigrate``, below): a migration asked
+meanwhile waits for it. ``attach`` and ``CkPut`` hold the element in its
+``ckJustMigrated`` and ``ResumeFromSync`` as they do in an entry method. Make
+no channel call (construct, put, attach, release, destroy) in
+``ckAboutToMigrate``: it runs after the runtime system has checked the
+element's migration holds, so nothing waits for that work. The lookup is a message to the
 receiving element, so do not attach or put after that element is deleted: no
 answer comes, and the sender stays where it is. A channel has one sender: a second array element that
 attaches while the first one's puts may still follow aborts, naming both

@@ -3,9 +3,12 @@
 #
 # Three processes of two PEs, so that PE 2 can spin while PE 3, in the same
 # process, ends the spin; see chanattach.C for the scenario. Every run must
-# print "[chanattach] PASS"; without the hold it fails with a message naming
-# M132, and a run whose request did not wait on the spinning PE fails with
-# "did not reach the case". The processes may see one GPU each or all of them.
+# print "[chanattach] PASS". Without the hold f[0] migrates with its attach
+# unanswered, and the destruction of the copy it leaves on its old PE stops
+# the run at retire()'s check ("... and a lookup unanswered"); variant 2 fails
+# earlier, at its check of the element's holds, naming M132. A run whose
+# request did not wait on the spinning PE fails with "did not reach the
+# case". The processes may see one GPU each or all of them.
 #
 # CHARM_DIR defaults to ../../../.., the Charm++ build root when this
 # directory is reached through the build tree; from the source tree spell it

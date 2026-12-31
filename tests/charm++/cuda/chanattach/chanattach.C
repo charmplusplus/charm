@@ -13,11 +13,13 @@
 //     (HELD) and finds the move deferred (pendingMigrateTo 4): the main chare
 //     has PE 3 end the spin, PE 2 forwards the request, its answer releases
 //     the hold, and f[0] migrates to PE 4 and puts 2. Without the hold f[0] is
-//     packed with its attach unanswered, where() runs on PE 4 (MOVED), and the
-//     run fails. It goes on to show what the hold prevents: put 2 completes
-//     from PE 4 while the first request still waits on PE 2, the spin then
-//     ends, and the receiver handles that request last and takes the copy
-//     that left for the current sender.
+//     packed with its attach unanswered, and the destruction of the copy it
+//     leaves on PE 0 stops the run at retire()'s check (a sender's copy
+//     destroyed with a lookup unanswered). Were that check not there, where()
+//     would run on PE 4 (MOVED) and the run would fail after showing what the
+//     hold prevents: put 2 completes from PE 4 while the first request still
+//     waits on PE 2, the spin then ends, and the receiver handles that request
+//     last and takes the copy that left for the current sender.
 //  4. Puts 3 and 4 must complete (-variant 1: the receiver first migrates
 //     once more, to PE 5). Every put's data is checked on arrival.
 //

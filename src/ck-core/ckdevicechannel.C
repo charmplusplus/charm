@@ -43,8 +43,9 @@ static bool deviceChannelDebug() {
 }
 
 // The element whose entry method is running, or that the runtime is calling
-// (ckJustMigrated, ResumeFromSync: CkPersistentScope), or NULL (a group, the
-// main chare, a Converse handler).
+// under a CkPersistentScope (its ckJustMigrated, ResumeFromSync,
+// ckAboutToMigrate, ckJustRestored, its pup at a migration, its deletion), or
+// NULL (a group, the main chare, a Converse handler).
 static CkLocRec* chanActiveRec() {
   Chare* obj = CkPostCurrentObject();
   return (obj && obj->ckInitialized) ? obj->getCkLocRec() : NULL;
@@ -1872,9 +1873,11 @@ const CkChannelEvent* CkChannel::event(CkDataMsg* m) {
 // One sender per channel. A resolve from another element while the current
 // sender's resolution is open would take the credits and the closings from
 // it, and both would write the buffer: refused. A resolve from the same
-// element (its copy moved, or it holds a second copy) replaces the resolution,
-// and so does any resolve once the current one is closed. An element is
-// (location manager, id); a sender outside an array element is not checked.
+// element (its copy migrated with it) replaces the resolution, and so does any
+// resolve once the current one is closed. A second copy in the same element
+// breaks the manual's "send a channel to its sender once" and is not detected
+// here. An element is (location manager, id); a sender outside an array
+// element is not checked.
 void CkChannel::checkOneSender(int pe, int mgr, CmiUInt8 elem) const {
   if (!sender_known || sender_closed || mgr == 0 || sender_mgr == 0) return;
   if (mgr == sender_mgr && elem == sender_elem) return;
@@ -2214,9 +2217,9 @@ CkDeviceStatus CkChannel::put(const void* src, size_t bytes, hapiStream_t stream
   // done, queued or not: the element does not migrate with a put of its
   // buffers in flight or waiting.
   if (sender_rec) sender_rec->noteMigrationHold(CkMigrationHoldKind::DeviceChannel);
-  // The balancers' communication edge, recorded here while the sending element
-  // is the running object: a put issued later from a credit or resolve handler
-  // would be charged to whatever object runs then.
+  // The balancers' communication edge, recorded at the put, not when a credit or
+  // resolve handler issues it later. LBDatabase::Send takes the source from the
+  // running object, so a put in ckJustMigrated or ResumeFromSync is charged to the PE.
   deviceChannelRecordSend(sender_rec, bytes, dst.pe, owner_known, owner_mgr, owner_id);
   if (deviceChannelDebug())
     CmiPrintf("[CHAN-PUT %d] channel %llx token %llx: put tag %llu: resolved %d resolving %d closed_epoch %llu credits %d staged %d pending %d\n",

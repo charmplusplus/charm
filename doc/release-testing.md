@@ -126,7 +126,15 @@ which needs one process; `-G` has a staged put's DONE reach the sender
 before the previous put's credit, with a put queued in between that the credit
 must not issue), and in the last two `-Z` and
 `-Z -m 2` (a zero-byte put read by the receiver): these order every step and
-reach the untaken-put cases without the random order.
+reach the untaken-put cases without the random order. In the first two
+layouts also run `chantest +pe 2 -W` (a sender replaces its idle copy with
+another channel and puts through it; it must pass) and `make test-abort` (on
+Delta with `TESTRUN_LAUNCHER="srun --mpi=pmix -N 1 --gres=gpu:2"`, and again
+with `TESTRUN_PROCS=2` added), whose `-R` (a channel
+sent again and assigned over a sender's copy that has put) and `-D` (a
+sender's copy assigned over with a put not done) must abort with the messages
+of `ABORT_R` and `ABORT_D` in chantest's Makefile; `-n` and `-o` are counted as
+skipped with two processes.
 
 Then `make` in `tests/charm++/cuda/chanattach` of the build directory and run
 `chanattach +pe 6` with `-variant 0`, `1`, `2` and `3` three times each in

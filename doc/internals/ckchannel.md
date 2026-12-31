@@ -526,8 +526,18 @@ put's source is done: `onSrcDone` for a direct or pulled put, the DONE of a
 staged put. So a sending element does not migrate with a put in flight or
 unread. A resolve request holds it too, until its answer (Resolution, above).
 The sending element is the running object, or the element the runtime is
-calling in `ckJustMigrated` or `ResumeFromSync` (`chanActiveRec`, through
-`CkPostCurrentObject`). Its copy travels by pup and arrives unresolved with no token; the next
+calling under a `CkPersistentScope` (`chanActiveRec`, through
+`CkPostCurrentObject`): `callMethodWhileHere` opens one for `ckJustMigrated`
+(and the listeners' and missed broadcasts' calls), `ckResumeFromSync` for
+`ResumeFromSync`, `callMethod` for `ckAboutToMigrate`, `ckJustRestored` and
+`ckDestroy`, and the scope is also open in the element's pup at a migration and
+in its deletion by `ckDestroyLater` or an array's destroy. `ckAboutToMigrate`
+runs after `emigrate` has checked the migration holds, so a hold taken there
+holds nothing (the manual says to make no channel call there). `put()` records
+the put's communication edge (`deviceChannelRecordSend`), but `LBDatabase::Send`
+takes the source from the running object, so a put in `ckJustMigrated` or
+`ResumeFromSync` records the edge from the PE. The sending element's copy
+travels by pup and arrives unresolved with no token; the next
 put or `attach` resolves. The copy keeps `direct_issued`: a direct put's source
 is done once its bytes are in the receiver's buffer, so the element may migrate
 before the receiver takes the put, and the reply's `taken_seq` (as of the
@@ -813,9 +823,11 @@ request waits on PE 2; it then calls `migrateMe` and sends itself a message,
 queued behind the migration. With the hold the message runs on the old PE with
 the migration deferred (`pendingMigrateTo`), and the main chare ends the spin;
 the answer releases the hold, the sender migrates, and puts 2 to 4 must
-complete with their data checked. Without the hold the message runs on the new
-PE and the run fails, naming the cell; a run whose request did not wait on PE
-2 aborts with "did not reach the case" instead. `-variant 1`: the receiver
+complete with their data checked. Without the hold the sender is packed with
+its attach unanswered, and the destruction of the copy it leaves on its old PE
+stops the run at `retire()`'s check (a lookup unanswered); `-variant 2` fails
+earlier, at its check of the element's holds, naming the cell. A run whose
+request did not wait on PE 2 aborts with "did not reach the case" instead. `-variant 1`: the receiver
 migrates once more before put 3. `-variant 2`: the sender attaches in its
 `ckJustMigrated`, which must raise its migration holds. `-variant 3`: the
 receiver destroys its channel after migrating, so the answer is the NOACK
@@ -841,7 +853,9 @@ process (tier 0), two processes on one host seeing both GPUs (tier 1), two
 processes on one host each seeing only its own GPU (tier 2, with staged puts
 read through the registration request), and two hosts with one process each
 (tier 2 between hosts). Run 6 also runs `chanattach` with `-variant 0` to `3`
-three times each, in three processes on one node.
+three times each, in three processes on one node; `chantest -W` and `make
+test-abort` (`-R` and `-D` among its expected aborts) in one process and in two;
+and `chanrestart`'s two runs in one process and in two.
 
 ## Where in the source
 
