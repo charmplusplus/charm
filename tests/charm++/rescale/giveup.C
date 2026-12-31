@@ -15,6 +15,8 @@
  *   refused   as nostep, with a request that is refused at once.
  *   step      the step refuses the request: the program has a section of a group.
  *             The restarted run has none, and removes its last PE.
+ *   join      as nostep. The restarted run adds a process that waits to join
+ *             (run it with expand.sh).
  *   second    a request without a give-up time removes the last PE; then as nostep.
  *   middle    as second, but the PE removed is PE 1, so the PEs after it are
  *             renumbered (4 or more PEs).
@@ -98,7 +100,7 @@ class Main : public CBase_Main {
     mainProxy = thisProxy;
     startPes = CkNumPes();
     withhold = mode == "postponed";
-    if (mode == "nostep" || mode == "refused" || mode == "other") stepEvery = 0;
+    if (mode == "nostep" || mode == "join" || mode == "refused" || mode == "other") stepEvery = 0;
     if (holds()) stepEvery = 1;
     if (mode == "inpoint") CcdCallOnConditionKeep(CcdSCHEDLOOP, passTime, this);
     cells = CProxy_Cell::ckNew(CELLS);
@@ -210,8 +212,13 @@ class Main : public CBase_Main {
     const CmiInt8 want = (CmiInt8)it * CELLS + CELLS * (CELLS - 1) / 2;
     if (s != want)
       CkAbort("giveup: iteration %d: sum %lld, expected %lld\n", it, (long long)s, (long long)want);
-    if (restarted && it >= last && (mode != "step" || outcome != 0)) {
-      if (mode == "step" && CkNumPes() != startPes - 1) CkAbort("giveup: %d PEs\n", CkNumPes());
+    if (restarted && mode == "join" && requests == 0) {
+      last = it + 4;
+      if (CkRescaleWaiting() > 0) request(CkNumPes() + 1, {}, 0);
+    }
+    const int change = mode == "step" ? -1 : mode == "join" ? 1 : 0;
+    if (restarted && it >= last && (change == 0 || outcome != 0)) {
+      if (change != 0 && CkNumPes() != startPes + change) CkAbort("giveup: %d PEs\n", CkNumPes());
       CkPrintf("giveup: PASSED after the restart, %d PEs\n", CkNumPes());
       CkExit();
       return;

@@ -211,6 +211,18 @@ define expands
 	rm -f shrink.out
 endef
 
+# As expands, with giveup: prints $(4).
+define expands_giveup
+	@LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./giveup $(3) $(TESTOPTS) > giveup.out 2>&1; rc=$$?; \
+	cat giveup.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "giveup $(3) in $(1) processes and $(2) that join: exit $$rc"; exit 1; \
+	elif ! grep -q "$(4)" giveup.out; then \
+	  echo "giveup $(3) in $(1) processes and $(2) that join: '$(4)' missing"; exit 1; \
+	fi
+	rm -f giveup.out
+endef
+
 # As expands, but exits with a nonzero status and prints $(4).
 define expandaborts
 	@LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
@@ -329,6 +341,7 @@ CKPT_IN_STEP = a disk checkpoint is in progress .* found at the step \[combo P76
 CKPT_AT_POINT = a disk checkpoint is in progress .* found at the rescale point \[combo P76\]
 # started after PE 0 has made its counts for the step, perhaps before the others have
 CKPT_LATE = a disk checkpoint is in progress .* found at the .* \[combo P76\]
+OTHER_ARGS = started with other arguments than the job
 EXPAND_OPTS = +balancer GreedyRefineCentralLB
 SHRINK_OPTS = +rescalable $(EXPAND_OPTS)
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
@@ -539,10 +552,14 @@ endif
 	$(call expands,1,1,:1 $(EXPAND_OPTS),2)
 	$(call expands,3,1,1:1 $(EXPAND_OPTS),3)
 	$(call expands,3,1,-reuse :1 $(EXPAND_OPTS),4)
-	@# a job restarted from a checkpoint: the process that joins ignores +restart
-	$(call expands,1,1,:1 $(EXPAND_OPTS),2,JOIN_ARGS="+restart no-such-dir")
-	@# the process that joins has the option and the job does not: the job's holds
-	$(call expands,2,1,:1 $(EXPAND_OPTS),3,JOIN_ARGS=+region_messages)
+	@# a process that joins runs under the job's options, not its own
+	$(call expands,2,1,:1 $(EXPAND_OPTS) +region_messages,3,JOIN_ARGS=-other,$(OTHER_ARGS))
+	$(call expands,2,1,:1 $(EXPAND_OPTS),3,JOIN_ARGS=+region_messages,$(OTHER_ARGS))
+	@# a job restarted from a checkpoint, whose arguments contain +restart
+	@rm -rf giveup.ckpt
+	$(call gives_up,2,join giveup.ckpt,giveup: checkpoint written$(COMMA) 2 PEs)
+	$(call expands_giveup,2,1,+restart giveup.ckpt $(EXPAND_OPTS),giveup: PASSED after the restart$(COMMA) 3 PEs)
+	@rm -rf giveup.ckpt
 	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
 	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)

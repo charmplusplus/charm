@@ -30,6 +30,11 @@ Changes on the 'recharm' branch for the release after 9.0.
   counters, and on a restart from a checkpoint taken in asynchronous
   mode.
 
+- A process that joins a running job (+newcomer) runs with the job's
+  arguments and options, which it gets from charm_coordinator, not with
+  those of its own command line. Only +pe, +p, +ppn, +pemap and
+  +setcpuaffinity are its own.
+
 ================================================================================
 What's new in Charm++ 9.0.0-beta2
 ================================================================================
