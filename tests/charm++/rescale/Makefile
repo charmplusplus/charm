@@ -211,6 +211,8 @@ define expandaborts
 	  cat shrink.out; echo "shrink $(3) in $(1) processes and $(2) that join: expected a nonzero exit"; exit 1; \
 	elif ! grep -q "$(4)" shrink.out; then \
 	  cat shrink.out; echo "shrink $(3) in $(1) processes and $(2) that join: abort message missing"; exit 1; \
+	elif grep -q "did not end with the job" shrink.out; then \
+	  cat shrink.out; exit 1; \
 	else \
 	  echo "shrink $(3) in $(1) processes and $(2) that join aborted as expected (exit $$rc)"; \
 	fi

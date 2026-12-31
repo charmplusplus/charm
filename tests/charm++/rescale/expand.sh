@@ -29,6 +29,20 @@ killtree() {
   kill $1 2>/dev/null
 }
 
+# Whether process $1 ends within 30 s. One that does not is killed: it should
+# have ended with the job.
+endsoon() {
+  n=0
+  while [ $n -lt 300 ]; do
+    case "$(ps -o stat= -p $1)" in ''|*Z*) return 0 ;; esac
+    sleep 0.1
+    n=$((n + 1))
+  done
+  echo "expand.sh: $2 did not end with the job"
+  killtree $1
+  return 1
+}
+
 TESTRUN_PROCS=$procs $run "$@" +p$procs +rescalable $at &
 job=$!
 pids=
@@ -44,6 +58,7 @@ while [ $i -lt $joining ]; do
     else
       ! grep -q "this process did not join" "$dir/join$i" || { rc=1; killtree $job; }
     fi
+    [ $rc -eq 0 ] || endsoon $job "the job, a joining process of which failed,"
     exit $rc
   ) &
   pids="$pids $!"
@@ -52,6 +67,7 @@ done
 wait $job
 status=$?
 for p in $pids; do
+  [ $status -eq 0 ] || endsoon $p "a joining process"
   wait $p || { echo "expand.sh: a process that joined failed"; [ $status -ne 0 ] || status=1; }
 done
 exit $status
