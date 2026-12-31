@@ -11943,13 +11943,14 @@ after a restart, construct and exchange it again.
 
 Send a channel to its sender once: after either end migrates, the sender looks
 the receiver up again by itself. The same channel assigned again over a sender's
-copy that has put aborts. Keep a sender's copy until it is idle: every put's
-done callback has run and its lookup of the receiver (the attach's or a put's)
-is answered. Assigning over the copy, deleting it, erasing it from a container,
+copy that has put, or whose lookup of the receiver (the attach's or a put's) is
+not answered yet, aborts. Keep a sender's copy until every put's done callback
+has run. Assigning over the copy, deleting it, erasing it from a container,
 deleting the element that holds it, or letting an entry method's parameter
 that was put through go out of scope before then aborts; put through a copy
-you keep (``peer = ch;``). Replacing an idle copy with another channel is
-allowed.
+you keep (``peer = ch;``). Once every done callback has run, replacing the
+copy with another channel or deleting it is allowed, also while its lookup is
+out.
 
 With ``CHARM_DEBUG_CHANNEL`` set, each protocol event prints one line. Without
 it, a PE that handles no channel event for 20 seconds while a channel waits on

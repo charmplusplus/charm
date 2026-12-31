@@ -281,8 +281,9 @@ an element that attached, or whose staged put was read, and that then
 migrated made a second request from its new PE; if the receiver handled the
 first one last, `replyResolve` made the copy that had left the current
 sender, so credits and closings went to a token nobody held. A copy assigned
-over or destroyed with a lookup unanswered aborts in `retire()` (outside exit;
-"Copies and `takeOver`"), and a copy unpacked from a pup starts with neither. A request to a receiving element that
+over or destroyed with a lookup unanswered releases the hold in `retire()`,
+and the late answer finds no copy ("Copies and `takeOver`"); a copy unpacked
+from a pup starts with no request and no hold. A request to a receiving element that
 was deleted is buffered by the location manager and never answered, so the
 sender keeps the hold (the manual's rule against messages to a deleted element
 covers it).
@@ -561,20 +562,32 @@ that was not destroyed that is not a teardown (see Teardown).
 
 Two rules for a sender's copy are checked here. `operator=` aborts when the
 same channel is assigned again over a copy that has put and the source is
-behind it (`o.send_seq < send_seq`): the copy's numbering would restart at 1
-while the receiver counts on from its last take (a put written over one not
-taken, or a staged put never read). `retire()`, which assignment and the
-destructor share, aborts for a sender's copy that is not idle, outside the
-exit sequence: a direct or pulled put not done (`in_flight`), a queued put
-(`pending`) or a lookup unanswered (`unanswered`). Such a put's migration hold
-is released through the copy's token, which `retire()` erases, so the element
-would never migrate again and the put's done callback never run; and a lookup
-the receiver handled last would make the gone copy its current sender. A
-staged put does not count: its done callback runs when its staging copy
-completes, and its hold and staging buffer are found by element id and
-`(token, seq)` in `device_channel_staged`, not through the copy. So a copy
-that passes holds no request hold, and an answer finds no sender copy only
-during exit. A copy moved from by `takeOver` holds nothing and passes.
+behind it (`o.send_seq < send_seq`), or over a copy with a lookup out
+(`unanswered`): the copy's numbering would restart at 1 while the receiver
+counts on from its last take (a put written over one not taken, or a staged
+put never read), and the receiver could handle the old lookup after the new
+copy's and take the gone copy for its current sender. `retire()`, which
+assignment and the destructor share, aborts for a sender's copy with a put not
+done, outside the exit sequence: a direct or pulled put not done (`in_flight`)
+or a queued put (`pending`). Such a put's migration hold is released through
+the copy's token, which `retire()` erases, so the element would never migrate
+again and the put's done callback never run. A staged put does not count: its
+done callback runs when its staging copy completes, and its hold and staging
+buffer are found by element id and `(token, seq)` in `device_channel_staged`,
+not through the copy. A lookup still out does not count either: `retire()`
+releases its request hold (`releaseRequestHold`, the record found by the
+holder's id). From the destructor of an element being deleted the record is
+still in the location manager's table (it leaves in `~CkMigratable`, after the
+members), and a deferred migration that the last release lets go is posted as
+a message (`noteMigrationRelease`), which finds no record of that life once
+the element is gone. The late answer finds no copy for the token and is dropped
+(`device_channel_resolved_bridge`), as are credits to it, and a closing to it
+is acknowledged by the handler: the receiver holds the gone token as its
+sender, as after an idle resolved copy is discarded, until a copy resolves
+again. The same channel received again after the copy was cleared (`peer =
+CkChannel(); peer = ch;`) is not detected; it breaks the rule, and with the
+old lookup out the receiver could take the gone token for its sender. A copy
+moved from by `takeOver` holds nothing and passes.
 
 ## Teardown: `destroy(cb)`
 
@@ -823,18 +836,21 @@ request waits on PE 2; it then calls `migrateMe` and sends itself a message,
 queued behind the migration. With the hold the message runs on the old PE with
 the migration deferred (`pendingMigrateTo`), and the main chare ends the spin;
 the answer releases the hold, the sender migrates, and puts 2 to 4 must
-complete with their data checked. Without the hold the sender is packed with
-its attach unanswered, and the destruction of the copy it leaves on its old PE
-stops the run at `retire()`'s check (a lookup unanswered); `-variant 2` fails
-earlier, at its check of the element's holds, naming the cell. A run whose
-request did not wait on PE 2 aborts with "did not reach the case" instead. `-variant 1`: the receiver
+complete with their data checked. Without the hold the message runs on the new
+PE and the run fails, naming the cell (`-variant 2` at its check of the
+element's holds); a run whose request did not wait on PE 2 aborts with "did
+not reach the case" instead. `-variant 1`: the receiver
 migrates once more before put 3. `-variant 2`: the sender attaches in its
 `ckJustMigrated`, which must raise its migration holds. `-variant 3`: the
 receiver destroys its channel after migrating, so the answer is the NOACK
 closing, which must release the hold; the sender lands with `isDestroyed()`.
-An answer finds no sender copy (`device_channel_resolved_bridge` drops it)
-only during exit, since a copy with a lookup unanswered cannot be assigned over
-or destroyed ("Copies and `takeOver`"). `chantest -G` reports whether put 4 was queued, and
+`-variant 4`: the sender's put 2 is staged (its copy was closed) while its
+lookup waits on PE 2, and in the put's done callback the sender assigns an
+empty `CkChannel()` over its copy, which must not abort and must release the
+lookup's hold: the receiver reads put 2, its answer is dropped, and the sender
+must then migrate. `-variant 5`: the same, but in the done callback the sender
+calls `migrateMe`, which waits for the hold, and a message queued behind it
+deletes the element; put 2 must still be read and verified. `chantest -G` reports whether put 4 was queued, and
 says it did not reach the case when put 3's DONE was handled after put 4 was
 made (possible under `+randomized_msgq`).
 
@@ -852,7 +868,7 @@ the reset of `send_seq` at a checkpoint's unpack, run 2 aborts in `operator=`.
 process (tier 0), two processes on one host seeing both GPUs (tier 1), two
 processes on one host each seeing only its own GPU (tier 2, with staged puts
 read through the registration request), and two hosts with one process each
-(tier 2 between hosts). Run 6 also runs `chanattach` with `-variant 0` to `3`
+(tier 2 between hosts). Run 6 also runs `chanattach` with `-variant 0` to `5`
 three times each, in three processes on one node; `chantest -W` and `make
 test-abort` (`-R` and `-D` among its expected aborts) in one process and in two;
 and `chanrestart`'s two runs in one process and in two.

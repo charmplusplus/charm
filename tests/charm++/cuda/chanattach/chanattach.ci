@@ -26,6 +26,9 @@ mainmodule chanattach {
     entry void moveDestroy(int pe);
     entry void hopAttach(int pe);
     entry void attachMove(int pe);
+    entry void stagedPut(int tag, int variant);
+    entry void stagedDone();
+    entry void deleteSelf();
     entry void where();
     entry void arrived(CkDataMsg* m);
     entry void sent();

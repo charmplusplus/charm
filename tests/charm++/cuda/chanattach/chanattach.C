@@ -13,13 +13,11 @@
 //     (HELD) and finds the move deferred (pendingMigrateTo 4): the main chare
 //     has PE 3 end the spin, PE 2 forwards the request, its answer releases
 //     the hold, and f[0] migrates to PE 4 and puts 2. Without the hold f[0] is
-//     packed with its attach unanswered, and the destruction of the copy it
-//     leaves on PE 0 stops the run at retire()'s check (a sender's copy
-//     destroyed with a lookup unanswered). Were that check not there, where()
-//     would run on PE 4 (MOVED) and the run would fail after showing what the
-//     hold prevents: put 2 completes from PE 4 while the first request still
-//     waits on PE 2, the spin then ends, and the receiver handles that request
-//     last and takes the copy that left for the current sender.
+//     packed with its attach unanswered, where() runs on PE 4 (MOVED), and the
+//     run fails. It goes on to show what the hold prevents: put 2 completes
+//     from PE 4 while the first request still waits on PE 2, the spin then
+//     ends, and the receiver handles that request last and takes the copy
+//     that left for the current sender.
 //  4. Puts 3 and 4 must complete (-variant 1: the receiver first migrates
 //     once more, to PE 5). Every put's data is checked on arrival.
 //
@@ -37,6 +35,24 @@
 // acknowledgement (NOACK, CHAN_CLOSING_DESTROYED). It must release the hold:
 // f[0] lands on PE 4 with isDestroyed() true. Without the release f[0] never
 // migrates, and the quiescence after the spin reports it. No put follows.
+//
+// -variant 4: a sender's copy replaced with its lookup out. Steps 1 and 2 as
+// in variant 0, but in step 2 f[0] makes put 2 instead of attaching: its copy
+// was closed by the receiver's migration, so the put is staged, and its
+// lookup and announce wait on PE 2. The put's done callback runs once the
+// staging copy is complete, with the lookup still out; there f[0] assigns an
+// empty CkChannel() over its copy, which the manual allows once every done
+// callback has run. That must not abort, and must release the lookup's hold:
+// the main chare then ends the spin, the receiver reads put 2 (its data is
+// checked) and answers the lookup to a copy that is gone (the answer is
+// dropped), and at the next quiescence f[0] must migrate to PE 4.
+//
+// -variant 5: the same, but the sending element is deleted with its lookup
+// out. In the done callback f[0] calls migrateMe(4), which waits for its
+// holds (the lookup's and the staged put's), and sends itself a message,
+// queued behind the move; that
+// message finds the move deferred and deletes f[0]. The deletion must not
+// abort, put 2 must be read and verified, and the run must reach quiescence.
 //
 // What was reached is checked, not inferred from queue order: where() reports
 // pendingMigrateTo, and f[0]'s pack records whether its copy held an answer.
@@ -73,7 +89,9 @@ enum {
   WHERE,         // f[0]'s message to itself ran: a its PE, b whether its copy holds an answer, c its pendingMigrateTo
   LANDED,        // an element arrived: a its index; f[0]: b whether its copy held an answer at its pack, c isDestroyed()
   SENT,          // a put's source is done: a the count
-  TAKEN          // the receiver took a put and found its data: a the put's tag
+  TAKEN,         // the receiver took a put and found its data: a the put's tag
+  STAGED_DONE,   // variant 4: put 2's done callback ran on PE a; b whether its lookup was answered
+  DELETING       // variant 5: f[0] is deleted on PE a; b whether its lookup was answered, c its pendingMigrateTo
 };
 
 static double value(int tag, int i) { return 1000.0 * tag + i; }
@@ -83,6 +101,7 @@ class Main : public CBase_Main {
   bool let = false, moved = false, landed = false, chanDestroyed = false;
   int wherePe = -1;                 // a where() that ran on a new PE, until LANDED classifies it
   int landedAnswered = 0, landedDestroyed = 0;
+  int stage45 = 0;                  // variants 4 and 5: the steps after the spin
 
   // The PE f[0] attaches on.
   int oldPe() const { return variant == 2 ? 1 : 0; }
@@ -129,14 +148,15 @@ class Main : public CBase_Main {
              wherePe, oldPe(), kCell);
   }
   void quiet3();   // variant 3 after the spin; defined after F
+  void quiet45();  // variants 4 and 5 after the spin; defined after F
 
  public:
   Main(CkArgMsg* m) {
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-variant") && i + 1 < m->argc) variant = atoi(m->argv[++i]);
-      else CkAbort("usage: chanattach [-variant 0|1|2|3], with +pe 6 in three processes\n");
+      else CkAbort("usage: chanattach [-variant 0|1|2|3|4|5], with +pe 6 in three processes\n");
     }
-    if (variant < 0 || variant > 3) CkAbort("chanattach: -variant takes 0, 1, 2 or 3\n");
+    if (variant < 0 || variant > 5) CkAbort("chanattach: -variant takes 0 to 5\n");
     if (CkNumPes() != 6 || CkNumNodes() != 3 || CkNodeOf(2) != CkNodeOf(3) || CkNodeOf(0) == CkNodeOf(2) ||
         CkNodeOf(4) == CkNodeOf(2) || CkNodeOf(1) == CkNodeOf(2))
       CkAbort("chanattach: run with +pe 6 in three processes of two PEs (this run: %d PEs, %d processes)\n",
@@ -148,7 +168,9 @@ class Main : public CBase_Main {
         "f[0] migrates to PE 1 and attaches in ckJustMigrated while its request waits on PE 2, then calls "
         "migrateMe; puts 2-4 follow",
         "the receiver destroys its channel after migrating; f[0] attaches while its request waits on PE 2, then "
-        "calls migrateMe, and the answer is the news of the destroy"};
+        "calls migrateMe, and the answer is the news of the destroy",
+        "f[0] makes a staged put while its lookup waits on PE 2, and replaces its copy in the put's done callback",
+        "f[0] makes a staged put while its lookup waits on PE 2, and is deleted after the put's done callback"};
     CkPrintf("[chanattach] variant %d: %s\n", variant, what[variant]);
     mainProxy = thisProxy;
     sp = CProxy_Spin::ckNew();
@@ -177,6 +199,11 @@ class Main : public CBase_Main {
       case 3:
         if (variant == 3) {
           quiet3();
+          return;
+        }
+        if (variant >= 4) {
+          step--;  // quiet45 counts its own steps
+          quiet45();
           return;
         }
         need(2);
@@ -214,7 +241,20 @@ class Main : public CBase_Main {
     switch (kind) {
       case SPINNING:
         if (variant == 2) f[0].hopAttach(1);
+        else if (variant >= 4) f[0].stagedPut(2, variant);
         else f[0].attachMove(kTarget);
+        break;
+      case STAGED_DONE:
+      case DELETING:
+        if (b) notReached("put 2's lookup was answered while PE 2 spun: it did not wait on the receiver's old PE");
+        if (kind == DELETING && c != kTarget)
+          notReached("f[0]'s message to itself ran with no move deferred (pendingMigrateTo %d)", c);
+        sent = 2;  // put 2's done callback has run
+        CkPrintf("[chanattach] %s on PE %d with put 2's lookup unanswered%s\n",
+                 kind == STAGED_DONE ? "STAGED: f[0] replaced its copy in put 2's done callback"
+                                     : "DELETED: f[0] was deleted after put 2's done callback",
+                 a, kind == DELETING ? " and its move to PE 4 deferred" : "");
+        endSpin();
         break;
       case WHERE:
         if (a == oldPe()) {
@@ -234,6 +274,11 @@ class Main : public CBase_Main {
       case LANDED:
         if (a == 2) {
           rmoves++;
+          break;
+        }
+        if (variant >= 4) {
+          if (a != 0 || variant != 4 || stage45 != 1 || landed) fail("an element landed that the script did not migrate");
+          landed = true;
           break;
         }
         if (a != 0 || step != 3 || landed) fail("an element landed that the script did not migrate");
@@ -281,9 +326,22 @@ class F : public CBase_F {
   double* h = nullptr;  // pinned host buffer: what a put writes, what the receiver reads back
   double* d = nullptr;  // device buffer: f[2]'s channel buffer, f[0]'s source
   hapiStream_t st = 0;
+  // Frees the buffers after the channels below are destroyed: a copy deleted
+  // with its element (variant 5) may still hold d as a registered source.
+  struct Buffers {
+    F* f;
+    ~Buffers() {
+      if (f->h) {
+        hapiFreeHost(f->h);
+        hapiFree(f->d);
+        hapiStreamDestroy(f->st);
+      }
+    }
+  } buffers{this};
   CkChannel mine;  // f[2]: its channel
   CkChannel peer;  // f[0]: its copy of f[2]'s channel
   int nDone = 0;   // f[0]: puts whose source is done
+  int doneAction = 0;             // f[0], variants 4 and 5: what put 2's done callback does
   bool answeredAtPack = false;    // f[0]: whether its copy held an answer (a resolution or a destroy) when packed
   bool attachOnArrival = false;   // f[0], variant 2: attach in the next ckJustMigrated
   bool destroyOnArrival = false;  // f[2], variant 3: destroy the channel in the next ckJustMigrated
@@ -300,13 +358,6 @@ class F : public CBase_F {
     init();
   }
   F(CkMigrateMessage*) {}
-  ~F() {
-    if (h) {
-      hapiFreeHost(h);
-      hapiFree(d);
-      hapiStreamDestroy(st);
-    }
-  }
   void pup(PUP::er& p) {
     if (p.isUnpacking()) init();
     if (p.isPacking()) answeredAtPack = peer.isAttached() || peer.isDestroyed();
@@ -378,6 +429,35 @@ class F : public CBase_F {
   void where() {
     mainProxy.ev(WHERE, CkMyPe(), (peer.isAttached() || peer.isDestroyed()) ? 1 : 0, getCkLocRec()->pendingMigrateTo);
   }
+  // Variants 4 and 5, f[0]: the copy was closed by the receiver's migration, so
+  // put 2 is staged; its lookup and its announce wait on PE 2.
+  void stagedPut(int tag, int variant) {
+    doneAction = variant;
+    for (int i = 0; i < N; i++) h[i] = value(tag, i);
+    hapiCheck(hapiMemcpyAsync(d, h, N * sizeof(double), hapiMemcpyHostToDevice, st));
+    CkPut(peer, d, N * sizeof(double),
+          CkPutOpts().stream(st).done(CkCallback(CkIndex_F::stagedDone(), thisProxy[0])).tag(tag));
+    if (peer.isAttached() || peer.putQueued())
+      CkAbort("[chanattach] FAIL (variant %d): put 2 was not staged (attached %d, queued %d), so the run did not "
+              "reach the case\n", variant, (int)peer.isAttached(), (int)peer.putQueued());
+  }
+  // Put 2's done callback: its staging copy is complete.
+  void stagedDone() {
+    const int answered = (peer.isAttached() || peer.isDestroyed()) ? 1 : 0;
+    if (doneAction == 4) {
+      mainProxy.ev(STAGED_DONE, CkMyPe(), answered, 0);
+      peer = CkChannel();  // the copy replaced with its lookup out
+      return;
+    }
+    migrateMe(kTarget);  // waits for the lookup's hold
+    thisProxy[thisIndex].deleteSelf();
+  }
+  // Variant 5: queued behind the move, which waits.
+  void deleteSelf() {
+    mainProxy.ev(DELETING, CkMyPe(), (peer.isAttached() || peer.isDestroyed()) ? 1 : 0,
+                 getCkLocRec()->pendingMigrateTo);
+    ckDestroy();  // with the lookup out: the copy's destructor ends its hold
+  }
   void arrived(CkDataMsg* m) {
     const CkChannelEvent* e = mine.event(m);
     delete m;
@@ -414,6 +494,38 @@ void Main::quiet3() {
   CkPrintf("[chanattach] PASS (variant 3): the news of the destroy answered attach() and released its hold; f[0] "
            "migrated after it, and its copy knows the channel is destroyed\n");
   CkExit();
+}
+
+// Variants 4 and 5, at each quiescence after the spin ended.
+void Main::quiet45() {
+  switch (stage45++) {
+    case 0:
+      need(2);
+      if (variant == 5) {
+        if (f[0].ckLocal() != NULL) fail("quiescence with f[0] still on PE %d after its deletion", CkMyPe());
+        CkPrintf("[chanattach] PASS (variant 5): f[0] was deleted with its staged put's lookup out and its move "
+                 "deferred; put 2 was read and verified, and the late answer found no copy\n");
+        CkExit();
+        return;
+      }
+      f[0].move(kTarget);
+      qd();
+      return;
+    case 1:
+      if (!landed) {
+        F* e = f[0].ckLocal();  // still on PE 0, with the main chare
+        if (e)
+          fail("quiescence with f[0] still on PE %d, with %d migration hold(s) and its move to PE %d waiting: "
+               "replacing its copy did not release the hold of the lookup it had out (%s)",
+               CkMyPe(), e->holds(), e->pendingTo(), kCellName);
+        fail("quiescence before f[0] landed on PE %d, and f[0] is not on PE %d", kTarget, CkMyPe());
+      }
+      CkPrintf("[chanattach] PASS (variant 4): f[0] replaced its copy in a staged put's done callback with the "
+               "put's lookup out; put 2 was read and verified, the late answer found no copy, and f[0] migrated "
+               "after it\n");
+      CkExit();
+      return;
+  }
 }
 
 #include "chanattach.def.h"

@@ -336,9 +336,9 @@ Since beta1:
   after it migrates right after attach() or a staged put: a sending
   element now stays in place until its lookups are answered, also when
   it attaches or puts in ckJustMigrated. A channel sent again to a
-  sender that has put through it, and a sender's copy assigned over or
-  destroyed before its puts are done, now abort with a message
-  instead (#4726).
+  sender that has put through it or is still looking the receiver up,
+  and a sender's copy assigned over or destroyed before its puts are
+  done, now abort with a message instead (#4726).
   Under +gpumap block, a process with two or more devices drives that
   many distinct devices (with 2 processes on a host with 4 GPUs, each
   drove one), and each device of a process has one representative PE
