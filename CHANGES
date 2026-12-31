@@ -393,6 +393,11 @@ Since beta1:
   cxi (Slingshot) is closed too. Such small puts' acknowledgements now
   wait about one network round trip (reconverse #438).
 
+- Fixed, AMPI on Linux arm64 (#4764): a rank that had moved to another PE
+  could go on using the thread-local data of the PE it left. A restart
+  from a checkpoint on fewer PEs segfaulted, and a rank that had moved
+  cleared another PE's message pool when it ended.
+
 - Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
   MPI interop TCP rendezvous port race (#4371); CkIO reads above offset
   0 and in the last reader's extra bytes (#4495, fixes #4494); Collide
