@@ -455,9 +455,10 @@ class LBManager : public CBase_LBManager
                      double giveUpAfter);
   void rescaleGiveUp(int seq);  // PE 0: the request's give-up time has come
   void RescaleAnnounced(int seq, std::vector<char> keep);  // entry, every PE
-  void RescaleExpired(int seq, bool announced);  // entry, every PE
+  void RescaleExpired(int seq, bool announced);            // entry, every PE
   // Entry, PE 0, after a rescale: every PE's elements are known at their homes.
   void RescaleHomesInformed(CkReductionMsg* m);
+  void RescaleSectionStage();                    // entry, every PE
   void rescaleFinished(int seq);
   int rescaleArmed() const { return rescale_armed; }
   const std::vector<int>& rescaleLeaving() const { return rescale_leaving; }
@@ -504,7 +505,7 @@ class LBManager : public CBase_LBManager
     kRescaleRegions,     // _ckRescaleRefusedState: postponed
     kRescaleChannels,
     kRescaleHandles,
-    kRescaleSectionsMade, // sections, if the request changes the PEs: refused
+    kRescaleTrees,       // CkMulticastMgr sections that the removal of PEs would break: refused
     kRescaleAsync,       // +LBAsync or CkLBSetAsync on the PE: refused
     kRescalePeriod,      // +LBPeriod or SetLBPeriod on the PE: refused
     kRescaleLeft,        // elements on a PE that a request removes: refused
@@ -525,6 +526,8 @@ class LBManager : public CBase_LBManager
     int singletonPe;  // the highest PE with a singleton chare, or the id of one; -1: none
     char left[160];
   };
+  // At the end of a step that carries a request: CkSectionsSend, if it removes PEs.
+  int rescaleSendSections(const CkCallback& arrived) const;
   void rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer, int pendingArrivals) const;
   // PE 0, at the end of a step that carries seq, with the values summed over
   // the PEs: true to order the rescale point; otherwise *finished is the

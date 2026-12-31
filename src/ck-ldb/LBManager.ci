@@ -23,6 +23,7 @@ module LBManager {
     // A request that was not carried out by its give-up time; announced: it was pending.
     entry void RescaleExpired(int seq, bool announced);
     entry void RescaleHomesInformed(CkReductionMsg* m);
+    entry void RescaleSectionStage();
     initnode void initnodeFn();
   };
 

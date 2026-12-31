@@ -579,11 +579,17 @@ static int *peField(CkCallback &cb) {
   }
 }
 
+int CkCallback::rescalePe() const {
+  const int *pe = peField(const_cast<CkCallback &>(*this));
+  if (pe == nullptr) return -1;
+  return *pe < 0 ? -*pe - 1 : *pe;  // the id that ckNew returns has -(PE+1)
+}
+
 void CkCallback::rescaleRenumber() {
   int *pe = peField(*this);
   if (pe == nullptr) return;
-  const bool isVirtual = *pe < 0;  // the id that ckNew returns has -(PE+1)
-  const int now = CmiRescaleNewNode(isVirtual ? -*pe - 1 : *pe);
+  const bool isVirtual = *pe < 0;
+  const int now = CmiRescaleNewNode(rescalePe());
   if (now < 0) type = invalid;
   else *pe = isVirtual ? -now - 1 : now;
 }

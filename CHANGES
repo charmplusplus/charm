@@ -144,9 +144,8 @@ Since beta1:
   outside the job (#4458, #4482, #4491, #4510; reconverse #371, #376,
   #382). A request can remove PEs, and add processes started later with
   +newcomer, which register with charm_coordinator (+coordinator
-  host:port; reconverse #368, #370). Not in a program that has made
-  sections (CkMulticast, CkDyn). In every build the runtime now takes the
-  options +coordinator and +newcomer: a program that uses one of these
+  host:port; reconverse #368, #370). In every build the runtime now takes
+  the options +coordinator and +newcomer: a program that uses one of these
   names for an option of its own stops at startup.
   Builds with --enable-shrinkexpand fetch LCI from charmplusplus/lci, a
   fork with functions that LCI's own repository does not have yet and

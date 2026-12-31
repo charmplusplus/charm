@@ -17,6 +17,9 @@ mainmodule giveup {
     entry Cell();
     entry void step(int it, bool balance);
   };
+  group [migratable] Member {
+    entry Member();
+  };
   array [1D] Hole {
     entry Hole();
     entry void poke();

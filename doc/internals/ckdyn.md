@@ -717,7 +717,7 @@ combine with remote parts learns only later). Generation 0 is never valid.
 `reserved` holds `CkDynMgr::restarts`, the number of restarts from a
 checkpoint (modulo 256): `CkDynMgr::pup` writes it, and unpacking it on a
 restart adds one; a PE that joins a running job takes PE 0's number as it is.
-A request that removes or adds PEs is refused once a section has been made
+A request that removes PEs is refused once a section has been made
 ([rescale.md](rescale.md), "Refusals"). The section table is not checkpointed,
 so after a restart `newSection` hands out index 0, generation 1 again, and an
 id held in restored object state would otherwise name the new section.

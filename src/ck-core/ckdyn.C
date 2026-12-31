@@ -1728,6 +1728,10 @@ void CkDynMgr::pup(PUP::er &p) {
   if (p.isUnpacking() && !_ckRescaleJoining()) restarts++;
 }
 
+int CkDynSectionsMade() {
+  return _ckdynMgrGID.isZero() ? 0 : (int)CProxy_CkDynMgr(_ckdynMgrGID).ckLocalBranch()->sections.size();
+}
+
 void CkDynMgr::checkRun(const CkDynSectionID &sid, const char *what) const {
   if (sid.reserved != restarts)
     CkAbort("CkDyn: %s: stale section id from before restart (root PE %d, index %d, generation %u, made after "

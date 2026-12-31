@@ -13,8 +13,14 @@ mainmodule shrink {
   readonly int numCells;
   readonly bool startup;
   readonly bool loops;
+  readonly bool setClientOften;
+  readonly bool cross;
+  readonly bool copies;
+  readonly bool half;
+  readonly bool atResume;
   readonly bool staleMap;
   readonly bool resetGroup;
+  readonly bool regionMessages;
   readonly CkGroupID mcastId;
   readonly CProxySection_Cell sectionProxy;
   message SectionMsg;
@@ -22,6 +28,7 @@ mainmodule shrink {
     entry Main(CkArgMsg *m);
     entry void next();
     entry void inserted();
+    entry void halfDone();
     entry void earlyArrived();
     entry void reusedArrived();
     entry void gridPinged();
@@ -29,7 +36,9 @@ mainmodule shrink {
     entry void ioReady(Ck::IO::SessionReadyMsg *m);
     entry [reductiontarget] void sum(CmiInt8 s);
     entry [reductiontarget] void sectionSum(CmiInt8 s);
-    entry void dynMade();
+    entry [reductiontarget] void partSum(CmiInt8 s);
+    entry [reductiontarget] void ownDone();
+    entry [reductiontarget] void lateSectionSum(CmiInt8 s);
     entry void passed();
     entry [reductiontarget] void census(int n[len], int len);
     entry [reductiontarget] void branchCount(int n);
@@ -42,6 +51,7 @@ mainmodule shrink {
     entry void writeCheckpoint();
     entry void written();
     entry [reductiontarget] void marksChecked();
+    entry void destroyDead();
     entry [reductiontarget] void freshCount(int n);
     entry [reductiontarget] void lateNodeCount(int n);
     entry void lateNodeMade(CkGroupID g);
@@ -61,10 +71,20 @@ mainmodule shrink {
     entry void recv(int it, CmiInt8 v);
     entry void balance();
     entry void section(SectionMsg *m);
+    entry void contributeAgain(bool wrong);
+    entry void takeCopy(CProxySection_Cell s);
+    entry void multicastOwn();
+    entry void contributeOwn();
+    entry void ownSection(SectionMsg *m);
+    entry void release();
+    entry [reductiontarget] void ownSum(CmiInt8 s);
   };
   chare Worker {
     entry Worker();
     entry void ping();
+  };
+  array [1D] Dead {
+    entry Dead();
   };
   array [1D] Demand {
     entry Demand();
@@ -142,11 +162,14 @@ mainmodule shrink {
     entry void pingReused();
     entry void announced(CkDataMsg *m);
     entry void makeLateChare();
+    entry void makeDead(CProxy_Dead dead);
     entry void checkpointLate();
     entry void mark();
     entry void checkMark();
-    entry void makeSection(int kind);
+    entry void makeSection(int cClient, bool lateClient, bool partClients);
+    entry void dynSection(int run);
     entry void haveSection(CProxySection_Cell s);
+    entry [reductiontarget] void sectionSum(CmiInt8 s);
     entry void multicast(int it);
     entry void doneTarget(CkTarget t, int owner, int round);
     entry void putDone();

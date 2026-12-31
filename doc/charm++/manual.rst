@@ -15501,14 +15501,19 @@ run of one process, refuses the request.
   PEs below the first one that is removed, are not affected. CkLoop makes no
   such chares in a rescalable run: its loops run on the calling PE, which
   calls the loop's function once, with the whole range.
-- Sections. A request that removes or adds PEs is refused once the program
-  has made a section: an array section, also one over several arrays, a
-  group section delegated to ``CkMulticastMgr``, or a section made by a
-  program in another language through CkDyn. This holds also for a section
-  that is no longer used. Request the rescale before the first section is
-  made, or use array broadcasts and reductions instead. A request that keeps
-  every PE is carried out. A group section that is not delegated is not
-  checked: it keeps the PE numbers it was made with.
+- Sections. An array section, also one over several arrays, is kept, with
+  its reduction client, wherever it was created: its proxies stay valid, and
+  the runtime builds its multicast tree again before the program goes on. A
+  member can go on contributing with the cookie it has; no multicast is
+  needed. For this the cookie is kept in the member and packed in its
+  ``pup`` method with the ``|`` operator, not as bytes. A request that
+  removes PEs is refused while there is a group section delegated to
+  ``CkMulticastMgr``, a section made by a program in another language
+  through CkDyn, or a section whose reduction client runs on a PE that
+  leaves: a C function there, or an entry method of one group branch or
+  chare there. An entry method of an array element or of the main chare is a
+  client that stays. A group section that is not delegated is not checked:
+  it keeps the PE numbers it was made with.
 - Groups that depend on the number of PEs at their creation. A group or
   nodegroup can refuse a change of the PEs: it overrides
   ``const char *ckRescaleRefusal() const`` and returns the reason, and a
@@ -15774,7 +15779,8 @@ found:
 - an entry method message that has not been handled, in flight or in a
   queue (``entry method messages``);
 - a quiescence detection in progress (``quiescence detection``);
-- a section made after the step's own check (``sections``);
+- a section that cannot be kept (above) and was made after the step's own
+  check, when PEs are removed (``sections``);
 - an array element on a PE that is to leave, for example one that arrived
   after the step's migrations, or a singleton chare made after the step on a
   PE that is to leave or change its number (``elements or singleton chares``);
@@ -15853,7 +15859,7 @@ point; a ``migrateMe`` or a migration hold still in progress there
 postpones it. Exit: a ``CkExit`` that reaches PE 0 while a rescale point
 is ordered takes effect after it; a request made after the exit has
 started is refused, and one pending at the exit gets no reply. Removing
-PEs: PE 0 stays, the program has made no section, no entry
+PEs: PE 0 stays, there is no section that is refused (above), no entry
 method message or quiescence detection is in progress at the step, and
 the program does not use PE numbers it stored before the rescale. The
 paragraphs above give the details and the checks.
@@ -15908,8 +15914,8 @@ Combinations with other features, in this version:
   the in-memory checkpoint. Regions, counters and targets, ``CkChannel``
   and Converse persistent channels postpone a request, and a rescale
   point ordered with ``CkRescaleOrderPoint``. Also refused when PEs are
-  removed or added: sections, a singleton chare whose PE leaves or changes
-  its number.
+  removed: the sections that cannot be kept, and a singleton chare whose PE
+  leaves or changes its number.
 - Not yet considered, and not supported: every other feature (the
   zero-copy post API and section reductions only as far as the checks
   above go), and the meta-balancer, asynchronous and timer-driven load

@@ -1780,6 +1780,11 @@ bool rescaleStepCause(const int* v, char* buf, size_t n, const char** remedy)
 
 }  // namespace
 
+int LBManager::rescaleSendSections(const CkCallback& arrived) const
+{
+  return step_rescale_drops ? CkSectionsSend(decided_avail, arrived) : 0;
+}
+
 void LBManager::rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer,
                                    int pendingArrivals) const
 {
@@ -1789,10 +1794,7 @@ void LBManager::rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer,
   v[kRescalePeriod] = _lb_args.lbperiod() != -1.0 ? 1 : 0;
   v[kRescaleRounds] = (int)CkReductionOpenRounds(balancer);
   const CkReductionCounts& r = CkpvAccess(_ckReductionCounts);
-  v[kRescaleSectionsMade] =
-      (step_rescale_drops || step_rescale_adds) && !_lb_args.rescaleTestEvacuate()
-          ? (int)r.sectionsMade
-          : 0;
+  v[kRescaleTrees] = step_rescale_drops ? CkSectionsRefusingRemoval(decided_avail) : 0;
   v[kRescaleSections] = (int)(r.sectionContributed - r.sectionReduced);
   v[kRescaleHolds] = (int)CkMigrationHeldRecords();
   v[kRescaleArrivals] = pendingArrivals;
@@ -1934,12 +1936,11 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
            "out, and this run has none [combo M55]: link one and choose it, for example "
            "-module CommonLBs and +balancer GreedyRefineCentralLB";
   if (v == nullptr) return nullptr;
-  if (v[kRescaleSectionsMade] > 0)
-    snprintf(buf, n, "%s, the program has made sections (CkMulticast or CkDyn; %d records), "
-             "whose trees name the PEs of now: a rescale that removes or adds PEs is not "
-             "supported in a program with sections [combo P49]; "
-             "request it before the program makes its first section, or use array broadcasts "
-             "and reductions instead", when, v[kRescaleSectionsMade]);
+  if (v[kRescaleTrees] > 0)
+    snprintf(buf, n, "%s, %d sections delegated to CkMulticastMgr cannot be kept when these PEs leave "
+             "[combo P49]: they are group or CkDyn sections, or their "
+             "reduction client is on a PE that is unavailable at the step: a C function there, or "
+             "an entry method of one group branch or chare there", when, v[kRescaleTrees]);
   else
     return nullptr;
   return buf;
@@ -2021,8 +2022,10 @@ void LBManager::RescaleExpired(int seq, bool announced)
 void LBManager::RescaleHomesInformed(CkReductionMsg* m)
 {
   delete m;
-  _ckRescaleHomesInformed();
+  _ckRescaleStageDone();
 }
+
+void LBManager::RescaleSectionStage() { _ckRescaleSectionStage(); }
 
 void LBManager::rescaleFinished(int seq)
 {
