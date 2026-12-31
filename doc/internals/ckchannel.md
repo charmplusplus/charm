@@ -280,9 +280,9 @@ receiver's new PE while the request waits at its old one). Without the hold,
 an element that attached, or whose staged put was read, and that then
 migrated made a second request from its new PE; if the receiver handled the
 first one last, `replyResolve` made the copy that had left the current
-sender, so credits and closings went to a token nobody held. `retire()`
-releases the hold of a copy that is assigned over or destroyed, and a copy
-unpacked from a pup starts with neither. A request to a receiving element that
+sender, so credits and closings went to a token nobody held. A copy assigned
+over or destroyed with a lookup unanswered aborts in `retire()` (outside exit;
+"Copies and `takeOver`"), and a copy unpacked from a pup starts with neither. A request to a receiving element that
 was deleted is buffered by the location manager and never answered, so the
 sender keeps the hold (the manual's rule against messages to a deleted element
 covers it).
@@ -786,13 +786,16 @@ receiver migrates away and back with put 2 untaken, so put 3, of zero bytes,
 is staged; the release of put 2 reads it at once and sends its DONE before put
 2's credit, and the receiver's inline arrival callback has the sender make put
 4 between the two; that credit must not issue put 4 while put 3 is in the
-buffer, the count check in `onCredit`), and five
-expected aborts: `-x` (a second sender), `-e` (a put after the destroy), `-c`
-(a put through the original of a copied channel), `-n` (a nodegroup puts from
-PE 0, then from PE 1) and `-o` (a nodegroup puts from PE 0, then PE 1 assigns
-over its copy); `-n` and `-o` need one process with `+p2`. `make test-abort`
-(part of `make test`) runs the five and checks each abort's message; under
-`TESTRUN_PROCS=2` it counts `-n` and `-o` as skipped. `jacobi3d -k` uses one
+buffer, the count check in `onCredit`), `-W` (element 0 replaces its idle
+copy with a second channel and puts through it), and seven expected aborts:
+`-x` (a second sender), `-e` (a put after the destroy), `-c` (a put through the
+original of a copied channel), `-n` (a nodegroup puts from PE 0, then from PE
+1), `-o` (a nodegroup puts from PE 0, then PE 1 assigns over its copy), `-R`
+(the receiver sends its channel again and the sender assigns it over its copy)
+and `-D` (the sender puts and assigns over its copy in the same entry method);
+`-n` and `-o` need one process with `+p2`. `make test-abort` (part of `make
+test`) runs the seven and checks each abort's message; under `TESTRUN_PROCS=2`
+it counts `-n` and `-o` as skipped. `jacobi3d -k` uses one
 channel per neighbour and iteration parity;
 `benchmarks/charm++/cuda/gpudirect/channel` measures latency and rate against
 `nocopydevice` sends.
@@ -811,9 +814,9 @@ migrates once more before put 3. `-variant 2`: the sender attaches in its
 `ckJustMigrated`, which must raise its migration holds. `-variant 3`: the
 receiver destroys its channel after migrating, so the answer is the NOACK
 closing, which must release the hold; the sender lands with `isDestroyed()`.
-Under the hold an answer finds no sender copy (`device_channel_resolved_bridge`
-drops it) only when the copy was destroyed or assigned over before its answer;
-no test reaches that case. `chantest -G` reports whether put 4 was queued, and
+An answer finds no sender copy (`device_channel_resolved_bridge` drops it)
+only during exit, since a copy with a lookup unanswered cannot be assigned over
+or destroyed ("Copies and `takeOver`"). `chantest -G` reports whether put 4 was queued, and
 says it did not reach the case when put 3's DONE was handled after put 4 was
 made (possible under `+randomized_msgq`).
 
