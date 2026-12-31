@@ -473,7 +473,6 @@ private:
   CkArrayIndex maxIndex;
   uint64_t products[2 * CK_ARRAYINDEX_MAXLEN];
   bool productsInit;
-  int numArrays = 0;
 
 public:
   RRMap(void)
@@ -504,11 +503,12 @@ public:
     }
   }  // End of indexInit
 
+  // The arrays without an end share handle 1, whose homes are hashed.
   int registerArray(const CkArrayIndex& numElements, CkArrayID aid)
   {
-    const int idx = numArrays++;
-    if (numElements.dimension == 0) dynamicIns[idx] = true;
-    return idx;
+    if (numElements.dimension != 0) return 0;
+    dynamicIns[1] = true;
+    return 1;
   }
 
   int procNum(int arrayHdl, const CkArrayIndex& i)
@@ -561,7 +561,6 @@ public:
     CkArrayMap::pup(p);
     p | maxIndex;
     p | productsInit;
-    p | numArrays;
     PUParray(p, products, 2 * CK_ARRAYINDEX_MAXLEN);
   }
 };
