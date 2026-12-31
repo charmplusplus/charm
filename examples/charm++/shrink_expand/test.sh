@@ -110,8 +110,8 @@ rescale)
 resize)
   rescales=3
   expect "^client: rescale: CARRIED_OUT seq=1 " rescale 1 10 60
-  # the same options as the job: it must not start a CCS server too
-  $JOIN ++server-port 0 +coordinator "$chost:$cport" +newcomer > join.out 2>&1 &
+  # it gets the job's ++server-port, but must not start a CCS server too
+  $JOIN +coordinator "$chost:$cport" +newcomer > join.out 2>&1 &
   jpid=$!
   # refused until the new process has registered
   while line=$(./client "$host" "$port" rescale 2 all 60)
@@ -122,7 +122,7 @@ resize)
   echo "$line"
   echo "$line" | grep -q "^client: rescale: CARRIED_OUT" || rc=1
   expect "^client: rescale: CARRIED_OUT" rescale 1 10 60
-  grep -q "ignored; process 0 of the job has the CCS server" join.out || { cat join.out; echo "test.sh: no warning about ++server-port"; rc=1; }
+  ! grep "Server IP" join.out || { cat join.out; echo "test.sh: the new process started a CCS server"; rc=1; }
   if [ $rc -eq 0 ]; then
     wait $jpid || { cat join.out; echo "test.sh: the process that joined failed"; rc=1; }
   else
