@@ -3637,39 +3637,10 @@ static int ceilLog2(CmiUInt8 n)
 
 const Layout& getLayout() { return CksvAccess(_objidLayout); }
 
-// Precedes the layout in a checkpoint and also marks the format of the group
-// records read after it, so that a checkpoint written without one (by a build
-// before the 64-bit object id redesign), with "OBJ1" (no collection widths) or
-// with "OBJ2" (LBManager record without useBarrier) fails here, not by misreading
-// what follows.
-static const int LAYOUT_MARKER = 0x4F424A33;  // "OBJ3"
-static const int LAYOUT_MARKER_OBJ2 = 0x4F424A32;
-
+// The build identity that precedes the readonlies (CkPupROData) makes a
+// checkpoint of another build or with other field widths fail before this.
 void pupLayout(PUP::er& p)
 {
-  int marker = LAYOUT_MARKER;
-  p | marker;
-  if (p.isUnpacking() && marker == LAYOUT_MARKER_OBJ2)
-    CkAbort("Checkpoint was written by an older Charm++ 9 build (9.0.0-beta1 or an"
-            " earlier development build), whose group records this build cannot read;"
-            " rewrite the checkpoint with this build.\n");
-  if (p.isUnpacking() && marker != LAYOUT_MARKER)
-    CkAbort("Checkpoint has no current object id layout record (written by a Charm++"
-            " build before the 64-bit object id redesign or its part 2, or corrupt);"
-            " this build cannot restore it.\n");
-  // The field widths of both layouts: ids restored from the checkpoint were cut
-  // with them, so a build with other widths must not misdecode them.
-  int collectionBits = ObjID::bits::COLLECTION_BITS;
-  int wideCollectionBits = ObjID::bits::WIDE_COLLECTION_BITS;
-  p | collectionBits;
-  p | wideCollectionBits;
-  if (p.isUnpacking() && (collectionBits != ObjID::bits::COLLECTION_BITS ||
-                          wideCollectionBits != ObjID::bits::WIDE_COLLECTION_BITS))
-    CkAbort("Checkpoint was written by a Charm++ build with %d collection bits in"
-            " element ids (%d wide); this build has %d (%d wide). Restore it with a"
-            " build of the same -DCMK_OBJID_COLLECTION_BITS.\n",
-            collectionBits, wideCollectionBits, (int)ObjID::bits::COLLECTION_BITS,
-            (int)ObjID::bits::WIDE_COLLECTION_BITS);
   if (p.isUnpacking())
   {
     Layout restored;
