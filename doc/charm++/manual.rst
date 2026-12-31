@@ -15527,6 +15527,8 @@ run of one process, refuses the request.
   with ``+traceoff``: a PE writes its log under the number it had at the
   start, and a PE that left writes no end of its log. Trace a run that does
   not rescale. A request that keeps every PE can be traced.
+- Record and replay. In a run with ``+record`` or ``+replay`` every request
+  is refused, and the run goes on (``[combo P84]``).
 - The program must be quiet at the step. The rescale point is postponed
   while an entry method message is in flight or waits in a queue, or
   while a quiescence detection (``CkStartQD``) is in progress (the list

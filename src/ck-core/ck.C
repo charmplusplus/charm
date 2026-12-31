@@ -2313,7 +2313,9 @@ void CkArrayManagerDeliver(int pe,void *msg, int opts) {
 #include "crc32.h"
 
 CkpvDeclare(int, envelopeEventID);
-int _ckRecordReplay = 0;  // +record or +replay (ckpersistent.C warns: regions are not recorded)
+// +record or +replay, also with -detail: ckpersistent.C warns that regions are not
+// recorded, and a rescale request is refused.
+int _ckRecordReplay = 0;
 int _recplay_crc = 0;
 int _recplay_checksum = 0;
 int _recplay_logsize = 1024*1024;
@@ -2780,9 +2782,17 @@ void CkMessageWatcherInit(char **argv,CkCoreState *ck) {
       {
 	if(CmiMyRank() == 0) _recplay_logsize = tmplogsize;
       }
+    if (CmiRescaleJoining()) {
+      // These options are the job's, which refuses to take this process in
+      // (P84). It is PE 0 of its own job and must not open that PE's files.
+      for (const char *o : {"+record", "+replay"}) CmiGetArgFlag(argv, o);
+      for (const char *o : {"+record-detail", "+replay-detail"}) CmiGetArgString(argv, o, &procs);
+      return;
+    }
     REPLAYDEBUG("CkMessageWatcherInit ");
     if (CmiGetArgStringDesc(argv,"+record-detail",&procs,"Record full message content for the specified processors")) {
 #if CMK_REPLAYSYSTEM
+        _ckRecordReplay = 1;
         CkListString list(procs);
         if (list.includes(CkMyPe())) {
           CkPrintf("Charm++> Recording full detail for processor %d\n",CkMyPe());

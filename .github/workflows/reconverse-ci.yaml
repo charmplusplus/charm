@@ -610,7 +610,8 @@ jobs:
         run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         id: build
-        run: ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand -j4 -g
+        # --enable-replay: rescale tests that a recorded run refuses a request
+        run: ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand --enable-replay -j4 -g
       - name: build tests
         run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
       - name: test (single process)

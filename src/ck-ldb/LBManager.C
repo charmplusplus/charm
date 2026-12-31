@@ -27,6 +27,8 @@ void LBObjLoadsCcsHandler(char* msg);
 #include <cstdarg>
 #include <climits>
 
+extern int _ckRecordReplay;  // ck.C
+
 CkGroupID _lbmgr;
 // CkLBSetAsync called before the LBManager group exists (see LBMgrInit):
 // remembered here and broadcast once it does. Whether it exists is whether the
@@ -1893,6 +1895,9 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
       return buf;
     }
   }
+  if (_ckRecordReplay)
+    return "a rescale request (+rescalable) in a run that records or replays its messages (+record, "
+           "+replay) is not supported [combo P84]: run without these options to rescale";
 #if CMK_MEM_CHECKPOINT
   return "a rescale request (+rescalable) in a build with the in-memory checkpoint "
          "(--enable-syncft) is not supported [combo M35]: build Charm++ without it";

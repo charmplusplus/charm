@@ -568,6 +568,13 @@ endif
 	$(call expands,2,1,:1 $(EXPAND_OPTS) +printTopo rescale.topo,3,JOIN_ARGS=-other,$(OTHER_ARGS))
 	@grep -q "NumPes -  2" rescale.topo.0 || { cat rescale.topo.0; exit 1; }
 	@rm -f rescale.topo.0
+ifeq ($(CMK_REPLAYSYSTEM),1)
+	@# a recorded run refuses the request, and the process that waits does not
+	@# write the log of the job's PE 0 (a gap or no log otherwise)
+	$(call expands,2,1,-refusedfirst :1 $(EXPAND_OPTS) +record +recplay-logsize 129,2,JOIN_ARGS=-other REFUSED=1,request 1: .*\[combo P84\])
+	@test -s shrinkckreplay_0.log && tr -d '\000' < shrinkckreplay_0.log | cmp - shrinkckreplay_0.log
+	@rm -f shrinkckreplay_*
+endif
 	@# a job restarted from a checkpoint, whose arguments contain +restart
 	@rm -rf giveup.ckpt
 	$(call gives_up,2,join giveup.ckpt,giveup: checkpoint written$(COMMA) 2 PEs)
@@ -665,7 +672,7 @@ endif
 smptest: all
 
 clean:
-	rm -rf rescale.topo.0 rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
+	rm -rf shrinkckreplay_* rescale.topo.0 rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
 	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out \
 	  shrink shrink.o shrink.decl.h shrink.def.h shrink.out shrink.ckpt \
 	  shrink_traced shrink_traced.* \
