@@ -172,7 +172,6 @@ void FuncCkLoop::init(int mode_, int numThreads_) {
   // The caller runs every chunk of a one-PE process. A helper is a singleton chare,
   // with which a rescale that removes PEs is refused.
   if (mode == CKLOOP_USECHARM && CkMyNodeSize() == 1 && CkRescalable()) mode = CKLOOP_NOOP;
-  loop_info_inited_lock = CmiCreateLock();
 
   CmiAssert(globalCkLoop==NULL);
   globalCkLoop = this;
@@ -735,29 +734,41 @@ void SingleHelperStealWork(ConverseNotifyMsg *msg) {
 }
 
 void CurLoopInfo::stealWork() {
+    // Lock-free early exit: a helper that arrives after the loop finished, or after all chunks were
+    // handed out, has nothing to do. Without this check every notified helper (all ranks of the node
+    // under CKLOOP_NODE_QUEUE) serializes on lock_. Leaving early is always safe: the master runs
+    // stealWork itself and executes any remaining chunks. The values read here may belong to two
+    // different loops while the owner sets up the record again; then either outcome is still safe,
+    // since a helper that goes on checks again under the lock.
+    if (inited.load(std::memory_order_acquire) == 0 ||
+        curChunkIdx.load(std::memory_order_relaxed) + 1 >= numChunks.load(std::memory_order_relaxed))
+      return;
     //indicate the current work hasn't been initialized
     //or the old work has finished.
-    CmiLock(loop_info_inited_lock);
+    lock_.lock();
     if (inited == 0) {
-      CmiUnlock(loop_info_inited_lock);
+      lock_.unlock();
       return;
     }
 
+    // The fields read from here on are those of the loop seen under the lock: the record is not set up
+    // again before all of its chunks are reported finished (isFree), and this helper holds one.
+    const int nChunks = numChunks.load(std::memory_order_relaxed);
     int nextChunkId = getNextChunkIdx();
-    if (nextChunkId >= numChunks) {
-      CmiUnlock(loop_info_inited_lock);
+    if (nextChunkId >= nChunks) {
+      lock_.unlock();
       return;
     }
 
-    CmiUnlock(loop_info_inited_lock);
+    lock_.unlock();
     int execTimes = 0;
 
     int first, last;
-    int unit = (upperIndex-lowerIndex+1)/numChunks;
-    int remainder = (upperIndex-lowerIndex+1)-unit*numChunks;
+    int unit = (upperIndex-lowerIndex+1)/nChunks;
+    int remainder = (upperIndex-lowerIndex+1)-unit*nChunks;
     int markIdx = remainder*(unit+1);
 
-    while (nextChunkId < numChunks) {
+    while (nextChunkId < nChunks) {
       if (nextChunkId < remainder) {
         first = lowerIndex+(unit+1)*nextChunkId;
         last = first+unit;
@@ -768,7 +779,7 @@ void CurLoopInfo::stealWork() {
 
       if (first < lowerIndex || first > upperIndex || last < lowerIndex || last > upperIndex) {
         CkPrintf("Error in CurLoopInfo::stealWork() node %d pe %d lowerIndex %d upperIndex %d numChunks %d first %d last %d\n",
-          CkMyNode(), CkMyPe(), lowerIndex, upperIndex, numChunks, first, last);
+          CkMyNode(), CkMyPe(), lowerIndex, upperIndex, nChunks, first, last);
         CkAbort("Indices of CkLoop incorrect. There maybe a race condition!\n");
       }
 
