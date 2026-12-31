@@ -457,7 +457,7 @@ Since beta1:
   had not since 2020 (#4650; the classic line has the same fix since
   8.1.1, #3904). Under -memory isomalloc, which AMPI programs link,
   mallopt reaches the system allocator; it reported success and changed
-  nothing.
+  nothing (#4760).
 
 Runtime (reconverse):
 
