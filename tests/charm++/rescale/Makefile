@@ -165,7 +165,7 @@ endef
 
 # shrink in $(1) processes, one PE each, with options $(2): PEs leave, and it
 # ends with $(3) PEs. LCI can remove a process with its OFI backend only.
-# $(4): the program, if not shrink.
+# $(4): the program, if not shrink. $(5), $(6): lines it also prints, if given.
 define shrinks
 	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./$(or $(4),shrink) +p$(1) $(2)) > shrink.out 2>&1; rc=$$?; \
 	cat shrink.out; \
@@ -173,6 +173,10 @@ define shrinks
 	  echo "shrink $(2) in $(1) processes: exit $$rc"; exit 1; \
 	elif ! grep -q "shrink: PASSED, $(3) PEs at the end" shrink.out; then \
 	  echo "shrink $(2) in $(1) processes: did not pass with $(3) PEs"; exit 1; \
+	elif [ -n "$(5)" ] && ! grep -q "$(5)" shrink.out; then \
+	  echo "shrink $(2) in $(1) processes: '$(5)' missing"; exit 1; \
+	elif [ -n "$(6)" ] && ! grep -q "$(6)" shrink.out; then \
+	  echo "shrink $(2) in $(1) processes: '$(6)' missing"; exit 1; \
 	fi
 	rm -f shrink.out
 endef
@@ -192,7 +196,8 @@ define shrinkaborts
 endef
 
 # shrink in $(1) processes, one PE each, with options $(3), while $(2) more
-# processes wait to join; it ends with $(4) PEs. $(5): environment.
+# processes wait to join; it ends with $(4) PEs. $(5): environment. $(6): a
+# line it also prints, if given.
 define expands
 	@$(5) LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
 	cat shrink.out; \
@@ -200,6 +205,8 @@ define expands
 	  echo "shrink $(3) in $(1) processes and $(2) that join: exit $$rc"; exit 1; \
 	elif ! grep -q "shrink: PASSED, $(4) PEs at the end" shrink.out; then \
 	  echo "shrink $(3) in $(1) processes and $(2) that join: did not pass with $(4) PEs"; exit 1; \
+	elif [ -n "$(6)" ] && ! grep -q "$(6)" shrink.out; then \
+	  echo "shrink $(3) in $(1) processes and $(2) that join: '$(6)' missing"; exit 1; \
 	fi
 	rm -f shrink.out
 endef
@@ -325,6 +332,11 @@ CKPT_LATE = a disk checkpoint is in progress .* found at the .* \[combo P76\]
 EXPAND_OPTS = +balancer GreedyRefineCentralLB
 SHRINK_OPTS = +rescalable $(EXPAND_OPTS)
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
+# shrink -done: the Branch of the process renumbered from PE 2 to PE 1 ran its .done callbacks
+DONE_RENUMBERED = shrink: -done: PE 1, PE 2 before the rescale, ran the .done callbacks of a CkPut and a CkGet
+DONE_POSTPONED = $(POSTPONE_WARNING): held array messages
+# shrink -done :1: the round after the rescale that adds the joining process's PE
+DONE_JOINED = shrink: -done round 1: a CkPut and a CkGet with .done on each of 3 PEs, 1 rescales carried out
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
 test: rescale lbrescale shrink giveup badmap $(TRACED)
@@ -487,6 +499,10 @@ endif
 	$(call shrinks,4,-chare=1 3 $(SHRINK_OPTS),3)
 	$(call shrinks,4,-ckloop 1 $(SHRINK_OPTS),3)
 	$(call shrinks,3,1 $(SHRINK_OPTS) +balancer GreedyCentralLB,2)
+	@# .done before and after a rescale that renumbers PE 2 to PE 1; with -early also after the postponed rescale point
+	$(call shrinks,3,-done 1 $(SHRINK_OPTS),2,,$(DONE_RENUMBERED))
+	$(call shrinks,3,-done 1 $(SHRINK_OPTS) +region_messages,2,,$(DONE_RENUMBERED))
+	$(call shrinks,3,-done -early 1 $(SHRINK_OPTS) +region_messages,2,,$(DONE_RENUMBERED),$(DONE_POSTPONED))
 	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
 	$(call shrinks,4,-latechare=3 1 $(SHRINK_OPTS),4)
 	$(call shrinks,3,-latechare=1 1 $(SHRINK_OPTS),3)
@@ -514,6 +530,7 @@ endif
 	$(call expands,2,1,-livegroup :1 $(EXPAND_OPTS),2,REFUSED=1)
 	$(call expands,2,1,-latehandler :1 $(EXPAND_OPTS),2,REFUSED=1)
 	$(call expands,2,1,-early :1 $(EXPAND_OPTS),3)
+	$(call expands,2,1,-done :1 $(EXPAND_OPTS) +region_messages,3,,$(DONE_JOINED))
 	$(call expands,3,1,-objloads 2:1 $(EXPAND_OPTS),3)
 	$(call expands,1,3,:3 1$(COMMA)2$(COMMA)3 $(EXPAND_OPTS),1)
 	$(call expands,4,2,1$(COMMA)2:2 $(EXPAND_OPTS),4)
