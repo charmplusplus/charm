@@ -364,7 +364,7 @@ void _registerCommandLineOpt(const char* opt) {
 }
 
 extern bool _roZcSizesLast;  // ckrdma.C
-extern bool _ckptTestOtherBuild;  // cklocation.C
+extern bool _ckptTestOtherBuild;  // ckcheckpoint.C
 
 // +objid_expand, parsed by rank 0 and read by every PE after the node barrier
 static int _objidExpandFactor = 8;

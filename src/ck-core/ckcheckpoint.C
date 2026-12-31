@@ -21,6 +21,7 @@ using std::ostringstream;
 #include "charm++.h"
 #include "ck.h"
 #include "ckcheckpoint.h"
+#include "pup_stl.h"
 #include "cksyncbarrier.h"
 #include "memory-isomalloc.h"
 #include "CkCheckpoint.decl.h"
@@ -507,7 +508,178 @@ void CkCheckpointMgr::SendRestartCB(void){
 	  restartCB.send();
 }
 
-void CkPupROData(PUP::er &p)
+extern const char* const CmiCommitID;
+bool _ckptTestOtherBuild = false;  // +checkpoint_test_other_build (init.C)
+
+// First in RO.dat and in every CkPupROData: a file written by a build without it
+// starts with its PE count or its readonly count instead.
+static const int IDENTITY_MARKER = 0x4F424A34;  // "OBJ4"
+
+// Build options and sizes that change what pup methods write.
+static std::vector<std::pair<const char*, int>> layoutOptions()
+{
+  return {
+#if CMK_ERROR_CHECKING
+      {"error checking", 1},
+#else
+      {"error checking", 0},
+#endif
+#if CMK_LBDB_ON
+      {"load balancing", 1},
+#else
+      {"load balancing", 0},
+#endif
+#if CMK_MEM_CHECKPOINT
+      {"in-memory checkpoint", 1},
+#else
+      {"in-memory checkpoint", 0},
+#endif
+#if CMK_GRID_QUEUE_AVAILABLE
+      {"grid queue", 1},
+#else
+      {"grid queue", 0},
+#endif
+#ifdef CMK_CHARE_USE_PTR
+      {"chare pointers", 1},
+#else
+      {"chare pointers", 0},
+#endif
+#ifdef BINOMIAL_TREE
+      {"binomial reduction tree", 1},
+#else
+      {"binomial reduction tree", 0},
+#endif
+      {"refnum bytes", (int)sizeof(CMK_REFNUM_TYPE)},
+      {"array index ints", CK_ARRAYINDEX_MAXLEN},
+      {"array listener ints", CK_ARRAYLISTENER_MAXLEN},
+      {"envelope bytes", (int)sizeof(envelope)},
+      {"collection bits", (int)ck::ObjID::bits::COLLECTION_BITS},
+      {"wide collection bits", (int)ck::ObjID::bits::WIDE_COLLECTION_BITS},
+  };
+}
+
+// FNV-1a over what the program registered, in registration order: checkpoints
+// hold entry, chare, message and reducer numbers and readonly bytes.
+static CmiUInt8 registrationHash()
+{
+  CmiUInt8 h = 0xcbf29ce484222325ULL;
+  auto addBytes = [&h](const void* bytes, size_t n) {
+    const unsigned char* b = (const unsigned char*)bytes;
+    for (size_t i = 0; i < n; ++i)
+    {
+      h ^= b[i];
+      h *= 0x100000001b3ULL;
+    }
+  };
+  auto addInt = [&](CmiInt8 v) { addBytes(&v, sizeof(v)); };
+  auto addName = [&](const char* s) {
+    if (s == nullptr) s = "";
+    addBytes(s, strlen(s) + 1);
+  };
+  addInt(_entryTable.size());
+  for (size_t i = 0; i < _entryTable.size(); ++i)
+  {
+    const EntryInfo* e = _entryTable[i];
+    addName(e ? e->name : nullptr);
+    addInt(e ? e->chareIdx : -1);
+    addInt(e ? e->msgIdx : -1);
+  }
+  addInt(_chareTable.size());
+  for (size_t i = 0; i < _chareTable.size(); ++i)
+    addName(_chareTable[i] ? _chareTable[i]->name : nullptr);
+  addInt(_msgTable.size());
+  for (size_t i = 0; i < _msgTable.size(); ++i)
+    addName(_msgTable[i] ? _msgTable[i]->name : nullptr);
+  addInt(_readonlyTable.size());
+  for (size_t i = 0; i < _readonlyTable.size(); ++i)
+  {
+    const ReadonlyInfo* r = _readonlyTable[i];
+    addName(r->name);
+    addName(r->type);
+    addInt(r->size);
+  }
+  addInt(_readonlyMsgs.size());
+  for (size_t i = 0; i < _readonlyMsgs.size(); ++i)
+  {
+    addName(_readonlyMsgs[i]->name);
+    addName(_readonlyMsgs[i]->type);
+  }
+  const std::vector<const char*> reducers = CkReduction::reducerNames();
+  addInt(reducers.size());
+  for (const char* name : reducers) addName(name);
+  return h;
+}
+
+// A restart refuses another build's checkpoint, and a process joining at a
+// rescale refuses the job's state (ckrescale.C), before reading anything else.
+static void refuseBuild(const std::string& restart, const std::string& join)
+{
+  if (_ckRescaleJoining())
+    CkAbort("This process cannot join the job: %s. Start it with the job's program"
+            " and Charm++ build.\n", join.c_str());
+  CkAbort("%s. Restart with the program and Charm++ build that wrote the"
+          " checkpoint.\n", restart.c_str());
+}
+
+static std::string describeOptions(const std::vector<int>& theirs, const std::vector<int>& ours,
+                                   const std::vector<std::pair<const char*, int>>& names)
+{
+  if (theirs.size() != ours.size()) return "a different set of options";
+  std::string d;
+  for (size_t i = 0; i < ours.size(); ++i)
+    if (theirs[i] != ours[i])
+      d += (d.empty() ? "" : "; ") + std::string(names[i].first) + " " +
+           std::to_string(theirs[i]) + " there, " + std::to_string(ours[i]) + " here";
+  return d;
+}
+
+// The marker, the Charm++ commit, the build options and the program's
+// registrations: a checkpoint restarts only with the program and Charm++ build
+// that wrote it.
+static void pupBuildIdentity(PUP::er& p)
+{
+  int marker = IDENTITY_MARKER;
+  p | marker;
+  if (p.isUnpacking() && marker != IDENTITY_MARKER)
+    refuseBuild("Checkpoint was written by another Charm++ build (one that did not record"
+                " its build); this build cannot restore it",
+                "the job runs another Charm++ build (one that did not record its build)");
+  std::string commit = CmiCommitID;
+  p | commit;
+  if (p.isUnpacking() && commit != CmiCommitID)
+    refuseBuild(std::string("Checkpoint was written by Charm++ ") + commit +
+                    "; this program uses Charm++ " + CmiCommitID,
+                std::string("it was built from Charm++ ") + CmiCommitID +
+                    ", the job from Charm++ " + commit);
+  const std::vector<std::pair<const char*, int>> named = layoutOptions();
+  std::vector<int> ours;
+  for (const auto& o : named) ours.push_back(o.second);
+  std::vector<int> options = ours;
+  p | options;
+  if (p.isUnpacking() && options != ours)
+  {
+    const std::string d = describeOptions(options, ours, named);
+    refuseBuild("Checkpoint was written by Charm++ " + commit + " built with different options"
+                    " (error checking or another option that changes the checkpoint layout: " +
+                    d + ")",
+                "it was built with different options than the job (error checking or another"
+                " option that changes the checkpoint layout: " + d + ")");
+  }
+  const CmiUInt8 current = registrationHash();
+  CmiUInt8 hash = current;
+  p | hash;
+  if (p.isUnpacking() && hash != (_ckptTestOtherBuild ? ~current : current))
+    refuseBuild("Checkpoint was written with the same Charm++ commit (" + commit +
+                    ") and options, but the program's entry methods, chares, messages,"
+                    " readonlies or reducers differ from this program's, or classes were"
+                    " registered after start-up (CkDyn late registration)",
+                "it was built from a different program than the job (Charm++ " + commit +
+                    "), or the job registered classes after start-up (CkDyn late"
+                    " registration)");
+}
+
+// The readonlies, the element id layout and the readonly messages.
+static void pupReadonlies(PUP::er &p)
 {
 	int _numReadonlies = 0;
 	int _numReadonlyMsgs = 0;
@@ -527,10 +699,19 @@ void CkPupROData(PUP::er &p)
 	ck::objid::pupLayout(p);
 	if (!p.isUnpacking()) _numReadonlyMsgs=_readonlyMsgs.size();
         p|_numReadonlyMsgs;
+	if (p.isUnpacking() && _numReadonlyMsgs != (int)_readonlyMsgs.size())
+	  CkAbort("Checkpoint has %d readonly messages; this program has %zu.\n",
+	          _numReadonlyMsgs, _readonlyMsgs.size());
 	for(int i=0;i<_numReadonlyMsgs; i++){
 		ReadonlyMsgInfo *c = _readonlyMsgs[i];
 		CkPupMessage(p,c->pMsg);
 	}
+}
+
+void CkPupROData(PUP::er &p)
+{
+	pupBuildIdentity(p);
+	pupReadonlies(p);
 }
 
 // handle main chare
@@ -888,13 +1069,14 @@ static bool checkpointOne(const char* dirname, CkCallback& cb, bool requestStatu
 	// save readonlys, and callback BTW
 	FILE* fRO = openCheckpointFile(dirname, "RO", "wb", -1);
 	PUP::toDisk pRO(fRO, PUP::er::IS_CHECKPOINT);
+	pupBuildIdentity(pRO);
 	int _numPes = CkNumPes();
 	pRO|_numPes;
 	int _numNodes = CkNumNodes();
 
 	pRO|_numNodes;
 	pRO|cb;
-	CkPupROData(pRO);
+	pupReadonlies(pRO);
 	pRO|requestStatus;
 
 	if(pRO.checkError())
@@ -974,11 +1156,12 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
 	FILE* fRO = openCheckpointFile(dirname, "RO", "rb", -1);
 	int _numPes = -1;
 	PUP::fromDisk pRO(fRO, PUP::er::IS_CHECKPOINT);
+	pupBuildIdentity(pRO);
 	pRO|_numPes;
 	int _numNodes = -1;
 	pRO|_numNodes;
 	pRO|globalCb;
-	if (CmiMyRank() == 0) CkPupROData(pRO);
+	if (CmiMyRank() == 0) pupReadonlies(pRO);
 	bool requestStatus = false;
 	pRO|requestStatus;
 	CmiFclose(fRO);

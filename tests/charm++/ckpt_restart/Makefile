@@ -155,23 +155,35 @@ test-plain-main: ckpt_plain_main
 	fi
 	-rm -rf plain_main.log abort-plain-main.out
 
-# A checkpoint restarts only with the program and Charm++ build that wrote it:
-# +checkpoint_test_other_build makes the restart see other registrations, and
-# it must exit nonzero with OTHER_BUILD_MSG. One process, as in test-plain-main.
-OTHER_BUILD_MSG = but the program's entry methods, chares or messages differ
-test-other-build: ckpt_restart
+# A checkpoint restarts only with the program and Charm++ build that wrote it.
+# Each restart below must exit nonzero with its message: with
+# +checkpoint_test_other_build (the restart sees other registrations); by
+# another program (ckpt_singleton, whose readonlies differ, from ckpt_restart's
+# checkpoint); and from a file that does not start with the build identity (its
+# first 4 bytes overwritten, as a file written before it starts with the PE
+# count). One process, as in test-plain-main.
+OTHER_PROGRAM_MSG = but the program's entry methods, chares, messages, readonlies or reducers differ
+OLD_FILE_MSG = written by another Charm++ build (one that did not record its build)
+# $(1): arguments of a ckpt_restart run that must abort; $(2): text its output must contain.
+define restart_abort
+	@TESTRUN_PROCS=1 $(call run, ./ckpt_restart $(1) ) > abort-other-build.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-other-build.out; echo "ckpt_restart $(1): expected a nonzero exit"; exit 1; \
+	elif ! grep "$(2)" abort-other-build.out > /dev/null; then \
+	  cat abort-other-build.out; echo "ckpt_restart $(1): abort message missing"; exit 1; \
+	else \
+	  echo "ckpt_restart $(1) passed (exit $$rc)"; \
+	fi
+endef
+test-other-build: ckpt_restart ckpt_singleton
 	-rm -rf log
 	TESTRUN_PROCS=1 $(call run, $(CKPT) +p2 )
 	-sync
-	@TESTRUN_PROCS=1 $(call run, ./ckpt_restart +p2 +restart log +checkpoint_test_other_build ) > abort-other-build.out 2>&1; rc=$$?; \
-	if [ $$rc -eq 0 ]; then \
-	  cat abort-other-build.out; echo "ckpt_restart other build: expected a nonzero exit"; exit 1; \
-	elif ! grep "$(OTHER_BUILD_MSG)" abort-other-build.out > /dev/null; then \
-	  cat abort-other-build.out; echo "ckpt_restart other build: abort message missing"; exit 1; \
-	else \
-	  echo "ckpt_restart other build passed (exit $$rc)"; \
-	fi
-	-rm -rf log abort-other-build.out
+	$(call restart_abort,+p2 +restart log +checkpoint_test_other_build,$(OTHER_PROGRAM_MSG))
+	$(call singleton_abort,+p2 +restart log,$(OTHER_PROGRAM_MSG))
+	perl -e 'open(my $$f, "+<", "log/RO.dat") or die "log/RO.dat: $$!"; binmode $$f; print $$f "XXXX"; close $$f or die'
+	$(call restart_abort,+p2 +restart log,$(OLD_FILE_MSG))
+	-rm -rf log abort-other-build.out abort-singleton.out
 
 # Singleton (plain) chares deleted before a checkpoint: the restart on the same
 # PE count must keep the surviving chares at their slots and their virtual ids

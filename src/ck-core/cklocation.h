@@ -407,9 +407,8 @@ struct Layout
 /// Called once per process (rank 0) before any chare array exists.
 void initLayout(int expandFactor, int trancheLog2Cap);
 const Layout& getLayout();
-/// Checkpoint the layout and the build identity with the readonlies; on restore
-/// it aborts on another build and replaces the startup layout of this process
-/// (called by CkPupROData).
+/// Checkpoint the layout with the readonlies; on restore it replaces the
+/// startup layout of this process (called by CkPupROData).
 void pupLayout(PUP::er& p);
 /// Hash key of an index, in [0, 2^keyBits): a pure function of the index bytes.
 CmiUInt8 indexHashKey(const CkArrayIndex& idx);
