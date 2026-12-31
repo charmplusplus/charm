@@ -10274,6 +10274,14 @@ restarting the old checkpoint on a different number of physical
 processors. This provides the flexibility to expand or shrink your
 application when the availability of computing resources changes.
 
+A checkpoint restarts only with the program and the Charm++ build that
+wrote it: the checkpoint records the Charm++ commit and a hash of the
+program's entry methods, chares and messages, and a restart by another
+build aborts with a message that names both commits, or says that the
+commit is the same but the program's entry methods, chares or messages
+differ. Restart with the program and Charm++ build that wrote the
+checkpoint.
+
 Migratable threads (AMPI ranks, TCharm threads and threaded entry
 methods whose stacks Isomalloc manages) are restored at the addresses
 they had when the checkpoint was written, and the restart checks that

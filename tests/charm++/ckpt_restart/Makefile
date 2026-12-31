@@ -126,6 +126,7 @@ endif
 	$(call run, ./ckpt_restart +p4 +restart log -expect-check ref.chk )
 	-rm -rf log ref.chk
 	$(MAKE) test-plain-main
+	$(MAKE) test-other-build
 	$(MAKE) test-singleton
 	$(MAKE) test-ckio
 	$(MAKE) test-groupid
@@ -153,6 +154,24 @@ test-plain-main: ckpt_plain_main
 	  echo "ckpt_plain_main restart passed (exit $$rc)"; \
 	fi
 	-rm -rf plain_main.log abort-plain-main.out
+
+# A checkpoint restarts only with the program and Charm++ build that wrote it:
+# +checkpoint_test_other_build makes the restart see other registrations, and
+# it must exit nonzero with OTHER_BUILD_MSG. One process, as in test-plain-main.
+OTHER_BUILD_MSG = but the program's entry methods, chares or messages differ
+test-other-build: ckpt_restart
+	-rm -rf log
+	TESTRUN_PROCS=1 $(call run, $(CKPT) +p2 )
+	-sync
+	@TESTRUN_PROCS=1 $(call run, ./ckpt_restart +p2 +restart log +checkpoint_test_other_build ) > abort-other-build.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-other-build.out; echo "ckpt_restart other build: expected a nonzero exit"; exit 1; \
+	elif ! grep "$(OTHER_BUILD_MSG)" abort-other-build.out > /dev/null; then \
+	  cat abort-other-build.out; echo "ckpt_restart other build: abort message missing"; exit 1; \
+	else \
+	  echo "ckpt_restart other build passed (exit $$rc)"; \
+	fi
+	-rm -rf log abort-other-build.out
 
 # Singleton (plain) chares deleted before a checkpoint: the restart on the same
 # PE count must keep the surviving chares at their slots and their virtual ids
@@ -350,5 +369,5 @@ smptest:
 
 clean:
 	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio ckpt_groupid create_in_pup ckpt_ckloop charmrun \
-	  ref.chk abort-plain-main.out abort-singleton.out abort-create.out distlb-restart.out ckpt_ckio.dat
+	  ref.chk abort-plain-main.out abort-other-build.out abort-singleton.out abort-create.out distlb-restart.out ckpt_ckio.dat
 	rm -rf log/ plain_main.log singleton.log ckio.log groupid.log create.log ckloop.log

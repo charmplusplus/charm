@@ -3560,6 +3560,9 @@ void CkLocMgr::flushAllRecs(void) { flushLocalRecs(); }
 // read by every PE after the node barriers that follow both.
 CksvDeclare(ck::objid::Layout, _objidLayout);
 
+extern const char* const CmiCommitID;
+bool _ckptTestOtherBuild = false;  // +checkpoint_test_other_build (init.C)
+
 namespace ck {
 namespace objid {
 
@@ -3574,11 +3577,68 @@ const Layout& getLayout() { return CksvAccess(_objidLayout); }
 
 // Precedes the layout in a checkpoint and also marks the format of the group
 // records read after it, so that a checkpoint written without one (by a build
-// before the 64-bit object id redesign), with "OBJ1" (no collection widths) or
-// with "OBJ2" (LBManager record without useBarrier) fails here, not by misreading
-// what follows.
-static const int LAYOUT_MARKER = 0x4F424A33;  // "OBJ3"
+// before the 64-bit object id redesign), with "OBJ1" (no collection widths),
+// "OBJ2" (LBManager record without useBarrier) or "OBJ3" (no build identity)
+// fails here, not by misreading what follows.
+static const int LAYOUT_MARKER = 0x4F424A34;  // "OBJ4"
+static const int LAYOUT_MARKER_OBJ3 = 0x4F424A33;
 static const int LAYOUT_MARKER_OBJ2 = 0x4F424A32;
+
+// FNV-1a over the registered entry methods (name, chare, message), chares and
+// messages, in index order: checkpoints hold entry, chare and message numbers.
+static CmiUInt8 registrationHash()
+{
+  CmiUInt8 h = 0xcbf29ce484222325ULL;
+  auto addBytes = [&h](const void* bytes, size_t n) {
+    const unsigned char* b = (const unsigned char*)bytes;
+    for (size_t i = 0; i < n; ++i)
+    {
+      h ^= b[i];
+      h *= 0x100000001b3ULL;
+    }
+  };
+  auto addInt = [&](CmiInt8 v) { addBytes(&v, sizeof(v)); };
+  auto addName = [&](const char* s) {
+    if (s == nullptr) s = "";
+    addBytes(s, strlen(s) + 1);
+  };
+  addInt(_entryTable.size());
+  for (size_t i = 0; i < _entryTable.size(); ++i)
+  {
+    const EntryInfo* e = _entryTable[i];
+    addName(e ? e->name : nullptr);
+    addInt(e ? e->chareIdx : -1);
+    addInt(e ? e->msgIdx : -1);
+  }
+  addInt(_chareTable.size());
+  for (size_t i = 0; i < _chareTable.size(); ++i)
+    addName(_chareTable[i] ? _chareTable[i]->name : nullptr);
+  addInt(_msgTable.size());
+  for (size_t i = 0; i < _msgTable.size(); ++i)
+    addName(_msgTable[i] ? _msgTable[i]->name : nullptr);
+  return h;
+}
+
+// The Charm++ commit and the program's registrations: a checkpoint restarts only
+// with the program and Charm++ build that wrote it.
+static void pupBuildIdentity(PUP::er& p)
+{
+  std::string commit = CmiCommitID;
+  const CmiUInt8 current = registrationHash();
+  CmiUInt8 hash = current;
+  p | commit;
+  p | hash;
+  if (!p.isUnpacking()) return;
+  if (commit != CmiCommitID)
+    CkAbort("Checkpoint was written by Charm++ %s; this program uses Charm++ %s."
+            " Restart with the program and Charm++ build that wrote the checkpoint.\n",
+            commit.c_str(), CmiCommitID);
+  if (hash != (_ckptTestOtherBuild ? ~current : current))
+    CkAbort("Checkpoint was written with the same Charm++ commit (%s), but the"
+            " program's entry methods, chares or messages differ from this program's."
+            " Restart with the program and Charm++ build that wrote the checkpoint.\n",
+            CmiCommitID);
+}
 
 void pupLayout(PUP::er& p)
 {
@@ -3588,6 +3648,10 @@ void pupLayout(PUP::er& p)
     CkAbort("Checkpoint was written by an older Charm++ 9 build (9.0.0-beta1 or an"
             " earlier development build), whose group records this build cannot read;"
             " rewrite the checkpoint with this build.\n");
+  if (p.isUnpacking() && marker == LAYOUT_MARKER_OBJ3)
+    CkAbort("Checkpoint was written by another Charm++ build (one that did not record"
+            " its build); this build cannot restore it. Restart with the program and"
+            " Charm++ build that wrote the checkpoint.\n");
   if (p.isUnpacking() && marker != LAYOUT_MARKER)
     CkAbort("Checkpoint has no current object id layout record (written by a Charm++"
             " build before the 64-bit object id redesign or its part 2, or corrupt);"
@@ -3605,6 +3669,7 @@ void pupLayout(PUP::er& p)
             " build of the same -DCMK_OBJID_COLLECTION_BITS.\n",
             collectionBits, wideCollectionBits, (int)ObjID::bits::COLLECTION_BITS,
             (int)ObjID::bits::WIDE_COLLECTION_BITS);
+  pupBuildIdentity(p);
   if (p.isUnpacking())
   {
     Layout restored;
