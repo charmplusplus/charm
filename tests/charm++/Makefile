@@ -8,6 +8,7 @@ DIRS = \
   ckdyn \
   ckloop \
   migratable_threads \
+  memory_mallopt \
   provisioning \
   load_balancing \
   ckpt_restart \

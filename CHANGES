@@ -455,7 +455,9 @@ Since beta1:
   example Cjacobi3D jacobi-get (#4396); CentralPredictor read past its
   data (#4296). A build with the nolb word (CMK_LBDB_ON=0) compiles; it
   had not since 2020 (#4650; the classic line has the same fix since
-  8.1.1, #3904).
+  8.1.1, #3904). Under -memory isomalloc, which AMPI programs link,
+  mallopt reaches the system allocator; it reported success and changed
+  nothing.
 
 Runtime (reconverse):
 
