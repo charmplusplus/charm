@@ -376,6 +376,8 @@ public:
   // message of a restarted run.
   void resumed()
   {
+    if (CkDiskCheckpointInProgress())
+      CkAbort("The checkpoint is still in progress in its callback\n");
     if (pendingCkpt)
     {
       pendingCkpt = false;
