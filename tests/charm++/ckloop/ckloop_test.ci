@@ -15,6 +15,7 @@ mainmodule ckloop_test {
     entry void setPolicy(int sched);
     entry void run(LoopCase c);
     entry void destroyHelpers();
+    entry void helperGone();
     entry void checkDestroyed();
   };
 };

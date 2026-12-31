@@ -65,6 +65,8 @@ static void body(int first, int last, void* result, int paramNum, void* param)
   data->done.fetch_add(last - first + 1, std::memory_order_release);
 }
 
+static std::atomic<bool> busy(false);
+
 class Caller : public CBase_Caller
 {
 public:
@@ -76,10 +78,25 @@ public:
     contribute(CkCallback(CkReductionTarget(Main, next), mainProxy));
   }
 
+  // Rank 1 is busy until the helper of rank 0 is gone, so the notice of rank 0's
+  // last loop is still in its queue then.
   void destroyHelpers()
   {
-    if (CkMyRank() == 0) CkLoop_DestroyHelpers();
+    if (CkMyRank() == 1)
+    {
+      busy = true;
+      while (busy) std::this_thread::yield();
+    }
+    if (CkMyRank() != 0) return;
+    while (CkMyNodeSize() > 1 && !busy) std::this_thread::yield();
+    CkLoop_SetSchedPolicy(CKLOOP_LIST);  // a notice to every rank
+    LoopData data(CkMyNodeSize() * INDICES_PER_CHUNK);
+    CkLoop_Parallelize(body, CKLOOP_NONE, &data, CkMyNodeSize(), 0,
+                       (int)data.visits.size() - 1, 1);
+    CkLoop_DestroyHelpers();
+    thisProxy[CkMyPe()].helperGone();
   }
+  void helperGone() { busy = false; }
   void checkDestroyed()
   {
     if (CkLocalSingletons() != 0) CkAbort("ckloop: a helper was not destroyed\n");
