@@ -245,6 +245,22 @@ endef
 
 CKPT_MSG = restored from a checkpoint cannot be used
 
+# region_basic done and get on +p2 with +counter_table just above the per-PE
+# peak of Converse counters, for at least 50 times the table in .done
+# transfers per PE (done: 8 per round, get: 4): a .done counter that is not
+# given back fills the table. +p2 holds 4 of the 8 elements on each PE.
+# done: each element's CkCounter of 2 and the .done puts of its round, 2 per
+# element, all issued in start's broadcast before any of their actions runs;
+# a round's puts follow only after both callbacks of the last one ran
+# (tryNextLD): peak 4 + 8 = 12. get: each element's .local counter (getCtr)
+# and its one .done get (fetch slot 0), whose next follows only after the
+# owner saw both gets: peak at most 4 + 4 = 8. Regions without a counter use
+# none. Margin 2.
+DONE_TABLE = 14
+DONE_ROUNDS = 100
+GET_TABLE = 10
+GET_ROUNDS = 150
+
 # $(1): a mode run after a restart from region_ckpt.log, which must exit
 # nonzero and print CKPT_MSG. Written and restarted in one process (an abort
 # in one process of an lcrun job may leave the other running).
@@ -296,6 +312,9 @@ endif
 # time (the three never-ending holds wait 20 s each; one is kept).
 #   region_basic +p4 all      every basic pattern: regions of own and alloc
 #                             memory, counters, gets, group and chare origins
+#   region_basic +p2 done, get with +counter_table, direct and with
+#                             +region_messages: every .done counter is given
+#                             back (DONE_TABLE, GET_TABLE)
 #   region_teardown +p4 all   destroy(cb) with work pending, deleted owners
 #                             and origins, arrays destroyed whole, .local
 #   region_sdag +p4 all       SDAG, [threaded] and prioritized actions; group,
@@ -370,6 +389,10 @@ endif
 test-pr: all
 ifeq ($(MSGMODE),)
 	$(call run, ./region_basic +p4 all )
+	TESTRUN_PROCS=1 $(call run, ./region_basic +p2 done -r $(DONE_ROUNDS) +counter_table $(DONE_TABLE) )
+	TESTRUN_PROCS=1 $(call run, ./region_basic +p2 done -r $(DONE_ROUNDS) +counter_table $(DONE_TABLE) $(MSGOPT) )
+	TESTRUN_PROCS=1 $(call run, ./region_basic +p2 get -r $(GET_ROUNDS) +counter_table $(GET_TABLE) )
+	TESTRUN_PROCS=1 $(call run, ./region_basic +p2 get -r $(GET_ROUNDS) +counter_table $(GET_TABLE) $(MSGOPT) )
 endif
 	$(call run, ./region_teardown +p4 all )
 	$(call run, ./region_sdag +p4 all )

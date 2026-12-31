@@ -51,6 +51,8 @@ mainmodule shrink {
     entry void demandMade();
     entry void propMade();
     entry [reductiontarget] void keptCount(int n);
+    entry void donePart();
+    entry void doneDestroyed();
     entry [reductiontarget] void countedCount(int n, int made[n]);
   };
   array [1D] Cell {
@@ -90,6 +92,12 @@ mainmodule shrink {
   };
   array [6D] Fresh {
     entry Fresh(int start);
+  };
+  array [1D] Holder {
+    entry Holder(int round);
+    entry void landed();
+    entry void destroyRegion();
+    entry void destroyed();
   };
   nodegroup [migratable] LateNode {
     entry LateNode();
@@ -140,6 +148,9 @@ mainmodule shrink {
     entry void makeSection(int kind);
     entry void haveSection(CProxySection_Cell s);
     entry void multicast(int it);
+    entry void doneTarget(CkTarget t, int owner, int round);
+    entry void putDone();
+    entry void getDone();
   };
   nodegroup [migratable] NodeBranch {
     entry NodeBranch();

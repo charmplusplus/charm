@@ -12224,8 +12224,7 @@ be read by the transfer.
 
 - ``CkPutOpts().done(cb)`` runs ``cb`` on the calling PE once ``src`` may be
   overwritten. Each such transfer holds one of the PE's Converse counters
-  (at most 65,536, with ``+counter_table``) until ``cb`` runs, and the PE
-  keeps the counters it used for later ``.done`` transfers. For many
+  (at most 65,536, with ``+counter_table``) until ``cb`` runs. For many
   transfers in flight at once, use ``.local``.
 - ``CkPutOpts().local(&c)``, for many puts: ``c`` is a ``CkCounter`` of the
   calling object, lowered once per put when its source is free, so one action
