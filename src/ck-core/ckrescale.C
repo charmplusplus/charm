@@ -11,6 +11,7 @@
 #include "spanningTree.h"
 #include "LBManager.h"
 #include "cksyncbarrier.h"
+#include "ckpersistent-impl.h"
 #include "TopoManager.h"
 #include <algorithm>
 
@@ -51,6 +52,7 @@ struct RescaleStateMsg {
   int lbIndex;                // LBManager's current balancer
   int centralPe;              // +LBCentPE's, in the present numbering
   int syncResume;             // _lb_args': 0 under +LBNoSyncResume
+  int regionMessages;         // +region_messages
   size_t size;
 };
 
@@ -284,19 +286,21 @@ void _ckRescalePointHandler(void *msg) {
 
 // PE 0's readonlies, groups and nodegroups, in the order of a checkpoint, and
 // homes to compare.
-static void pupState(PUP::er &p) {
+static void pupState(PUP::er &p, std::vector<int> &homes) {
   CkPupSectionHomes(p);
   CkPupROData(p);
   CkPupGroupData(p);
   CkPupNodeGroupData(p);
-  CkLocationRescaleCompareHomes(p);
+  p | homes;
 }
 
 // PE 0, after its resets and before anything else runs: sends the state to
 // every PE that has just joined.
 static void sendState() {
+  std::vector<int> homes;  // before the sizing: a map may keep what it computes
+  CkLocationRescaleGetHomes(homes);
   PUP::sizer s(PUP::er::IS_CHECKPOINT);
-  pupState(s);
+  pupState(s, homes);
   for (int pe = CmiRescaleKeptNodes(); pe < CkNumPes(); pe++) {
     const size_t bytes = sizeof(RescaleStateMsg) + s.size();
     if (bytes > INT_MAX)
@@ -310,10 +314,14 @@ static void sendState() {
     m->lbIndex = LBManager::Object() != nullptr ? LBManager::Object()->currentLB() : 0;
     m->centralPe = _lb_args.central_pe();
     m->syncResume = _lb_args.syncResume();
+    m->regionMessages = CkPersistentMessageMode();
     m->size = s.size();
     PUP::toMem p(m + 1, PUP::er::IS_CHECKPOINT);
-    pupState(p);
-    CkAssert(p.size() == s.size());
+    pupState(p, homes);
+    if (p.size() != s.size())
+      CkAbort("Rescale: the readonlies and groups for a new PE took %zu bytes when sized, and %zu "
+              "when packed: a pup method gives a different size the second time\n",
+              s.size(), p.size());
     CmiSetHandler(m, _ckRescaleStateHandlerIdx);
     CmiSyncSendAndFree(pe, (int)bytes, (char *)m);
   }
@@ -374,10 +382,13 @@ void _ckRescaleStateHandler(void *msg) {
   g_startCount = m->startCount;
   _lb_args.central_pe() = m->centralPe;
   _lb_args.syncResume() = m->syncResume != 0;
+  CkPersistentSetMessageMode(m->regionMessages != 0);
   _inrestart = g_joining = true;
   PUP::fromMem p(m + 1, PUP::er::IS_CHECKPOINT);
-  pupState(p);
+  std::vector<int> homes;
+  pupState(p, homes);
   CkAssert(p.size() == m->size);
+  CkLocationRescaleCheckHomes(homes);
   _inrestart = g_joining = false;
   if (CkSyncBarrier::object() != nullptr) CkSyncBarrier::object()->setEpoch(m->barrierEpoch);
 #if CMK_LBDB_ON

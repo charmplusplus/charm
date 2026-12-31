@@ -9,7 +9,7 @@ shift 2
 run=${TESTRUN:-../../../bin/testrun}
 dir=$(mktemp -d) || exit 1
 CHARM_COORDINATOR_TOKEN=test-$$; export CHARM_COORDINATOR_TOKEN
-"$(dirname "$run")/charm_coordinator" --port 0 --initial-size $procs 2> "$dir/coord" &
+"$(dirname "$run")/charm_coordinator" --port 0 2> "$dir/coord" &
 cpid=$!
 trap 'kill $cpid; wait $cpid 2>/dev/null; cat "$dir/coord"; rm -rf "$dir"' EXIT
 port=

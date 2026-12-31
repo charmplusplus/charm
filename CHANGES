@@ -166,6 +166,17 @@ Since beta1:
   (#4446). benchmarks/charm++/commbench is one benchmark for Charm++ and
   Converse communication (#4279, #4444).
 
+- Changed: chares created on CK_PE_ANY are now placed by the
+  neighborhood seed balancer instead of at random. A chare created alone
+  usually stays on the PE that creates it, and a PE runs the newest of
+  these chares first. Chares with priorities are placed as before. Build
+  with --with-cmake-args=-DRECONVERSE_SEED_LB=rand for random placement
+  (reconverse #185).
+
+- Changed, interop: main's argv loses the options Converse and Charm++
+  consumed, as in classic Charm++; argc is not updated, so programs use
+  CmiGetArgc(argv) (reconverse #443, #446).
+
 - Faster: nodegroup lookups take no process-wide lock (#4325); group,
   array and nodegroup broadcasts are queued fewer times (#4339); an
   [expedited] send to the sender's own PE skips the priority queue
@@ -1290,6 +1301,12 @@ Arrays, reductions, multicast and load balancing:
   16 processes of 8 PEs). An object that does not fit on its PE now stays
   there when that PE is among the least loaded. With more objects per
   PE, moves that follow noise in the measured loads remain. (#4627)
+
+- ScotchLB is unsupported in 9.0: CI neither builds nor tests it, and
+  issue #3401 (floating-point exceptions in ScotchLB) is open.
+  ScotchRefineLB and ScotchTopoLB have no build target. Use MetisLB for
+  graph partitioning. Manual: the ScotchLB entry in the list of
+  balancers.
 
 - TreeLB's +LBNoBackground now drops only the measured background load
   and keeps the load of non-migratable objects, as CentralLB does;

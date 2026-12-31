@@ -33,7 +33,7 @@ mode=$1; shift
 out=server.out
 if [ "$mode" = resize ]; then
   CHARM_COORDINATOR_TOKEN=test-$$; export CHARM_COORDINATOR_TOKEN
-  $COORD --port 0 --initial-size 2 2> coord.out &
+  $COORD --port 0 2> coord.out &
   cpid=$!
   trap 'kill $cpid; wait $cpid 2>/dev/null; rm -f coord.out join.out' EXIT
   cport=

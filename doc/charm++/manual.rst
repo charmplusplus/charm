@@ -3267,6 +3267,15 @@ infrastructure:
   options to point to the include and library directories used,
   respectively. (``+balancer ScotchLB``)
 
+  ScotchLB is unsupported in Charm++ 9.0. Charm++'s CI neither builds
+  nor tests it, and issue #3401 (floating-point exceptions with
+  ScotchLB) is open. ScotchLB also divides by the largest object load
+  without checking for zero, so a step in which no object has any
+  measured load gives SCOTCH undefined weights. The sources of
+  ScotchRefineLB and ScotchTopoLB are in the tree but have no build
+  target. For graph partitioning use MetisLB, which needs no external
+  library. Support for ScotchLB is planned for a later release.
+
 The following centralized greedy balancers use the CentralLB
 infrastructure as well. Each balances the load dimension that binds the
 step, as MetisLB does: host time across PEs, or, on a GPU build where
@@ -3714,12 +3723,11 @@ Metabalancer feature to automatically decide which load balancing
 strategy to invoke. A model trained on a generic representative load
 imbalance benchmark can be found in ``charm/src/ck-ldb/rf_model``.
 Metabalancer makes a decision on which load balancing strategy to
-invoke out of a subset of strategies, namely GreedyLB, RefineLB,
-HybridLB, DistributedLB, MetisLB and ScotchLB. For using the model
-based prediction in Metabalancer, Charm++ needs to be built with all
-the above load balancing strategies, including ScotchLB, which relies
-on the external graph partitioning library SCOTCH specified in Section
-:numref:`lbStrategy`.
+invoke out of a subset of strategies, namely GreedyLB, GreedyRefineLB,
+RefineLB, HybridLB, DistributedLB and MetisLB, all of which are built
+by default. ScotchLB is not among them. A choice of DistributedLB or
+MetisLB currently leaves the previous strategy in place: switching to
+them is not implemented.
 
 .. _lbarray:
 
@@ -4379,51 +4387,41 @@ Seed load balancing involves the movement of object creation messages,
 or "seeds", to create a balance of work across a set of processors. This
 seed load balancing scheme is used to balance chares at creation time.
 After the chare constructor is executed on a processor, the seed
-balancer does not migrate it. Depending on the movement strategy,
-several seed load balancers are available now. Examples can be found
+balancer does not migrate it. Examples can be found in
 ``examples/charm++/NQueen``.
 
-#. | *random*
+Charm++ on reconverse is built with one seed balancer:
+
+#. | *neighborhood* (the default)
+   | Each PE keeps the seeds it creates in its own queue and exchanges load
+     information with a few neighbors: some PEs of its own process, and PEs
+     chosen by a random regular graph over all PEs. The load of a PE is the
+     number of its waiting seeds and messages. A PE whose load is above the
+     level that it and its neighbors would reach with their seeds spread
+     evenly sends seeds to the neighbors below that level, first within its
+     own process. A chare created alone usually stays on the PE that created
+     it, unless messages are waiting there. Chares created with a priority are
+     placed at random instead, in queues that keep priorities. A PE runs its other
+     chares newest first, also with FIFO queueing.
+
+#. | *rand*
    | A strategy that places seeds randomly when they are created and
-     does no movement of seeds thereafter. This is used as the default
-     seed load balancer.
+     does no movement of seeds thereafter.
 
-#. | *neighbor*
-   | A strategy which imposes a virtual topology on the processors, load
-     exchange happens among neighbors only. The overloaded processors
-     initiate the load balancing and send work to its neighbors when it
-     becomes overloaded. The default topology is mesh2D, one can use
-     command line option to choose other topology such as ring, mesh3D
-     and dense graph.
+The neighbor, spray and workstealing strategies of classic Charm++ (8.x)
+are not available on reconverse.
 
-#. | *spray*
-   | A strategy which imposes a spanning tree organization on the
-     processors, results in communication via global reduction among all
-     processors to compute global average load via periodic reduction.
-     It uses averaging of loads to determine how seeds should be
-     distributed.
+**Choosing the seed balancer**
 
-#. | *workstealing*
-   | A strategy that the idle processor requests a random processor and
-     steal chares.
-
-Other strategies can also be explored by following the simple API of the
-seed load balancer.
-
-**Compile and run time options for seed load balancers**
-
-To choose a seed load balancer other than the default *rand* strategy,
-use link time command line option **-balance foo**.
-
-When using neighbor seed load balancer, one can also specify the virtual
-topology at runtime. Use **+LBTopo topo**, where *topo* can be one of:
-(a) ring, (b) mesh2d, (c) mesh3d and (d) graph.
-
-To write a seed load balancer, name your file as *cldb.foo.c*, where
-*foo* is the strategy name. Compile it in the form of library under
-charm/lib, named as *libcldb-foo.a*, where *foo* is the strategy name
-used above. Now one can use **-balance foo** as compile time option to
-**charmc** to link with the *foo* seed load balancer.
+The seed balancer is chosen when Charm++ (and reconverse) is built, not when
+a program is linked: build with
+``--with-cmake-args=-DRECONVERSE_SEED_LB=rand`` for random placement. The
+link time option **-balance** is ignored, with a warning. The design and the
+run time options of the neighborhood balancer (``+cldC``,
+``+cldStatusPeriod``, ``+cldSeedStats`` and others) are described in
+reconverse's ``doc/internals/seed-balancing.md``. A new strategy is a file
+``src/cldb.<name>.cpp`` in reconverse, chosen with
+``-DRECONVERSE_SEED_LB=<name>``.
 
 Global Location Update
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -7932,7 +7930,9 @@ procNum must return the same PE for an index on every PE. A map that calls
 PEs, needs nothing more when the program is rescaled (section
 :numref:`sec:shrinkexpand`). A map that keeps the number in a member, or a table
 computed from it, must compute it again in ``rescaleReset()``, which the
-runtime calls on every PE that stays, also for a map that no array uses yet:
+runtime calls on every PE that stays, also for a map that no array uses yet.
+``rescaleReset()`` computes only the map's own data; the job aborts if it
+creates a group or an array:
 
 .. code-block:: c++
 
@@ -7953,8 +7953,14 @@ runtime calls on every PE that stays, also for a map that no array uses yet:
 
 Without it, the PEs disagree about where elements are after PEs were added.
 A PE that joins compares the answers of its maps with those of PE 0, for up
-to 64 elements of each array that are on PE 0, and aborts when one differs.
-A map that no array uses yet is not compared.
+to 64 indices spread over the bounds of each array (its size, or what
+``setBounds`` gives), and aborts when one differs. The message is in the output
+of that new process. The abort does not end the job, whose other processes then
+wait for the new one: stop the job by hand. So a map can be asked for
+any index within the bounds, also one whose element was never created. Not
+compared are a map that no array uses yet, and a map used only by arrays
+without bounds. Create such a map after the rescale if it has no
+``rescaleReset()``.
 
 Once you’ve instantiated a custom map object, you can use it to control
 the location of a new array’s elements using the setMap method of the
@@ -13184,7 +13190,10 @@ call abort with an error message, since running Charm++ on a subset of
 the ranks is not supported. ``CharmLibInit`` checks that Charm++ and MPI
 number the processes the same way and aborts otherwise. Arguments ``argc`` and ``argv`` should
 contain the information required by Charm++ such as the load balancing
-strategy, etc.
+strategy, etc. When ``CharmLibInit`` returns, ``argv`` no longer holds the
+options that Converse and Charm++ consumed, but ``argc`` is not updated: a
+program that reads its own arguments afterwards counts them with
+``CmiGetArgc(argv)``.
 
 During initialization, control is transferred from MPI to the
 Charm++ RTS on the MPI ranks that made the call. Along with basic setup,
@@ -13498,6 +13507,11 @@ two functions one after another.
 
 **void CharmBeginInit(int argc, char **argv)**
 **void CharmFinishInit()**
+
+When ``CharmBeginInit`` (or ``CharmInit``) returns, ``argv`` no longer holds
+the options that Converse and Charm++ consumed, but ``argc`` is not updated:
+a program that reads its own arguments afterwards counts them with
+``CmiGetArgc(argv)``, as ``hello_user.cpp`` does.
 
 A small example of user driven interoperation can be found in
 ``examples/charm++/user-driven-interop``.
@@ -15570,11 +15584,11 @@ the machines that are left:
   at that moment ends first.
 
 Adding PEs. The program ``charm_coordinator``, in the ``bin`` directory of
-the build, holds the membership of the job. Start it first, on any host
-that all processes can reach, with the number of processes the job starts
-with; it prints the port it listens on, and runs until it is killed. If it
-ends, the job goes on, and no process can join any more; if it stops
-answering for 30 seconds, the job aborts. The
+the build, lets processes join the job. Start it first, on any host that
+process 0 and the processes that are to join can reach; it prints the port
+it listens on, and runs until it is killed. If it ends, the job goes on, and
+no process can join any more; if it stops answering for 30 seconds, the job
+aborts. The
 job is then started with ``+coordinator <host>:<port>``. A process that is
 to join is the same program, started by itself at any time and on any
 node, with the same options and ``+newcomer``:
@@ -15582,7 +15596,7 @@ node, with the same options and ``+newcomer``:
 .. code-block:: bash
 
    $ export CHARM_COORDINATOR_TOKEN=$(openssl rand -hex 16)
-   $ charm_coordinator --port 7777 --initial-size 4 &
+   $ charm_coordinator --port 7777 &
    $ srun -n 4 ./app args +pe 4 +rescalable +coordinator $HOST:7777 &
    $ srun -n 1 ./app args +pe 1 +rescalable +coordinator $HOST:7777 +newcomer &
 
@@ -15612,8 +15626,12 @@ processes that wait. A request whose target is the number of PEs kept plus
   from it, overrides ``rescaleReset()`` to compute it again on the PEs that
   stay (section :numref:`array map`): its ``pup`` runs on the new PE only.
   Without the override the PEs can disagree about where elements are, and
-  messages are lost. A PE that joins compares some elements of each array
+  messages are lost. A PE that joins compares some indices of each array
   and aborts when it finds a difference.
+- An abort ends only the processes that were started together. When a process
+  that joined aborts, its message is in its own output, and the job, which
+  waits for it, must be stopped by hand; when the job aborts, the processes
+  that joined must be. A script that starts them can watch both.
 - It gets array elements at once: after the step that carries the request,
   when the new PEs are there, another balancing step runs before the
   elements receive ``ResumeFromSync``. It uses the loads measured before
@@ -15756,14 +15774,14 @@ parentheses):
   (``regions and channels``). A rescale point ordered with
   ``CkRescaleOrderPoint`` is postponed while they exist, too.
 
-When the rescale removes PEs, it is also postponed while any of these is
+When the rescale removes or adds PEs, it is also postponed while any of these is
 found:
 
 - an entry method message that has not been handled, in flight or in a
   queue (``entry method messages``);
 - a quiescence detection in progress (``quiescence detection``);
 - a section that cannot be kept (above) and was made after the step's own
-  check (``sections``);
+  check, when PEs are removed (``sections``);
 - an array element on a PE that is to leave, for example one that arrived
   after the step's migrations, or a singleton chare made after the step on a
   PE that is to leave or change its number (``elements or singleton chares``);
@@ -15842,7 +15860,7 @@ point; a ``migrateMe`` or a migration hold still in progress there
 postpones it. Exit: a ``CkExit`` that reaches PE 0 while a rescale point
 is ordered takes effect after it; a request made after the exit has
 started is refused, and one pending at the exit gets no reply. Removing
-PEs: PE 0 stays, every section is a section of one array, no entry
+PEs: PE 0 stays, there is no section that is refused (above), no entry
 method message or quiescence detection is in progress at the step, and
 the program does not use PE numbers it stored before the rescale. The
 paragraphs above give the details and the checks.
@@ -16424,15 +16442,9 @@ The following command-line options are available to users of charmc:
    -  f90charm if your program includes f90 Charm interface.
 
 ``-balance`` *seed load-balance-strategy*:
-   When linking any Converse program (including any Charm++ or sdag
-   program), one must include a seed load-balancing library. There are
-   currently three to choose from: ``rand``, ``test``, and ``neighbor``
-   are supported. Default is ``-balance rand``.
-
-   When linking with ``neighbor`` seed load balancer, one can also
-   specify a virtual topology for constructing neighbors during run-time
-   using ``+LBTopo topo``, where *topo* can be one of (a) ring, (b)
-   mesh2d, (c) mesh3d and (d) graph. The default is mesh2d.
+   Ignored on reconverse, with a warning. The seed balancer is chosen when
+   Charm++ is built: ``neighborhood`` by default, or ``rand`` with
+   ``--with-cmake-args=-DRECONVERSE_SEED_LB=rand`` (see :ref:`seedlb`).
 
 ``-tracemode`` *tracing-mode*:
    Selects the desired degree of tracing for Charm++ programs. See the

@@ -19,6 +19,8 @@ mainmodule shrink {
   readonly bool half;
   readonly bool atResume;
   readonly bool staleMap;
+  readonly bool resetGroup;
+  readonly bool regionMessages;
   readonly CkGroupID mcastId;
   readonly CProxySection_Cell sectionProxy;
   message SectionMsg;
@@ -58,7 +60,7 @@ mainmodule shrink {
     entry void demandMade();
     entry void propMade();
     entry [reductiontarget] void keptCount(int n);
-    entry [reductiontarget] void countedCount(int n);
+    entry [reductiontarget] void countedCount(int n, int made[n]);
   };
   array [1D] Cell {
     entry Cell(bool twin);

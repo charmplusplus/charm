@@ -310,7 +310,7 @@ LB_INLINE = lbrescale: request 2 made inside the reply to request 1
 LB_ORDERRETRY = lbrescale: CkRescaleOrderPoint during request 1's rescale point: postponed once, then carried out
 LB_ASYNC = Warning: rescale request 1 postponed at LB step 0 (1 of 10): [0-9]* elements that joined with AtSync(0)
 LB_NOT_STARTUP = CkRescaleRequest: called before Charm++ startup finished.*\[combo P23\]
-LB_EVACUATE = $(LB) +rescale_test_evacuate
+LB_EVACUATE = $(LB) +LBNoBackground +rescale_test_evacuate
 LB_EVACUATED = evacuate only (host time): moved 7 object(s) off 1 unavailable PE(s)
 LB_EMPTIED = lbrescale: PE 2 was empty after step 0, which carried out its request, and held Cells after each of the 2 steps after it
 LB_EMPTIED_AT = lbrescale: PE 2 was empty after step $(1), which carried out its request
@@ -421,7 +421,7 @@ ifneq ($(RUN_PROCS),)
 	$(call lbpasses,2,$(LB) -asyncelsewhere,$(LB_REFUSED)at step [0-9]*.*CkLBSetAsync.*\[combo M23\],$(LB_PASSED))
 	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1, and 0 processes wait to join.*\[combo P26\])
 	$(call lbpasses,3,$(LB_EVACUATE) +LBDebug 1 -keeplast,$(LB_EVACUATED),$(LB_EMPTIED))
-	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -slowstep,$(LB_PASSED),$(LB_EMPTIED))
+	$(call lbpasses,3,$(LB) +rescale_test_evacuate -keeplast -slowstep,$(LB_PASSED),$(LB_EMPTIED))
 	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
 ifneq ($(TEST_TIER),pr)
 	$(call lbpasses,4,$(LB_EVACUATE) +LBDebug 1 -keepmid,$(LB_EVACUATED),$(LB_EMPTIED))
@@ -435,7 +435,7 @@ ifneq ($(TEST_TIER),pr)
 	$(call lbpasses,4,$(LB_EVACUATE) -keepmid +LBPeerDecision +LBScatterThreshold 1 +LBCentPE 2,$(LB_PASSED),$(LB_EMPTIED))
 	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -oneatsync,$(LB_PASSED),$(LB_EMPTIED))
 	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -oneatsync -readylate,$(LB_READYLATE),$(call LB_EMPTIED_AT,1))
-	$(call lbpasses,3,$(LB_EVACUATE) +LBNoBackground -keeplast -asyncjoin,$(call LB_EMPTIED_AT,1),$(LB_ASYNC))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -asyncjoin,$(call LB_EMPTIED_AT,1),$(LB_ASYNC))
 	$(call lbpasses,4,$(LB_EVACUATE) -avail 1 -keeplast -keepall,$(LB_PASSED),lbrescale: PE 1 was empty after each of the 4 steps, and PE 0's vector is the program's)
 	$(call lbaborts,2,$(LB_EVACUATE) -avail 0 -keeplast,CkRescaleRequest: request 1 drops every PE that set_avail_vector leaves available.*\[combo P55\])
 endif
@@ -513,6 +513,7 @@ endif
 	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
 	$(call shrinks,4,-latechare=3 1 $(SHRINK_OPTS),4)
 	$(call shrinks,3,-latechare=1 1 $(SHRINK_OPTS),3)
+	$(call shrinkaborts,2,-resetgroup 1 $(SHRINK_OPTS),rescaleReset() of the array map CountMap created a group or an array.*\[combo P26\])
 	$(call shrinkaborts,2,-allgather 1 $(SHRINK_OPTS),AllGather does not support that: it is made for the PEs at its creation.*\[combo P26\])
 	$(call shrinkaborts,2,-iosession 1 $(SHRINK_OPTS),BufferNodeMap does not support that: it maps an open CkIO read session.*\[combo P26\])
 	$(call shrinks,6,1$(COMMA)2 1 $(SHRINK_OPTS),3)
@@ -523,6 +524,8 @@ endif
 	$(call expands,3,1,-reuse :1 $(EXPAND_OPTS),4)
 	@# a job restarted from a checkpoint: the process that joins ignores +restart
 	$(call expands,1,1,:1 $(EXPAND_OPTS),2,JOIN_ARGS="+restart no-such-dir")
+	@# the process that joins has the option and the job does not: the job's holds
+	$(call expands,2,1,:1 $(EXPAND_OPTS),3,JOIN_ARGS=+region_messages)
 	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
 	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)
@@ -543,6 +546,7 @@ endif
 	$(call expands,2,1,-destroygroup 1:1 $(EXPAND_OPTS),2)
 	$(call expands,2,1,-livegroup :1 $(EXPAND_OPTS),2,REFUSED=1)
 	$(call expands,2,1,-latehandler :1 $(EXPAND_OPTS),2,REFUSED=1)
+	$(call expandaborts,4,1,-stalemap :1 $(EXPAND_OPTS),array map CountMap gives index 83 .*\[combo P26\])
 	$(call expands,2,1,-early :1 $(EXPAND_OPTS),3)
 	$(call expands,3,1,-objloads 2:1 $(EXPAND_OPTS),3)
 	$(call expands,1,3,:3 1$(COMMA)2$(COMMA)3 $(EXPAND_OPTS),1)
@@ -554,7 +558,6 @@ endif
 	$(call expands,4,2,-startup :2 $(EXPAND_OPTS),6)
 	@# disk checkpoints: one in the step that carries a request aborts; restarts from one written after a rescale
 	@rm -rf shrink.ckpt
-	$(call expandaborts,3,1,-stalemap :1 $(EXPAND_OPTS),array map CountMap gives element)
 	$(call expandaborts,2,1,-ckptstep=shrink.ckpt :1 $(EXPAND_OPTS),$(CKPT_IN_STEP))
 	$(call shrinkaborts,3,-ckptstep=shrink.ckpt 1 $(SHRINK_OPTS),$(CKPT_IN_STEP))
 	$(call shrinkaborts,3,-ckptlate=shrink.ckpt 1 $(SHRINK_OPTS),$(CKPT_LATE))
