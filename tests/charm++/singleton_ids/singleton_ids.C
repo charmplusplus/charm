@@ -29,7 +29,7 @@
 //   ./singleton_ids +pN -deadheld        a death notice while the home still holds
 //                                        a message for the chare: the same abort
 //   ./singleton_ids +pN -depgone         creates a chare that depends on a group
-//                                        that was destroyed: must abort (P85)
+//                                        that was destroyed: must abort (P87)
 //   ./singleton_ids +pN -badhandle <pe>  a send through a handle without an id
 //                                        that names this PE: must abort
 #include "singleton_ids.decl.h"

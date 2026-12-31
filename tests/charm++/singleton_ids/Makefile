@@ -36,7 +36,7 @@ endif
 
 GONE = no longer exists: it was deleted
 NO_ID = through a handle that holds no chare.s id and names PE
-DEP_GONE = A chare Target cannot be created .*\[combo P85\]
+DEP_GONE = A chare Target cannot be created .*\[combo P87\]
 NO_ID_THERE = through a handle that holds no chare.s id (0x3)
 
 # $(1): arguments of a run that must abort; $(2): text it must print. A message

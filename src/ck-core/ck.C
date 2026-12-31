@@ -1187,7 +1187,7 @@ static inline void _processForPlainChareMsg(CkCoreState *ck,envelope *env,void *
  handled: CkReductionNoteDropped), and NULL is returned; this includes any message
  whose group dependency was destroyed. So every message passed in must have
  been counted with _qd->create(). The creation message of a chare that its creator
- has a handle to aborts instead (P85). A zero-copy receive message is counted but
+ has a handle to aborts instead (P87). A zero-copy receive message is counted but
  not freed, as in delivery to a nokeep entry; this includes one for an entry
  that is not nokeep (a [threaded] one), which delivery would hand over to the
  entry. See doc/internals/array-send-order.md.
@@ -1205,7 +1205,7 @@ static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelop
 		// The creator waits for the location of a chare that it has a handle to.
 		if (env->getMsgtype() == NewChareMsg && env->getVidPtr() != NULL)
 			CkAbort("A chare %s cannot be created on PE %d: the group or array %d that its creation "
-			        "depends on (CkEntryOptions::setGroupDepID) was destroyed [combo P85]. Destroy it "
+			        "depends on (CkEntryOptions::setGroupDepID) was destroyed [combo P87]. Destroy it "
 			        "after the chare has been created, for example at quiescence.\n",
 			        _chareTable[_entryTable[env->getEpIdx()]->chareIdx]->name, CkMyPe(), groupID.idx);
 		ck->process(); // matches the count made when the message was sent
