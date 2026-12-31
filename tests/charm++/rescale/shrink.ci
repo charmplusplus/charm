@@ -13,6 +13,8 @@ mainmodule shrink {
   readonly int numCells;
   readonly bool startup;
   readonly bool loops;
+  readonly bool staleMap;
+  readonly bool resetGroup;
   readonly CkGroupID mcastId;
   readonly CProxySection_Cell sectionProxy;
   message SectionMsg;
@@ -49,6 +51,7 @@ mainmodule shrink {
     entry void demandMade();
     entry void propMade();
     entry [reductiontarget] void keptCount(int n);
+    entry [reductiontarget] void countedCount(int n, int made[n]);
   };
   array [1D] Cell {
     entry Cell(bool twin);
@@ -103,6 +106,9 @@ mainmodule shrink {
   };
   array [1D] Kept {
     entry Kept();
+  };
+  array [2D] Counted {
+    entry Counted();
   };
   array [1D] Mapped {
     entry Mapped();
