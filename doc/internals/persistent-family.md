@@ -242,8 +242,9 @@ landed count starts again at the new PE, and the migration's check found every
 completion in. A destroy whose Converse destroy waits for `.local` completions is
 counted in `CkPersistentMigrationCounts::localHeld`, for tests.
 `.done(cb)` makes a Converse counter of 1 (`DoneSlot`) for the transfer, whose
-action destroys it and sends `cb`; a destroy from inside the counter's own
-action completes at once. Each `.done` transfer in flight holds one of the
+action destroys it and sends `cb`. The counter is in no target and its action
+is running, not queued, so the destroy completes at once and frees the
+counter's index (reconverse `CmiCounterDestroy`). Each `.done` transfer in flight holds one of the
 PE's Converse counters (at most 65,536, `+counter_table`) until `cb` runs;
 past the limit `CmiCounterCreate` aborts. The manual points to `.local` for
 many transfers. No `.done` counter outlives its transfer, so a rescale that

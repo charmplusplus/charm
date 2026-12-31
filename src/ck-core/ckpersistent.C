@@ -1689,7 +1689,8 @@ CkCounterImpl* newCounter(CkPersistentObj* po, int n, const CkCallback& action, 
   return c;
 }
 
-// A destroy from inside the counter's own action completes at once.
+// The counter is in no target and its action is running, not queued, so the
+// destroy completes at once.
 void doneFired(void* arg, CmiCounter) {
   auto* s = static_cast<DoneSlot*>(arg);
   CkCallback cb = s->cb;
