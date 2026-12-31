@@ -1,0 +1,9 @@
+mainmodule create_in_init {
+  initproc void early();
+  initnode void earlyNode();
+  mainchare Main { entry Main(CkArgMsg *m); };
+  chare Plain { entry Plain(); };
+  chare WithArg { entry WithArg(int); };
+  group Grp { entry Grp(); };
+  array [1D] Arr { entry Arr(); };
+};

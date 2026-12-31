@@ -29,6 +29,7 @@ DIRS = \
   io_post_tag \
   io_serveread \
   groupdep_creator \
+  create_in_init \
   sparse \
   sparse-coro \
   reductionTesting \

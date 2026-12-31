@@ -914,6 +914,10 @@ long CkLocalSingletons()
 void _ckCreateInPupAbort(const char *kind)
 {
   const int type = CkpvAccess(_ckPupChareType);
+  if (type == CK_PUP_INIT_CALL)
+    CkAbort("A %s is created in an initproc or initnode routine, before Charm++ has "
+            "started. Create it in the constructor of a mainchare or in an entry method.\n",
+            kind);
   CkAbort("A %s is created in the pup method or the migration constructor of %s "
           "[combo P77]. Create it in an entry method; after a restart, in the "
           "restart callback or later.\n",
