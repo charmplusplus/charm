@@ -1843,6 +1843,11 @@ CkReduction::CkReduction() {} //Dummy private constructor
 CkReduction::reducerType CkReduction::addReducer(reducerFn fn, bool streamable, const char* name)
 {
   CkAssert(CmiMyRank() == 0);
+  if (_registerIsDone())  // counts as a late registration
+  {
+    _registerLateBegin();
+    _registerLateEnd();
+  }
   reducerType index = (reducerType)reducerTable().size();
   reducerTable().emplace_back(fn, streamable, name);
   return index;

@@ -654,12 +654,12 @@ std::string _ckBuildIdentity()
 }
 
 // A restart refuses another build's checkpoint before reading anything else. A
-// process that joins had the job's identity at its start.
+// process that joins had the job's identity at its start, and rescaleRefusal
+// refuses a request after a late registration (P84).
 static void refuseBuild(const std::string& why)
 {
   if (_ckRescaleJoining())
-    CkAbort("This process cannot join the job: the program registered a reducer or a class after"
-            " its start, which a new process does not have. Register it in an initnode routine.\n");
+    CkAbort("This process cannot join the job: %s.\n", why.c_str());
   CkAbort("%s. Restart with the program and Charm++ build that wrote the"
           " checkpoint.\n", why.c_str());
 }

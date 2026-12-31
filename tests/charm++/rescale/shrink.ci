@@ -13,6 +13,7 @@ mainmodule shrink {
   readonly int numCells;
   readonly bool startup;
   initproc void earlyChare();
+  initnode void otherProgram();
   readonly bool loops;
   readonly bool setClientOften;
   readonly bool cross;

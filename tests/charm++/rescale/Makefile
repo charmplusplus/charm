@@ -226,7 +226,7 @@ endef
 
 # As expands, but exits with a nonzero status and prints $(4).
 define expandaborts
-	@$(5) LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
+	@LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
 	if [ $$rc -eq 0 ]; then \
 	  cat shrink.out; echo "shrink $(3) in $(1) processes and $(2) that join: expected a nonzero exit"; exit 1; \
 	elif ! grep -q "$(4)" shrink.out; then \
@@ -582,8 +582,8 @@ endif
 	@rm -rf giveup.ckpt
 	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
-	@# another program does not join (expand.sh then ends the job)
-	$(call expandaborts,2,1,:1 $(EXPAND_OPTS),did not join: it has .program with registrations [0-9a-f]*.$(COMMA) and the job .program with registrations,JOIN_PROG=./giveup)
+	@# a process of another program is refused, and the job goes on
+	$(call expands,2,1,:1 $(EXPAND_OPTS),3,FOREIGN=SHRINK_OTHER=1)
 	@# singleton chares: PEs join, one with the number of a PE that left; one that made a chare before it joined
 	$(call expands,2,2,-chare=1 :2 $(EXPAND_OPTS),4)
 	$(call expands,3,2,-chare=1 2:1 2:1 $(EXPAND_OPTS),3)
@@ -606,6 +606,7 @@ endif
 	$(call expands,2,1,-destroygroup 1:1 $(EXPAND_OPTS),2)
 	$(call expands,2,1,-livegroup :1 $(EXPAND_OPTS),2,REFUSED=1)
 	$(call expands,2,1,-latehandler :1 $(EXPAND_OPTS),2,REFUSED=1)
+	$(call expands,2,1,-mainreducer :1 $(EXPAND_OPTS),2,REFUSED=1)
 	$(call expandaborts,4,1,-stalemap :1 $(EXPAND_OPTS),^Reason: PE 4 aborted: .*array map CountMap gives index 83 .*\[combo P26\])
 	$(call expands,2,1,-early :1 $(EXPAND_OPTS),3)
 	$(call expands,2,1,-done :1 $(EXPAND_OPTS) +region_messages,3,,$(DONE_JOINED))

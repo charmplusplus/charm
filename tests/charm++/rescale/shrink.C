@@ -111,6 +111,10 @@
  * PEs must be refused.
  * -latehandler: PE 0 registers a Converse handler before the first request, which
  * adds a PE and must be refused.
+ * -mainreducer: Main registers a reducer, for which the first request, which adds
+ * a PE, must be refused.
+ * With SHRINK_OTHER in its environment, a process registers one reducer more at its
+ * start, as another program would, so it must not join.
  * -fixed: Main creates a group that refuses a change of the PEs
  * (ckRescaleRefusal); the first request must be refused with its reason.
  *
@@ -205,10 +209,14 @@
 #include "LBManager.h"
 #include "shrink.decl.h"
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <string>
 #include <vector>
+
+// -mainreducer, SHRINK_OTHER: never used
+static CkReductionMsg *noReduction(int, CkReductionMsg **msgs) { return msgs[0]; }
 
 /* readonly */ CProxy_Main mainProxy;
 /* readonly */ CProxy_Cell cells;
@@ -334,7 +342,7 @@ class Main : public CBase_Main {
   std::set<CmiUInt8> briefIds;  // -chare: of the whole run
   int briefs = 0;               // in this iteration
   CkGroupID keptMap, unusedMap, propMap;  // used only by the arrays made at the end
-  bool quiet = false, chain = false, run = false, section = false, fixed = false, live = false, early = false, gotEarly = false, lateHandler = false;
+  bool quiet = false, chain = false, run = false, section = false, fixed = false, live = false, early = false, gotEarly = false, lateHandler = false, lateReducer = false;
   bool again = false, once = false, cookiesOld = true;
   int asyncCalls = 0;  // -wasasync: calls of CkLBSetAsync still to make
   bool objLoads = false;
@@ -365,6 +373,11 @@ public:
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-latehandler")) {
         lateHandler = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-mainreducer")) {
+        lateReducer = true;
+        CkReduction::addReducer(noReduction);
         continue;
       }
       if (!strcmp(m->argv[i], "-stalemap")) {
@@ -1031,10 +1044,11 @@ public:
       requested = heardFrom = 0;
       return;
     }
-    if (lateHandler) {
+    if (lateHandler || lateReducer) {
       if (r.outcome != CK_RESCALE_REFUSED ||
-          !strstr(r.text, "a Converse handler was registered after the start function"))
-        CkAbort("shrink: the request was not refused for the handler\n");
+          !strstr(r.text, lateHandler ? "a Converse handler was registered after the start function"
+                                      : "[combo P84]"))
+        CkAbort("shrink: the request was not refused for the late registration\n");
       expectPes = CkNumPes();
       lists.clear();
       requested = 0;
@@ -1347,6 +1361,11 @@ void earlyChare() {
   char **argv = CkGetArgv();
   for (int i = 1; CkMyPe() == 0 && argv[i] != nullptr; i++)
     if (!strcmp(argv[i], "-earlychare")) CProxy_Brief::ckNew(0, 0, 0);
+}
+
+// SHRINK_OTHER
+void otherProgram() {
+  if (getenv("SHRINK_OTHER")) CkReduction::addReducer(noReduction);
 }
 
 class Worker : public CBase_Worker {
