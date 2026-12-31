@@ -42,7 +42,7 @@
 // id, or from the index, by CkLocMgr (design: doc/objid64-design.md, section 12 for
 // the wide layout).
 //
-// A singleton chare's home is (home key % CkNumPes()); see cksingleton.h and
+// A singleton chare's home is the PE that made its id; see cksingleton.h and
 // doc/internals/object-ids.md, section 8.
 
 #ifndef CMK_OBJID_COLLECTION_BITS

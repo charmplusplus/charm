@@ -24,11 +24,20 @@ struct CkHeldArrival {
 // warning about a migration that waits for them too long.
 enum class CkMigrationHoldKind : unsigned char {
   DeviceChannel = 1,  // ckdevicechannel.C: puts, reads and closings in flight
-  RegionWork = 2,     // ckpersistent.C: region and counter work at a step
+  RegionWork = 2,     // ckpersistent.C: region and counter work at a step, or
+                      // outside one under +region_messages
   PostTransfer = 4,   // ckrdma.C: a zero-copy post message's transfer
 };
 // This PE's records with migration holds, read by the rescale point.
 long CkMigrationHeldRecords();
+// The array elements (records) on this PE, those with an ordered move that has
+// not left (CkLocRec::orderedMoveBuffered) left out and counted in *buffered;
+// the first is named in b as "Cell(3) of array 5 on PE 2, which is not
+// migratable" (or "which the load balancer did not move"). Read at a rescale
+// request's step.
+long CkLocalElements(char *b, size_t n, long *buffered);
+// The singleton chares on this PE, and those elsewhere whose ids it made (cksingleton.C).
+long CkLocalSingletons();
 // This PE's reports of migrations held too long, in a line of their own or
 // in the summary line (tests).
 long CkMigrationHoldWarnings();
@@ -208,6 +217,14 @@ public:
   {
     return (pendingMigrateTo != -1 || resumePosted) && lbOrderedTo >= 0 && !lbOrderedAsync;
   }
+#if CMK_LBDB_ON
+  // A move a balancer ordered that has not left: buffered until ReadyMigrate(true)
+  // (recvMigrate), or its holds released and its resume message posted.
+  bool orderedMoveBuffered() const
+  {
+    return (nextPe != -1 || resumePosted) && lbOrderedTo >= 0;
+  }
+#endif
   void ReadyMigrate(bool ready) { readyMigrate = ready; } ///called from user
   bool isReadyMigrate()	{ return readyMigrate; }
   int bufferedMoveTo() const { return nextPe; }  // a move left for the next safe point, or -1

@@ -246,7 +246,8 @@ start of the callback's entry method, in three parts:
 
 Recording follows ``traceBegin()``, ``traceEnd()``, ``+traceoff`` and
 ``+traceprocessors``: a process records the kernels that start while at least
-one of its PEs is tracing. The cost depends on the rate of kernels: on a node
+one of its PEs is tracing, and the callbacks that a PE adds while that PE is
+tracing itself. The cost depends on the rate of kernels: on a node
 with four GB200 GPUs, a program slowed down by 5% at 160,000 kernels per second
 in one process, and by 20% at 480,000; while tracing is off there is none. As
 CUPTI serves one tool at a time in most versions of CUDA, run the program
@@ -369,8 +370,8 @@ The functions available are as follows:
    This function registers a user event by associating ``EventNum`` to
    ``EventDesc``. If ``EventNum`` is not specified, a globally unique
    event identifier is obtained from the runtime and returned. The
-   string ``EventDesc`` must either be a constant string, or it can be a
-   dynamically allocated string that is **NOT** freed by the program. If
+   runtime keeps its own copy of ``EventDesc``, so the program may free
+   or reuse the string after the call. If
    the ``EventDesc`` contains the substring "\**\*" then the Projections
    Timeline tool will draw the event vertically spanning all PE
    timelines.

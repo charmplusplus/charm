@@ -3,7 +3,8 @@
  * (CkPersistentUseMockDeviceForTest: device memory is host memory on two
  * devices, and a copy lands one scheduler iteration after it is issued). In a
  * CUDA or HIP build the native operations are installed instead, and the test
- * prints "skipped" and exits.
+ * prints "skipped" and exits; so it does under +region_messages, which
+ * refuses device regions of array elements (M94, until stage S1b).
  *
  * Element i of E is on PE i; with -elems N there are N elements, elements 0
  * and 1 on PE 0 and element i >= 2 on PE i - 1 (modulo the PEs), so counts
@@ -205,6 +206,12 @@ public:
     CkExit();
     return;
 #endif
+    if (CkPersistentMessageMode()) {  // make test-messages
+      CkPrintf("region_device: skipped: under +region_messages an array element's device region is refused at its "
+               "creation (M94, until stage S1b)\n");
+      CkExit();
+      return;
+    }
     if (procs > 0 && CkNumNodes() != procs)
       CkAbort("region_device: %d processes, expected %d\n", CkNumNodes(), procs);
     if (step && CkNumPes() < 2) CkAbort("region_device: -step and -live need 2 PEs\n");

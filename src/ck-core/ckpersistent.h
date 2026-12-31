@@ -82,6 +82,10 @@
  * waiting for them; do not destroy an array whose elements hold targets while
  * any owner can be between its AtSync() and ResumeFromSync(), or before their
  * last transfers have completed (it aborts where the runtime can see it).
+ * Under +region_messages a transfer has completed once its .local or .done
+ * has fired; a message still in flight from the destroyed array is applied
+ * if its region or counter still exists at the owner, and dropped if that has
+ * been destroyed, wherever the owner has migrated.
  *
  * A region, counter or target restored from a disk checkpoint aborts when
  * used: tear down before checkpointing, and set up again after a restart.
@@ -91,7 +95,8 @@
  * attachments made by its targets' first uses, migrates only at a
  * load-balancing step it joined with a blocking AtSync() (not AtSync(0),
  * AtSyncStart(0) or +LBAsync); any other migration of it (migrateMe,
- * ckMigrate) aborts: destroy first, and set up again after the migration. At
+ * ckMigrate) aborts, except under +region_messages (below): destroy first,
+ * and set up again after the migration. At
  * the step, its transfers in flight, an action of its counters queued or not
  * started, and the contributions its origins report having issued into it
  * delay its migration until they complete (a warning names a delay that
@@ -107,6 +112,19 @@
  * nothing and is not deleted alone (both abort); the destruction of its whole
  * array there is allowed, and its destroys wait for every origin in another
  * array to have the new access.
+ *
+ * Under +region_messages the targets of an array element's host regions and
+ * counters go as messages to the owner element (the manual's "Message Mode";
+ * doc/internals/persistent-family.md, Message mode). Such an owner (one with
+ * no device region), and an origin that holds no attachment, migrate at any
+ * time (migrateMe, ckMigrate, +LBAsync, AtSync by one element); the
+ * migration waits while a counter action is pending or queued, a get waits
+ * for its reply, or (outside a step) a destroy is in progress. The step rules
+ * above for owners whose targets other objects hold (ReadyMigrate(false) in
+ * the step, no destroy and no use of their targets before ResumeFromSync) do
+ * not apply to them, except the destroy in its unpacking pup (Q36: refused
+ * until its arrival completes, at a step or outside one); +LBNoSyncResume
+ * still aborts.
  * An origin's targets travel with it and attach again at their first use; the
  * counts of its transfers travel too, so the owners' destroys wait for the
  * transfers it made before it left. A copy in its state of a target whose
@@ -204,8 +222,9 @@ public:
   // transfer starts after the work queued on the stream, and a put into a
   // device region without one uses the default stream. A source or
   // destination in device memory needs a stream or a device region; a
-  // stream into a host region of another process aborts. CkChannel: the
-  // stream that produces the data.
+  // stream into a host region of another process aborts, as does one with an
+  // array element's host region under +region_messages (the manual's Message
+  // Mode, Streams). CkChannel: the stream that produces the data.
   template <class S> CkPutOpts& stream(S s) {
     static_assert(std::is_pointer<S>::value, "CkPutOpts::stream takes a stream (a pointer)");
     stream_ = (void*)s;
@@ -368,6 +387,13 @@ private:
   uint32_t counterId; // kNone for a target without a counter
   uint32_t epoch;     // the owner's migrations when conv was made
   uint32_t flags;
+  // +region_messages: the priority of the action of the target's counter,
+  // which a put or signal by message carries (doc/internals/persistent-family.md,
+  // Message mode); prioSet 0: none. A bitvector priority keeps its first 64 bits.
+  uint8_t prioSet;
+  uint8_t prioQueueing;
+  uint16_t prioBits;
+  uint32_t prioWords[2];
   mutable CkTargetCache* cache;  // not packed: this object's entry for the target
 
   friend class CkRegion;
@@ -396,15 +422,18 @@ class CkMigratable;
 void CkPersistentInit(char** argv);
 // CkLocMgr::emigrate, first: aborts unless an element that owns live regions
 // or counters, or holds attachments, is migrating at a load-balancing step it
-// joined with a blocking AtSync (atSync, CkLocMgr::migratesAtSyncStep). At such
-// a step, raises a migration hold of rec while the element has transfers,
-// actions or rounds in progress (emigrate then defers the migration). absent:
-// the arrays whose element of rec did not join the step with a blocking
-// AtSync, when that is why atSync is false.
+// joined with a blocking AtSync (atSync, CkLocMgr::migratesAtSyncStep);
+// under +region_messages, also an owner whose targets all go by messages and
+// an origin with no attachment, at any time. At such a step, or for such a
+// migration outside one, raises a migration hold of rec while the element has
+// transfers, actions, rounds, gets or (outside a step) a destroy in progress
+// (emigrate then defers the migration). absent: the arrays whose element of
+// rec did not join the step with a blocking AtSync, when that is why atSync is
+// false.
 void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent = nullptr, int nAbsent = 0);
 // The number of regions and counters not yet destroyed, of attachments
 // (targets) held and of destroys in progress, of the objects on this PE; a
-// rescale request is refused while it is not 0 on some PE.
+// step postpones a rescale request while it is not 0 on some PE.
 int CkPersistentLiveCount();
 // CkLocMgr::emigrate, after ckAboutToMigrate, before the pack: an owner's
 // Converse regions and counters end (CmiCounterMove keeps the counters'
@@ -441,14 +470,19 @@ void CkPersistentMigrationDropped(CkLocRec* rec);
 // CkArray::ckDestroy, on each PE, after the PE's elements are deleted: destroys
 // and arrivals of owners here stop waiting for origins of that array.
 void CkPersistentArrayGone(CkArrayID aid);
-// Startup, rank 0, after the built-in modules are registered: the message
-// CkArray_IfNotThere_abortdeleted prints for a control message.
+// Startup, rank 0, after the built-in modules are registered: the ifDeleted
+// hooks (CkRegisterIfDeleted) of the control entry, which aborts with its own
+// text, and of ckPersistentData, which counts the drop of a put or signal to a
+// deleted owner (a get aborts, M120).
 void CkPersistentRegister();
 // The end of the exit sequence on this PE: handles released later (static
 // objects) touch nothing.
 void CkPersistentExit();
 // ArrayElement::ckPersistentControl: a control message for this element.
 void CkPersistentControl(CkMigratable* elt, void* msg);
+// ArrayElement::ckPersistentData: under +region_messages, a put, signal or get
+// through a target of this element.
+void CkPersistentData(CkMigratable* elt, void* msg);
 // CkLocMgr::pupElementsFor at a migration, before the element's own pup: an
 // int, then the entries it counts. When packing it is called only for an
 // element with a record (CkLocRec::persistent); the caller packs 0 otherwise.

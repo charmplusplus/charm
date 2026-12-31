@@ -30,6 +30,12 @@ private:
     LOAD_BALANCE
   } local_state;
   bool can_reset;
+  // This element's ResumeFromSync calls now running (ckResumeFromSync); one can
+  // nest in another when, with no balancer, a step finishes inside it.
+  // ~CkMigratable refuses the element's removal while it is above 0 (M129).
+  // Not pupped: the element cannot move while it is above 0.
+  int resumeFromSyncDepth = 0;
+  friend void ckResumeFromSync(CkMigratable* el);
   // +LBAsync state. lbStepPending is set when AtSyncStart joins a step and
   // cleared when that step resumes clients here; waitParked records that
   // AtSyncWait found the step still running and stopped the element. lbWaitEpoch
@@ -70,6 +76,10 @@ private:
   int lbIterNo;
   bool lbStepBlocked;
   int lbStepBlockedWait;
+  // This PE's resume came while the element's zero-copy pup data was still
+  // arriving: the arrival hands the step back (resumeIfParked). Not pupped: a
+  // migration while it is set aborts (cell M124 zcPupWindow).
+  bool resumeParked;
 protected:
   bool usesAtSync;//You must set this in the constructor to use AtSync().
   bool usesAutoMeasure; //You must set this to use auto lb instrumentation.
@@ -228,6 +238,7 @@ public:
 
 private:
   void ResumeFromSyncHelper();
+  void resumeIfParked();
   AtSyncStatus lbStart(int waitForMigration, bool split);
   void lbJoinStep(int waitForMigration);
   void recordLBSizes();

@@ -41,12 +41,14 @@
  *     the contents of each CkRegion::alloc region to the device (counted by
  *     the runtime: A, and Big for element 0).
  * Then the elements destroy their regions and counters and the run ends at
- * quiescence. Arguments: procs=N, nodes=N (checked), -r N, -big MiB,
+ * quiescence. Arguments: procs=N (checked), nodes=N (see below), -r N, -big MiB,
  * -ckmalloc, -elems N. Under -ckmalloc with +gpupool the elements own U only (no A,
  * no Big): under +gpupool CkRegion::alloc of device memory aborts (refusal
  * P41). Device work the program queued on a region is complete at
  * AtSync (the rule for device regions). It prints "region_device_migrate:
- * skipped: <reason>" and exits 0 when a PE sees no device.
+ * skipped: <reason>" and exits 0 when a PE sees no device, when nodes=N is
+ * given and the processes are on another number of hosts, and under
+ * +region_messages (M94).
  */
 #include "region_device_migrate.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere; CkPersistentUseMockDeviceForTest
@@ -167,8 +169,12 @@ public:
              caseName.c_str(), CkNumNodes(), CmiNumPhysicalNodes(), CkNumPes(), nElems, rounds, bigBytes >> 20);
     if (procs > 0 && CkNumNodes() != procs)
       CkAbort("region_device_migrate %s: %d processes, expected %d\n", caseName.c_str(), CkNumNodes(), procs);
-    if (nodes > 0 && CmiNumPhysicalNodes() != nodes)
-      CkAbort("region_device_migrate %s: %d hosts, expected %d\n", caseName.c_str(), CmiNumPhysicalNodes(), nodes);
+    if (nodes > 0 && CmiNumPhysicalNodes() != nodes) {
+      CkPrintf("region_device_migrate: skipped: the case needs %d host%s and its processes are on %d\n", nodes,
+               nodes == 1 ? "" : "s", CmiNumPhysicalNodes());
+      CkExit();
+      return;
+    }
     if (CkNumPes() < 2) CkAbort("region_device_migrate %s: needs 2 PEs, so that elements migrate\n", caseName.c_str());
     if (rounds < 3) rounds = 3;
     if (bigBytes < 4096) bigBytes = 4096;
@@ -181,6 +187,12 @@ public:
 #endif
     if (ops() == nullptr) {
       CkPrintf("region_device_migrate: skipped: reconverse has no device operations in this build\n");
+      CkExit();
+      return;
+    }
+    if (CkPersistentMessageMode()) {
+      CkPrintf("region_device_migrate: skipped: under +region_messages an array element's device region is refused "
+               "at its creation (M94, until stage S1b)\n");
       CkExit();
       return;
     }

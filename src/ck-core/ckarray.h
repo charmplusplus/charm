@@ -407,6 +407,7 @@ public:
   void ckDeviceChannelControl(CkMessage* m);
   // A control message for this element's regions, counters and targets (ckpersistent.C).
   void ckPersistentControl(CkMessage* m);
+  void ckPersistentData(CkMessage* m);
 
 #ifdef _PIPELINED_ALLREDUCE_
   void contribute2(CkArrayIndex myIndex, int dataSize, const void* data,
@@ -581,6 +582,11 @@ class CkArray : public CkReductionMgr
   // We need a separate buffer for demand creation messages because it also serves as an
   // indicator of whether a demand creation request has already been sent.
   IndexMsgBuffer bufferedCreationMsgs;
+
+public:
+  /// Messages kept here for elements whose location, or creation, is awaited.
+  long heldMessages() const;
+private:
   // Home side: demand creations asked for whose element has not registered yet. One is
   // approved at a time (requestDemandCreation); the latest request is kept, and is
   // approved if the element dies first while someone still waits (demandCreationDied):
@@ -668,10 +674,11 @@ private:
   void handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t type,
                          int opts = 0);
   // CkArray_IfNotThere_abortdeleted at the element's home, which knows it was
-  // deleted.
-  [[noreturn]] void abortDeleted(CkArrayMessage* msg, const CkArrayIndex& idx);
-  // The home has just learned that the element id of idx was deleted: a message
-  // sent with CkArray_IfNotThere_abortdeleted that it holds for it aborts.
+  // deleted. An entry whose ifDeleted hook returns drops the message.
+  void abortDeleted(CkArrayMessage* msg, const CkArrayIndex& idx);
+  // The home has just learned that the element id of idx was deleted: each
+  // message sent with CkArray_IfNotThere_abortdeleted that it holds for it
+  // goes to abortDeleted.
   void abortDeletedHeld(CmiUInt8 id, const CkArrayIndex& idx);
 
   // If we don't want to send the message, we will buffer the messages and send either a
@@ -829,6 +836,9 @@ private:
   CkArrayIndex numInitial;  /// Number of initial array elements
   bool isInserting;         /// Are we currently inserting elements?
   int numPesInited;
+  /// Elements of this array whose migration's zero-copy pup gets are pending
+  /// here, or whose arrival's work is under way
+  int zcPupArrivingElements();
 
   /// Allocate space for a new array element
   ArrayElement* allocate(int elChareType, CkMessage* msg, bool fromMigration,

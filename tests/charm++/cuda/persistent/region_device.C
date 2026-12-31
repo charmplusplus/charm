@@ -36,7 +36,7 @@
  * owner destroys both regions and counters, and the run ends at quiescence.
  *
  * Arguments (each failing check aborts, naming the arguments):
- *   procs=N, nodes=N  the number of processes and of hosts (checked);
+ *   procs=N, nodes=N  the number of processes (checked) and of hosts (see below);
  *   expect=ipc|network|staged  the path between processes on the owner's
  *        host or across hosts: each origin in another process reports, after
  *        its first puts, the IPC mappings its process holds and whether puts
@@ -54,16 +54,16 @@
  *   -r N      rounds (default 4).
  * Under +gpupool without -ckmalloc, B's CkRegion::alloc aborts with the
  * refusal P41's message (the Makefile's expect_abort line).
- * It prints "region_device: skipped: <reason>" and exits 0 when a PE sees no
- * device, when the devices a case needs are not visible or not peers, or,
- * for expect=ipc, when an origin process on the owner's host does not see
- * the owner's devices.
+ * It prints "region_device: skipped: <reason>" and exits 0 under
+ * +region_messages (M94), when a PE sees no device, when the devices a case
+ * needs are not visible or not peers, when nodes=N is given and the processes
+ * are on another number of hosts (a launcher that spreads them over the job's
+ * nodes), or, for expect=ipc, when an origin process on the owner's host does
+ * not see the owner's devices.
  */
 #include "region_device.decl.h"
 #include "rdshim.h"
-#if !CMK_GPU
-#include "ckpersistent-impl.h"  // CkPersistentUseMockDeviceForTest
-#endif
+#include "ckpersistent-impl.h"  // CkPersistentMessageMode; CkPersistentUseMockDeviceForTest
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -176,8 +176,13 @@ public:
              CmiNumPhysicalNodes(), CkNumPes(), rounds);
     if (procs > 0 && CkNumNodes() != procs)
       CkAbort("region_device %s: %d processes, expected %d\n", caseName.c_str(), CkNumNodes(), procs);
-    if (nodes > 0 && CmiNumPhysicalNodes() != nodes)
-      CkAbort("region_device %s: %d hosts, expected %d\n", caseName.c_str(), CmiNumPhysicalNodes(), nodes);
+    if (nodes > 0 && CmiNumPhysicalNodes() != nodes) {
+      char why[128];
+      snprintf(why, sizeof(why), "the case needs %d host%s and its processes are on %d", nodes, nodes == 1 ? "" : "s",
+               CmiNumPhysicalNodes());
+      skip(why);
+      return;
+    }
     if (expectPath != ANY && CkNumNodes() < 2)
       CkAbort("region_device %s: expect= needs 2 processes\n", caseName.c_str());
 #if !CMK_GPU
@@ -188,6 +193,11 @@ public:
 #endif
     if (ops() == nullptr) {
       skip("reconverse has no device operations in this build (built without CUDA or HIP)");
+      return;
+    }
+    if (CkPersistentMessageMode()) {
+      skip("under +region_messages an array element's device region is refused at its creation (M94, until stage "
+           "S1b)");
       return;
     }
     pes.resize(CkNumPes());

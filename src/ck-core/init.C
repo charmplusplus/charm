@@ -78,9 +78,6 @@ never be excluded...
 #include "spanningTree.h"
 #include "CkSyncBarrier.decl.h"
 #include "converse.h"
-#if CMK_LIBCHARM_SHARED
-#include "TreeLB.h"
-#endif
 
 #if CMK_GPU
 #include "hapi_impl.h"
@@ -626,6 +623,7 @@ static inline void _sendStats(void)
   envelope *env = _allocEnv(StatMsg, sizeof(statsHeader) + sizeof(Stats));
   statsHeader* msg = (statsHeader*)EnvToUsr(env);
   msg->n = 1;
+  CkpvAccess(_myStats)->setPe(CkMyPe());  // a rescale may have changed it
   memcpy(msg+1, CkpvAccess(_myStats), sizeof(Stats));
   CmiSetHandler(env, _exitHandlerIdx);
   CmiReduce(env, env->getTotalsize(), mergeStats);
@@ -832,6 +830,7 @@ static void _exitHandler(envelope *env)
       statsHeader* header = (statsHeader*)EnvToUsr(env);
       int n = header->n;
       Stats* currentStats = (Stats*)(header + 1);
+      _allStats = new Stats*[CkNumPes()];
       for (int i = 0; i < n; ++i)
       {
         _allStats[currentStats->getPe()] = currentStats;
@@ -1259,6 +1258,9 @@ static void _nullFn(void *, void *)
 extern void _registerLBManager(void);
 extern void _registerTreeLevel(void);
 extern void _registerMetaBalancer(void);
+#if CMK_LIBCHARM_SHARED
+extern void _registerCommonLBs(void);
+#endif
 extern void _registerPathHistory(void);
 #if CMK_WITH_CONTROLPOINT
 extern void _registerControlPoints(void);
@@ -1616,6 +1618,7 @@ void _initCharm(int unused_argc, char **argv)
 	// Registered in every run, so that handler indices do not depend on
 	// +rescalable or the build option.
 	CmiAssignOnce(&_ckRescalePointHandlerIdx, CmiRegisterHandler((CmiHandler)_ckRescalePointHandler));
+	CmiAssignOnce(&_ckRescaleStateHandlerIdx, CmiRegisterHandler((CmiHandler)_ckRescaleStateHandler));
 	_ckModuleInit();
 
 	CldRegisterEstimator((CldEstimator)_charmLoadEstimator);
@@ -1737,10 +1740,10 @@ void _initCharm(int unused_argc, char **argv)
        Load balancers are currently registered in Charm++ through a C file that is generated and
        and compiled by charmc when making an executable. That file contains appropriate calls to
        register whatever load balancers are being linked in.
-       Without an executable (a binding such as charm4py loads libcharm as a shared library), the load balancers in libcharm
-       have to somehow be registered during init.
+       A binding such as charm4py loads libcharm without an executable, so the balancers that
+       CMakeLists.txt links into it, those of CommonLBs, are registered here.
     */
-    _registerTreeLB();
+    _registerCommonLBs();
 
 #if CMK_TRACE_ENABLED
       _registerTraceProjections();
@@ -1928,10 +1931,8 @@ void _initCharm(int unused_argc, char **argv)
 
     //CldCallback();
 
-	if (faultFunc) {
-#if CMK_WITH_STATS
-		if (CkMyPe()==0) _allStats = new Stats*[CkNumPes()];
-#endif
+	// A process that joins may have the job's +restart argument.
+	if (faultFunc && !CmiRescaleJoining()) {
 		if (!inCommThread) {
                   CkArgMsg *msg = (CkArgMsg *)CkAllocMsg(0, sizeof(CkArgMsg), 0, GroupDepNum{});
                   msg->argc = CmiGetArgc(argv);
@@ -1939,10 +1940,10 @@ void _initCharm(int unused_argc, char **argv)
                   faultFunc(_restartDir, msg);
                   CkFreeMsg(msg);
                 }
+	}else if (CmiRescaleJoining()) {
+		// The job that takes this process in sends what the main chares
+		// created (ckrescale.C).
 	}else if(CkMyPe()==0){
-#if CMK_WITH_STATS
-		_allStats = new Stats*[CkNumPes()];
-#endif
 		size_t i, nMains=_mainTable.size();
 
 		// Check CkArgMsg and warn if it contains any args starting with '+'.
@@ -2078,6 +2079,11 @@ int charm_main(int argc, char **argv)
     ConverseInitRescalable(argc, argv, (CmiStartFn) _initCharm);
     return 0;
   }
+  for (int i = 1; i < argc; i++)
+    if (!strcmp(argv[i], "+newcomer") || !strcmp(argv[i], "+coordinator")) {
+      fprintf(stderr, "Error: %s needs +rescalable\n", argv[i]);
+      return 1;
+    }
   ConverseInit(argc, argv, (CmiStartFn) _initCharm, 0, 0);
 
   return 0;

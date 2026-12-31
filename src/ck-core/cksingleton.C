@@ -1,8 +1,10 @@
 // Singleton chares by object id (cksingleton.h; doc/internals/object-ids.md,
 // section 8).
+#include <algorithm>
 #include "charm++.h"
 #include "ck.h"
 #include "ckcheckpoint.h"
+#include "cklocrec.h"
 #include "cksingleton.h"
 
 using ck::ObjID;
@@ -13,8 +15,12 @@ using ck::singleton::Table;
 
 CkpvDeclare(PeState, _singletons);
 
-// Per process; written only by CkSingletonRekey.
-static CmiUInt8 keyBase = 0;
+// Per process. PE p makes ids with the key keyBases.back() + p; the earlier
+// bases are those of the ids made before a restart or a rescale (newKeys).
+static std::vector<CmiUInt8> keyBases(1, 0);
+// Set at a restart: its first new key, and whether it restored the chares.
+static CmiUInt8 restartBase = 0;
+static bool notRestored = false;
 
 static inline PeState& state() { return CkpvAccess(_singletons); }
 static inline Table& table() { return CkpvAccess(_singletons).table; }
@@ -53,19 +59,71 @@ void Table::erase(Entry* e)
 
 /****************************** Ids ******************************/
 
-CmiUInt8 CkSingletonKeysUsed() { return keyBase + CkNumPes(); }
-
-void CkSingletonRekey(CmiUInt8 keysUsed)
+// From here on this process's PEs use the keys from first on.
+static void newKeys(CmiUInt8 first)
 {
-  const CmiUInt8 P = CkNumPes();
-  keyBase = (keysUsed + P - 1) / P * P;
-  if (keyBase + P > ObjID::SINGLETON_KEY_LIMIT)
+  if (first + CkNumPes() > ObjID::SINGLETON_KEY_LIMIT)
     CkAbort("Singleton chare ids: the %d-bit home keys are used up (%llu used, %d PEs): "
             "each restart or rescale takes a new key per PE.\n",
-            (int)ObjID::SINGLETON_KEY_BITS, (unsigned long long)keysUsed, CkNumPes());
+            (int)ObjID::SINGLETON_KEY_BITS, (unsigned long long)first, CkNumPes());
+  keyBases.push_back(first);
 }
 
-int CkSingletonHome(CmiUInt8 id) { return (int)(ObjID(id).getSingletonKey() % CkNumPes()); }
+// At the end of the RO file of a checkpoint; absent in older checkpoints.
+static const CmiUInt8 KEYS_MARK = 0x5359454b474e4953ull;  // "SINGKEYS"
+
+void CkSingletonSaveKeys(PUP::er& p)
+{
+  std::vector<CmiUInt8> v;
+  v.push_back(KEYS_MARK);
+  v.push_back(keyBases.size() + 1);
+  v.insert(v.end(), keyBases.begin(), keyBases.end());
+  v.push_back(keyBases.back() + CkNumPes());
+  PUParray(p, v.data(), v.size());
+}
+
+void CkSingletonRestoreKeys(FILE* f, int savedPes)
+{
+  CmiUInt8 head[2], first = 0;
+  if (fread(head, sizeof(CmiUInt8), 2, f) == 2 && head[0] == KEYS_MARK) {
+    keyBases.resize(head[1]);
+    if (fread(keyBases.data(), sizeof(CmiUInt8), head[1], f) != head[1])
+      CkAbort("Restart: the RO file of the checkpoint ends within the singleton chares' keys\n");
+    first = keyBases.back();
+    keyBases.pop_back();
+  }
+  newKeys(first);
+  restartBase = first;
+  notRestored = savedPes != CkNumPes();
+}
+
+// No chare has its home, or is, on a PE that left or was renumbered (P73).
+void CkSingletonRescale(int oldPes)
+{
+  newKeys(keyBases.back() + oldPes);
+  // Only dead chares can be cached with a PE that is not valid any more.
+  std::vector<PeState::CacheSlot>().swap(state().cache);
+  state().displaced = 0;
+}
+
+void CkSingletonPupKeys(PUP::er& p)
+{
+  if (p.isUnpacking() && state().nextSerial != 1)
+    CkAbort("Rescale: singleton chares were created on a new PE before it joined the job. "
+            "Create chares in an entry method.\n");
+  p | keyBases;
+}
+
+// The PE that made the id. It does not change when PEs are added or removed;
+// "% CkNumPes()" is for the ids of dead chares, whose home may have left, and of
+// chares that a restart on fewer PEs did not restore.
+int CkSingletonHome(CmiUInt8 id)
+{
+  const CmiUInt8 key = ObjID(id).getSingletonKey();
+  CmiUInt8 base = keyBases.back();
+  if (key < base) base = *(std::upper_bound(keyBases.begin(), keyBases.end(), key) - 1);
+  return (int)((key - base) % CkNumPes());
+}
 
 static inline CmiUInt8 mint()
 {
@@ -73,7 +131,7 @@ static inline CmiUInt8 mint()
   if (serial >= ObjID::SINGLETON_SERIAL_LIMIT)
     CkAbort("PE %d created 2^%d singleton chares: no ids are left for its key.\n",
             CkMyPe(), (int)ObjID::SINGLETON_SERIAL_BITS);
-  return ObjID::singleton(keyBase + CkMyPe(), serial).getID();
+  return ObjID::singleton(keyBases.back() + CkMyPe(), serial).getID();
 }
 
 static inline size_t cacheHash(CmiUInt8 id)
@@ -156,7 +214,7 @@ void CkSingletonGone(int ep, CmiUInt8 id)
   const CmiUInt8 key = o.getSingletonKey(), serial = o.getSingletonSerial();
   const char *entry = _entryTable[ep]->name;
   const char *chare = _chareTable[_entryTable[ep]->chareIdx]->name;
-  if (_restarted && key < keyBase && _oldNumPes != CkNumPes())
+  if (notRestored && key < restartBase)
     CkAbort("Message to entry %s of singleton chare %s, id %llu:%llu, home PE %d, which "
             "does not exist here: singleton chares are not restored by a restart on a "
             "different number of PEs.\n",
@@ -164,7 +222,7 @@ void CkSingletonGone(int ep, CmiUInt8 id)
   CkAbort("Message to entry %s of singleton chare %s, id %llu:%llu, home PE %d, which "
           "no longer exists: it was deleted%s.\n",
           entry, chare, (unsigned long long)key, (unsigned long long)serial, CkMyPe(),
-          key < keyBase ? ", or not constructed yet when the checkpoint was written" : "");
+          key < restartBase ? ", or not constructed yet when the checkpoint was written" : "");
 }
 
 int CkSingletonDest(CmiUInt8 id, int hint, bool* ask)
@@ -308,7 +366,7 @@ void CkSingletonDestroyed(CmiUInt8 id, Chare* base)
   sendNotice(DeleteVidMsg, CkSingletonHome(id), id, CkMyPe());
 }
 
-size_t CkSingletonEntries() { return table().size(); }
+long CkLocalSingletons() { return (long)table().size(); }
 
 /****************************** Checkpoint ******************************/
 
@@ -345,6 +403,7 @@ void CkPupChareData(PUP::er& p)
     }
     p | id;
     p | type;
+    CkPupScope scope(type);
     if (p.isUnpacking()) {
       const int migCtor = _chareTable[type]->migCtor;
       if (migCtor == -1)

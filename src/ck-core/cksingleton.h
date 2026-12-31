@@ -96,14 +96,18 @@ struct PeState {
 
 CkpvExtern(ck::singleton::PeState, _singletons);
 
-/// The keys of the ids this run and its checkpoints used are below this.
-CmiUInt8 CkSingletonKeysUsed();
-/// Give every PE of this process a key that is unused and whose home it is:
-/// base + PE, where base is the first multiple of CkNumPes() not below
-/// keysUsed. Once per process, with no id being minted meanwhile: at a restart
-/// (and at a rescale, with CkSingletonKeysUsed() from before it).
-void CkSingletonRekey(CmiUInt8 keysUsed);
+// Every id holds a key, and its home is the PE that made it: keys are handed out
+// as base + PE, with a new base at a restart and at a rescale that changes the
+// PEs, so that no id is made twice. Every process has the same list of bases.
+/// The bases, to and from the RO file of a checkpoint. Restoring takes a new base.
+void CkSingletonSaveKeys(PUP::er& p);
+void CkSingletonRestoreKeys(FILE* f, int savedPes);
+/// On a PE that stays, after PEs left or joined; oldPes: CkNumPes() before.
+void CkSingletonRescale(int oldPes);
+/// To a PE that joins, from PE 0 after its CkSingletonRescale.
+void CkSingletonPupKeys(PUP::er& p);
 
+/// The PE that made id.
 int CkSingletonHome(CmiUInt8 id);
 /// ckNew: an id for a chare that is not placed yet, with this PE as its home.
 CmiUInt8 CkSingletonReserve();
@@ -138,7 +142,5 @@ void CkSingletonDeathNotice(envelope* env);
 
 /// Aborts: a message for entry ep of a chare that does not exist.
 CMK_NORETURN void CkSingletonGone(int ep, CmiUInt8 id);
-/// The entries of this PE's table: its chares, and those it is the home of.
-size_t CkSingletonEntries();
 
 #endif

@@ -127,7 +127,7 @@ class LogEntry {
 
     // Constructor for user supplied note and bracketed user supplied note,
     // event and endTime are only used for the bracketed version
-    LogEntry(unsigned char type, double time, char* note, int event = 0,
+    LogEntry(unsigned char type, double time, const char* note, int event = 0,
              double endTime = 0)
         : time(time), endTime(endTime), event(event), type(type), userSuppliedNote()
     {
@@ -397,13 +397,13 @@ class LogPool {
 	/* Creates LogEntry for stat. Called by Trace-projections updateStat functions*/
 	void addUserStat(double time, int pe, int e, double stat, double statTime);
 	/** add a record for a user supplied piece of data */
-	void addUserSuppliedNote(char *note);
+	void addUserSuppliedNote(const char *note);
 
         void addUserBracketEventNestedID(unsigned char type, double time,
                                          UShort mIdx, int event, int nestedID);
 
   	void addMemoryUsage(double time, double memUsage);
-	void addUserSuppliedBracketedNote(char *note, int eventID, double bt, double et);
+	void addUserSuppliedBracketedNote(const char *note, int eventID, double bt, double et);
 
     void addCreationBroadcast(unsigned short mIdx, unsigned short eIdx, double time,
                               int event, int pe, int ml, int numPe);
@@ -487,10 +487,17 @@ class StrKey {
 class NestedEvent {
  public:
   int event, msgType, ep, srcPe, ml;
-  CmiObjId *idx;
-  NestedEvent() {}
+  // A copy, not the caller's pointer: the entry is read again when an event
+  // nested in it ends, and the caller's CmiObjId (a local of
+  // CkLocRec::invokeEntry, for one) may be gone by then.
+  bool hasIdx;
+  CmiObjId idx;
+  NestedEvent() : hasIdx(false) {}
   NestedEvent(int _event, int _msgType, int _ep, int _srcPe, int _ml, CmiObjId *_idx) :
-    event(_event), msgType(_msgType), ep(_ep), srcPe(_srcPe), ml(_ml), idx(_idx) { }
+    event(_event), msgType(_msgType), ep(_ep), srcPe(_srcPe), ml(_ml), hasIdx(_idx != nullptr)
+  {
+    if (_idx != nullptr) idx = *_idx;
+  }
 };
 
 /// class for recording trace projections events 
@@ -537,10 +544,10 @@ public:
     void userBracketEvent(int e, double bt, double et, int nestedID /*=0*/);
     void beginUserBracketEvent(int e, int nestedID /*=0*/);
     void endUserBracketEvent(int e, int nestedID /*=0*/);
-    void userSuppliedBracketedNote(char*, int, double, double);
+    void userSuppliedBracketedNote(const char*, int, double, double) override;
 
     void userSuppliedData(int e);
-    void userSuppliedNote(char* note);
+    void userSuppliedNote(const char* note) override;
     void memoryUsage(double m);
     //UserStat function declartions for Trace-Projections
     int traceRegisterUserStat(const char*, int);

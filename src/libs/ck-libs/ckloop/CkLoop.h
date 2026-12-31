@@ -258,6 +258,9 @@ public:
     // themselves.
     void registerHelper(HelperNotifyMsg* msg);
 
+    void createHelpers();
+    // After a restart the callback can start a loop before this PE has its helper.
+    bool noHelperYet() const;
     void createPThreads();
     void exit();
     void init(int mode_, int numThreads_);

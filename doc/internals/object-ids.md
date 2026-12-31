@@ -180,7 +180,8 @@ handleUnknownByID`, `handleUnknown`), and a PE where the element is in transit o
 bound to a live sibling holds it as `buffer` does; so does a sender that has no id
 for the index (hashed kind). Before aborting, `CkArray::abortDeleted` calls the
 entry method's `CkRegisterIfDeleted` function, which may abort with its own
-message. The home cannot tell a deleted element from one being inserted
+message; when that function returns, the message is dropped instead (the
+persistent family's message-mode data, `ArrayElement::ckPersistentData`). The home cannot tell a deleted element from one being inserted
 elsewhere, whose location has not reached it yet, after an earlier element of
 the index died: such a message aborts too. Deaths during the destruction of the
 whole array are not reported to the homes (`duringDestruction`), and messages to
@@ -278,14 +279,26 @@ and one per read session, `BufferChares`).
 
 ## 8. Singleton chares
 
-A chare created with `ckNew` has a permanent 64-bit id, tag `010`: a home key
-and a serial number. It never changes and is never reused, and its home is PE
-`key % CkNumPes()`. Every PE mints ids by itself, with one key at a time: `base +
-CkMyPe()`, where `base` is a multiple of `CkNumPes()`, 0 in a new run. So the
-PE that mints an id is its home while the PE count stays the same.
-`CkSingletonRekey` (`cksingleton.C`) is the one place that sets `base`; a restart
-calls it (below), and a rescale has to. A run that uses up the 2^28 keys or a PE
-that uses up the 2^33 serials of its key aborts.
+A chare created with `ckNew` has a permanent 64-bit id, tag `010`: a key and a
+serial number. It never changes and is never reused, and its home is the PE that
+made it. Every PE mints ids by itself, with one key at a time: `base +
+CkMyPe()`. The base is 0 in a new run. A restart, and a rescale that removes or
+adds PEs, take a new one, above every key used so far, so a PE that gets the
+number of one that left makes other ids.
+
+Every process has the list of bases (`keyBases`, `cksingleton.C`), also those of
+earlier runs, and `CkSingletonHome` subtracts from an id's key the largest base
+not above it. The home of an id therefore does not change with the number of PEs,
+and a rescale moves no home entry and sends no notice. This needs the rule
+P73 (rescaleSingletonChare): a request to remove PEs is refused while a chare, or
+the PE that made its id, is at or above the first PE that leaves. The PEs below
+it keep their numbers. `CkLocalSingletons` is the table's size, since the table
+has just these two kinds of entries. An id whose home is no PE of the run any
+more is that of a dead chare, or of one that a restart did not restore; the
+modulus in `CkSingletonHome` sends a message for it to some PE, which aborts. The
+list gets one number per restart or rescale; a PE that joins gets it from PE 0
+(`CkSingletonPupKeys`). A run that uses up the 2^28 keys or a PE that uses up the
+2^33 serials of its key aborts.
 
 **The handle.** `CkChareID` keeps its 16 bytes. For a singleton chare `objPtr`
 holds the id and `onPE` is a hint: the chare's PE in the chare's own
@@ -368,11 +381,11 @@ it started; a program that keeps creating or deleting chares while the checkpoin
 is being written is outside this guarantee (manual: a checkpoint is taken at a
 synchronization point), and can postpone it for as long as it does so. A
 singleton class with another polymorphic base before `Chare` can be used, but not
-checkpointed: the restore calls `pup` through the start of the object. The number of keys used so far is
-at the end of the `RO` file; a restart, on any number of PEs, takes its `base`
-above it, so the chares it creates have ids that no earlier run used, also those
-created during the restore (a main chare's or singleton chare's migration
-constructor may create some). On the same PE count the restart restores the
+checkpointed: the restore calls `pup` through the start of the object. The bases and the number of keys
+used so far are at the end of the `RO` file; a restart, on any number of PEs,
+takes its base above them, so the chares it creates have ids that no earlier run
+used, also those created by a main chare's migration constructor. (A singleton
+chare's must not create any: P77, createInPup.) On the same PE count the restart restores the
 chares under their ids, and a message that one sends while it is restored is
 delivered after the restart; on another count it does not restore them, and a
 message to one aborts and says so. An older version's singleton chares are

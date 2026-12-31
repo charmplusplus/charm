@@ -44,8 +44,10 @@
 //                                           returned, from PE 0
 //   ... -relay-deleted-new                  the same, from the last PE
 //   ... -nested                             a restored chare's migration
-//                                           constructor creates a chare, which
-//                                           must run and get an id of its own
+//                                           constructor creates a chare: must
+//                                           abort (P77)
+//   ... -early                              an initproc routine creates a chare
+//                                           before the restore: must abort (P51)
 //   ./ckpt_singleton +p3 +restart singleton.log [-own-ids]
 //                                           a different PE count does not
 //                                           restore singleton chares: the first
@@ -58,6 +60,7 @@
 #include "ckpt_singleton.decl.h"
 #include "ck.h"
 #include "ckcheckpoint.h"
+#include "cklocrec.h"
 #include "cksingleton.h"
 #include <cstdio>
 #include <cstring>
@@ -74,10 +77,14 @@ static bool hasArg(const char *flag) {
 }
 
 static const int kMain = 5, kChares = kMain + 1;  // the last is R's
-static const int kFresh = kChares, kNested = kChares + 1, kLate = kChares + 2;
+static const int kFresh = kChares, kLate = kChares + 1;
 static bool deadTag(int tag) { return tag == 2 || tag == 4 || (tag >= 3 && tag < kChares && hasArg("-twice")); }
 static int peOf(int tag) { return tag == 3 || tag == 4 || tag == kLate ? 1 : 0; }
 static int valueOf(int tag) { return 1000 + 7 * tag; }
+
+void createEarly() {
+  if (CkMyPe() == 0 && hasArg("-early")) CProxy_S::ckNew(kFresh, valueOf(kFresh), 0);
+}
 
 class Main : public CBase_Main {
   std::vector<CProxy_S> s;  // the chares' own handles
@@ -91,7 +98,7 @@ class Main : public CBase_Main {
   bool again = false;      // not pupped: writing a second checkpoint
   CProxy_S fresh;          // not pupped: the chare the restarted Main creates
   bool held = false;       // a message is held back until the checkpoint waits for it
-  size_t entries = 0;      // PE 0's table entries before the late chare is deleted
+  long entries = 0;      // PE 0's table entries before the late chare is deleted
 
   bool hasLate() const { return v.size() > (size_t)kChares; }
 
@@ -118,13 +125,6 @@ class Main : public CBase_Main {
 
   void created(int tag, CProxy_S proxy) {
     if (tag == kFresh || tag == kLate) return;
-    if (tag == kNested) {       // a restored chare's (-nested)
-      checkNew(proxy);
-      if (sameChare(proxy, fresh)) CkAbort("ckpt_singleton: two new chares have one id\n");
-      CkPrintf("ckpt_singleton: the chare created during the restore runs\n");
-      replied();
-      return;
-    }
     s[tag] = proxy;
     haveHandle();
   }
@@ -155,7 +155,7 @@ class Main : public CBase_Main {
   // Nothing is in flight, so what the checkpoint waits for is the held message.
   void quiet() {
     if (restarted) {  // the late chare is deleted
-      if (CkSingletonEntries() != entries - 1)
+      if (CkLocalSingletons() != entries - 1)
         CkAbort("ckpt_singleton: PE 0 still has its record of the deleted late chare\n");
       pass();
     } else if (hasArg("-late-notice")) relays[0].hold(DeleteVidMsg);
@@ -244,7 +244,7 @@ class Main : public CBase_Main {
     for (int t = 0; t < kChares; t++)
       if (!deadTag(t)) want += peOf(t) == pe || (t == kMain ? CkNumPes() - 1 : 0) == pe;
     if (hasLate()) want++;  // the chare on PE 1, its home's record on PE 0
-    if (pe == 0) want += 1 + older.size() + hasArg("-nested");  // a nested chare's creation message is held here or it is alive
+    if (pe == 0) want += 1 + older.size();
     if (n != want)
       CkAbort("ckpt_singleton: PE %d has %d singleton table entries after the restart, not %d\n",
               pe, n, want);
@@ -263,7 +263,6 @@ class Main : public CBase_Main {
     if (!hasArg("-fresh-only")) {
       for (int t = 0; t < kChares; t++) expect += deadTag(t) ? 0 : 3;
       expect += CkNumPes();
-      expect += hasArg("-nested") ? 1 : 0;
       expect += hasArg("-greet") ? 3 : 0;
       expect += hasLate() ? 2 : 0;
     }
@@ -295,7 +294,7 @@ class Main : public CBase_Main {
       return;
     }
     if (hasLate() && !hasArg("-fresh-only")) {
-      entries = CkSingletonEntries();
+      entries = CkLocalSingletons();
       pending = 1;
       v[kChares].die();
       return;
@@ -317,13 +316,7 @@ class S : public CBase_S {
  public:
   S(int t, int v) : tag(t), value(v) { mainProxy.created(tag, CProxy_S(thishandle)); }
   S(CkMigrateMessage *m) : CBase_S(m) {
-    // -nested: the first restored chare creates one more while the others are
-    // still being restored.
-    static bool created = false;
-    if (CkMyPe() == 0 && !created && hasArg("-nested")) {
-      created = true;
-      CProxy_S::ckNew(kNested, valueOf(kNested), 0);
-    }
+    if (hasArg("-nested")) CProxy_S::ckNew(kFresh, valueOf(kFresh), 0);
   }
 
   void pup(PUP::er &p) {
@@ -381,7 +374,7 @@ class R : public CBase_R {
     mainProxy.handle(tag, CProxy_S(CProxy_S::ckNew(tag, valueOf(tag), peOf(tag))));
   }
   void relay(CProxy_S s, int want) { s.report(want); }
-  void entries() { mainProxy.entriesAre(CkMyPe(), CkSingletonEntries()); }
+  void entries() { mainProxy.entriesAre(CkMyPe(), CkLocalSingletons()); }
 };
 
 #include "ckpt_singleton.def.h"

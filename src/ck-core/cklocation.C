@@ -11,6 +11,7 @@
 #include "TopoManager.h"
 #include "charm++.h"
 #include "ck.h"
+#include "ckcheckpoint.h"
 #if CMK_GPU
 // For the staged device migration payload: hapiMalloc/hapiFree hold it, and
 // CkDeviceBuffer hands it to the device zerocopy layer.
@@ -193,17 +194,21 @@ static bool ckTakeArrivalSet(int size, const std::vector<CmiUInt8>& blocks,
 }
 #endif
 
+bool _ckInCkExit();
+
 // The runtime's call of an element's ResumeFromSync, which the sync barrier may
 // call while the element is the running object: regions set up there belong to
 // the element, and device memory allocated there is charged to it.
-static inline void ckResumeFromSync(CkMigratable* el)
+void ckResumeFromSync(CkMigratable* el)
 {
   CkPersistentScope scope(el);
 #if CMK_GPU
   CkDeviceChargeScope charge(el->getCkLocRec());
 #endif
   if (el->getCkLocRec() != nullptr && el->getCkLocRec()->persistent != nullptr) CkPersistentResumeFromSync(el);
+  el->resumeFromSyncDepth++;
   el->ResumeFromSync();
+  el->resumeFromSyncDepth--;
 }
 
 #if CMK_GRID_QUEUE_AVAILABLE
@@ -438,7 +443,8 @@ void CkArrayMap::populateInitial(int arrayHdl, CkArrayOptions& options, void* ct
   /* The CkArrayIndex is supposed to have at most 3 dimensions, which
      means that all the fields are ints, and numElements.nInts represents
      how many of them are used */
-  CKARRAYMAP_POPULATE_INITIAL(CMK_RANK_0(procNum(arrayHdl, idx)) == thisPe);
+  CKARRAYMAP_POPULATE_INITIAL(CMK_RANK_0(_ckRescaleWrapPe(procNum(arrayHdl, idx))) ==
+                              thisPe);
 
   CkFreeMsg(ctorMsg);
 }
@@ -493,6 +499,14 @@ public:
       }
     }
   }  // End of indexInit
+
+  // The arrays without an end share handle 1, whose homes are hashed.
+  int registerArray(const CkArrayIndex& numElements, CkArrayID aid)
+  {
+    if (numElements.dimension != 0) return 0;
+    dynamicIns[1] = true;
+    return 1;
+  }
 
   int procNum(int arrayHdl, const CkArrayIndex& i)
   {
@@ -678,6 +692,7 @@ public:
     int idx = amaps.size();
     amaps.resize(idx + 1);
     amaps[idx] = new arrayMapInfo(numElements);
+    if (numElements.dimension == 0) dynamicIns[idx] = true;  // for RRMap::procNum
     return idx;
   }
 
@@ -693,7 +708,6 @@ public:
     auto& info = amaps[arrayHdl];
     if (info->_nelems.dimension == 0)
     {
-      dynamicIns[arrayHdl] = true;
       return RRMap::procNum(arrayHdl, i);
     }
 
@@ -799,18 +813,20 @@ public:
       return (flati % CkNumPes());
   }
 
+  void rescaleReset() override
+  {
+    for (int i = 0; i < amaps.size(); i++)
+      if (amaps[i])
+        amaps[i]->compute_binsize();
+  }
+
   void pup(PUP::er& p)
   {
     RRMap::pup(p);
     int npes = CkNumPes();
     p | npes;
     p | amaps;
-    if (p.isUnpacking() && npes != CkNumPes())
-    {  // binSize needs update
-      for (int i = 0; i < amaps.size(); i++)
-        if (amaps[i])
-          amaps[i]->compute_binsize();
-    }
+    if (p.isUnpacking() && npes != CkNumPes()) DefaultArrayMap::rescaleReset();
   }
 };
 
@@ -1032,12 +1048,21 @@ public:
     p | bounds;
     p | procList;
     // On a restart with a different PE count, DefaultArrayMap::pup has already
-    // recomputed _binSizeCeil; the blocks and the PE order follow from it.
-    if (p.isUnpacking() && (int)procList.size() != CkNumPes())
-    {
-      buildProcList();
-      for (int idx = 0; idx < (int)amaps.size(); idx++) buildBounds(idx);
-    }
+    // recomputed _binSizeCeil.
+    if (p.isUnpacking() && (int)procList.size() != CkNumPes()) rebuild();
+  }
+
+  void rescaleReset() override
+  {
+    DefaultArrayMap::rescaleReset();
+    rebuild();
+  }
+
+  // The PE order and the blocks, from _binSizeCeil.
+  void rebuild()
+  {
+    buildProcList();
+    for (int idx = 0; idx < (int)amaps.size(); idx++) buildBounds(idx);
   }
 };
 
@@ -1184,7 +1209,7 @@ public:
       CkAbort("CkArrayIndex has more than 6 dimensions!");
     }
 
-    return mapping[flati];
+    return (flati >= 0 && flati < (int)mapping.size()) ? mapping[flati] : -1;
   }
 
   void pup(PUP::er& p)
@@ -1251,7 +1276,7 @@ public:
       CkAbort("CkArrayIndex has more than 1 dimension for a 1D map!");
     }
 
-    return mapping[flati];
+    return (flati >= 0 && flati < (int)mapping.size()) ? mapping[flati] : -1;
   }
 
   void pup(PUP::er& p){
@@ -1536,7 +1561,14 @@ int arrInfo::getMap(const CkArrayIndex& i)
 
 // Speeds maps processor number to "speed" (some sort of iterations per second counter)
 // It is initialized by processor 0.
-static int* globalSpeeds;
+static std::vector<int> globalSpeeds;
+
+// A PE added by a rescale has speed 1.
+static int* speedsNow()
+{
+  if ((int)globalSpeeds.size() < CkNumPes()) globalSpeeds.resize(CkNumPes(), 1);
+  return globalSpeeds.data();
+}
 
 #if CMK_USE_PROP_MAP
 typedef struct _speedmsg
@@ -1558,7 +1590,7 @@ static void _speedHdlr(void* m)
 // initnode call
 void _propMapInit(void)
 {
-  globalSpeeds = new int[CkNumPes()];
+  globalSpeeds.assign(CkNumPes(), 1);
   int hdlr = CkRegisterHandler(_speedHdlr);
   CmiPrintf("[%d]Measuring processor speed for prop. mapping...\n", CkMyPe());
   int s = LBManager::ProcessorSpeed();
@@ -1572,9 +1604,7 @@ void _propMapInit(void)
 #else
 void _propMapInit(void)
 {
-  globalSpeeds = new int[CkNumPes()];
-  int i;
-  for (i = 0; i < CkNumPes(); i++) globalSpeeds[i] = 1;
+  globalSpeeds.assign(CkNumPes(), 1);
 }
 #endif
 /**
@@ -1594,12 +1624,12 @@ public:
     CkpvInitialize(double*, rem);
     DEBC((AA "Creating PropMap\n" AB));
   }
-  PropMap(CkMigrateMessage* m) {}
+  PropMap(CkMigrateMessage* m) { CkpvInitialize(double*, rem); }
   int registerArray(const CkArrayIndex& numElements, CkArrayID aid)
   {
     int idx = arrs.size();
     arrs.resize(idx + 1);
-    arrs[idx] = new arrInfo(numElements, globalSpeeds);
+    arrs[idx] = new arrInfo(numElements, speedsNow());
     return idx;
   }
   void unregisterArray(int idx) { arrs[idx].destroy(); }
@@ -1617,7 +1647,7 @@ public:
     {
       for (int idx = 0; idx < arrs.length(); ++idx)
       {
-        arrs[idx]->distrib(globalSpeeds);
+        arrs[idx]->distrib(speedsNow());
       }
     }
   }
@@ -1777,6 +1807,7 @@ void CkMigratable::commonInit(void)
   lbIterNo = 0;
   lbStepBlocked = false;
   lbStepBlockedWait = 1;
+  resumeParked = false;
   atsync_iteration = -1;
   metaLBArrivalEpoch = -1;
   metaLBAhead = false;
@@ -1948,6 +1979,16 @@ void CkMigratable::ckJustRestored(void) {}
 
 CkMigratable::~CkMigratable()
 {
+  // The barrier's resume loop (CkSyncBarrier::resumeClients) may be walking this
+  // element's client; CkExit's scheduler never returns to that loop.
+  if (resumeFromSyncDepth > 0 && !_ckInCkExit())
+    ::CkAbort("An element of %s was migrated or destroyed synchronously while its own "
+              "ResumeFromSync was running [combo M129]: by ckMigrate, ckEmigrate or ckDestroy, by a "
+              "language binding's migrate or delete in its resume hook, or by a waiting move that an "
+              "inline entry method or a scheduler call made there let go. Delete it there with a "
+              "message, thisProxy[thisIndex].ckDestroy() or ckDestroyLater(), and move it from a later "
+              "entry method (manual, \"Load Balancing Chare Arrays\").",
+              _chareTable[thisChareType]->name);
   myRec->noteElementDeleted(this);
   DEBC((AA "In CkMigratable::~CkMigratable %s\n" AB, idx2str(thisIndexMax)));
 #if CMK_OUT_OF_CORE
@@ -2201,6 +2242,7 @@ void CkMigratable::recordLBSizes()
   if (_lb_psizer_on || _lb_args.metaLbOn())
   {
     PUP::sizer ps(PUP::er::IS_MIGRATION);
+    CkPupScope scope(ckGetChareType());
     this->virtual_pup(ps);
     if (_lb_psizer_on)
       setPupSize(ps.size());
@@ -2615,16 +2657,19 @@ void CkMigratable::ResumeFromSyncHelper()
   // Handed back: this element's measurement window opens again.
   lbSetMeasurementClosed(false);
 
-  CkLocMgr* localLocMgr = myRec->getLocMgr();
-  auto iter = localLocMgr->bufferedActiveRgetMsgs.find(ckGetID());
-  if (iter != localLocMgr->bufferedActiveRgetMsgs.end())
-  {
-    localLocMgr->toBeResumeFromSynced.emplace(ckGetID(), this);
-  }
+  // Its zero-copy pup data still arriving: the arrival hands it back
+  // (processAfterActiveRgetsCompleted), once for any number of such resumes
+  if (myRec->getLocMgr()->bufferedActiveRgetMsgs.count(ckGetID()) != 0)
+    resumeParked = true;
   else
-  {
     ckResumeFromSync(this);
-  }
+}
+
+void CkMigratable::resumeIfParked()
+{
+  if (!resumeParked) return;
+  resumeParked = false;
+  ckResumeFromSync(this);
 }
 
 void CkMigratable::setMigratable(int migratable) { myRec->setMigratable(migratable); }
@@ -2824,6 +2869,54 @@ static const char* describeHeldRecord(CkLocRec* rec, char* buf, size_t n)
   return buf;
 }
 
+namespace {
+struct LocalElementNamer : public CkLocIterator
+{
+  long count = 0, buffered = 0;
+  char* b;
+  size_t n;
+  LocalElementNamer(char* b_, size_t n_) : b(b_), n(n_) {}
+  void addLocation(CkLocation& loc) override
+  {
+    CkLocRec* rec = loc.getLocalRecord();
+#if CMK_LBDB_ON
+    if (rec->orderedMoveBuffered())
+    {
+      buffered++;
+      return;
+    }
+#endif
+    if (count++ > 0) return;
+    char who[96];
+    describeHeldRecord(rec, who, sizeof(who));
+    std::vector<CkMigratable*> elts;
+    rec->getLocMgr()->migratableList(rec, elts);
+    const int array =
+        elts.empty() ? -1 : ((CkGroupID)((ArrayElement*)elts[0])->ckGetArrayID()).idx;
+    bool migratable = true;
+#if CMK_LBDB_ON
+    migratable = rec->getLBMgr()->ObjMigratable(rec->getLdHandle());
+#endif
+    snprintf(b, n, "%s of array %d on PE %d, which %s", who, array, CkMyPe(),
+             migratable ? "the load balancer did not move" : "is not migratable");
+  }
+};
+}  // namespace
+
+long CkLocalElements(char* b, size_t n, long* buffered)
+{
+  if (n > 0) b[0] = '\0';
+  LocalElementNamer namer(b, n);
+  const int numGroups = CkpvAccess(_groupIDTable)->size();
+  for (int i = 0; i < numGroups; i++)
+  {
+    IrrGroup* obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();
+    if (obj && obj->isLocMgr()) ((CkLocMgr*)obj)->iterate(namer);
+  }
+  *buffered = namer.buffered;
+  return namer.count;
+}
+
 static void holdPoll(void*, double);
 
 static void holdPollAfter()
@@ -2890,7 +2983,8 @@ static void holdPoll(void*, double)
   std::vector<std::pair<double, CkLocRec*>> due;  // since, record
   for (auto& w : H.waiting)
   {
-    // region and counter work at a step has its own warning (ckpersistent.C stepHoldPoll)
+    // region and counter work, at a step or (+region_messages) outside one, has
+    // its own warning (ckpersistent.C stepHoldPoll)
     if (w.first->holdKinds == (unsigned char)CkMigrationHoldKind::RegionWork) continue;
     if (w.second.warned < 0 ? now - w.second.since < _migrationHoldWarnSeconds
                             : now - w.second.warned < kHoldWarnEvery)
@@ -3696,14 +3790,12 @@ static int floorLog2(CmiUInt8 n)
 
 // Size of a process's initial tranche: the lower half of the unique space split
 // evenly among the processes present at launch. The upper half is the allocator's
-// pool for refills and for every process after a restart. Divided by the current
-// process count, not the launch count: an array created after an expand splits its
-// (untouched) initial region among the processes that exist now, and a larger launch
-// share would run into the allocator's half. +objid_tranche_log2 caps it (and every
+// pool for refills, for every process after a restart and for processes that joined
+// in a rescale. +objid_tranche_log2 caps it (and every
 // grant) for tests that need to see refills.
 static CmiUInt8 initialTrancheSize(const ck::objid::Layout& l)
 {
-  int shareBits = l.uniqueBits - 1 - ck::objid::ceilLog2((CmiUInt8)CkNumNodes());
+  int shareBits = l.uniqueBits - 1 - ck::objid::ceilLog2((CmiUInt8)_ckRescaleStartCount());
   if (l.trancheLog2Cap > 0 && shareBits > l.trancheLog2Cap) shareBits = l.trancheLog2Cap;
   return shareBits > 0 ? ((CmiUInt8)1 << shareBits) : 1;
 }
@@ -3727,11 +3819,12 @@ ck::objid::Tranche* CkLocMgr::getTranche()
               l.nodesAtLaunch, l.expandFactor, l.keyBits, l.uniqueBits,
               (int)ck::ObjID::bits::PAYLOAD_BITS, thisgroup.idx);
     ck::objid::Tranche* t = new ck::objid::Tranche();
-    if (!restoredFromCheckpoint)
+    // A process that joined later has no share.
+    if (!restoredFromCheckpoint && _ckRescaleStartNode() < _ckRescaleStartCount())
     {
       // A new array: this process's share of the initial region, no message needed.
       const CmiUInt8 size = initialTrancheSize(l);
-      const CmiUInt8 begin = (CmiUInt8)CkMyNode() * size;
+      const CmiUInt8 begin = (CmiUInt8)_ckRescaleStartNode() * size;
       t->len = size;
       t->cursor.store(begin, std::memory_order_relaxed);
       t->end.store(begin + size, std::memory_order_release);
@@ -4348,11 +4441,128 @@ void CkLocMgr::informHome(const CkArrayIndex& idx, const CkLocEntry& e)
     thisProxy[home].updateLocation(idx, e);
 }
 
+void CkLocMgr::rescaleReset()
+{
+  homeLives.clear();
+  std::map<int, std::pair<std::vector<CkArrayIndex>, std::vector<CkLocEntry>>> notices;
+  for (const auto& entry : hash)
+  {
+    CkLocRec* rec = entry.second;
+    CkLocEntry e;
+    e.id = entry.first;
+    e.pe = CkMyPe();
+    e.epoch = cache->getEpoch(e.id);
+    e.life = rec->getLife();
+    insertID(rec->getIndex(), e.id);
+    const int home = homePe(rec->getIndex());
+    if (home == CkMyPe())
+    {
+      homeNoteLocation(rec->getIndex(), e);
+      continue;
+    }
+    notices[home].first.push_back(rec->getIndex());
+    notices[home].second.push_back(e);
+  }
+  for (const auto& n : notices)
+  {
+    _ckRescaleHomeNotice(1);
+    thisProxy[n.first].rescaleInformHome(CkMyPe(), (int)n.second.first.size(),
+                                         n.second.first.data(), n.second.second.data());
+  }
+}
+
+void CkLocMgr::rescaleInformHome(int from, int n, const CkArrayIndex* idx, const CkLocEntry* e)
+{
+  for (int i = 0; i < n; i++) updateLocation(idx[i], e[i]);
+  thisProxy[from].rescaleHomeInformed();
+}
+
+void CkLocMgr::rescaleHomeInformed() { _ckRescaleHomeNotice(-1); }
+
+void CkLocationRescaleReset()
+{
+  // Before any manager records a location again.
+  if (CkMyRank() == 0)
+  {
+    ck::objid::locTable().rescaleReset(_ckRescaleOldNode());
+    // A PE that kept an index bound to a dead id would send with that id, which the
+    // index's new home cannot trace to the index.
+    ck::objid::indexTable().forgetAll();
+  }
+  // By number: a map's rescaleReset() that creates a group is found below.
+  const size_t numGroups = CkpvAccess(_groupIDTable)->size();
+  for (size_t g = 0; g < numGroups; g++)
+  {
+    const CkGroupID id = (*CkpvAccess(_groupIDTable))[g];
+    if (auto* map = dynamic_cast<CkArrayMap*>(CkpvAccess(_groupTable)->find(id).getObj()))
+      map->rescaleReset();
+    if (CkpvAccess(_groupIDTable)->size() != numGroups)
+      CkAbort("Rescale: rescaleReset() of the array map %s created a group or an array. It may "
+              "only recompute the map's own data (manual, \"Array Map\") [combo P26]\n",
+              _chareTable[CkpvAccess(_groupTable)->find(id).getcIdx()]->name);
+  }
+  CKLOCMGR_LOOP(mgr->rescaleReset(););
+}
+
+// Up to 64 indices spread over the extent, the last one included: a block map's
+// answers for the elements on PE 0 can be right when others are wrong. Their
+// distances vary: a cyclic map's answers for the multiples of one stride can agree.
+void CkLocMgr::rescaleHomes(std::vector<int>& homes, size_t* next)
+{
+  if (!compressor) return;  // hashed homes do not depend on the map
+  const bool shorts = bounds.dimension > 3;
+  auto extent = [&](int d) { return (CmiUInt8)(shorts ? bounds.indexShorts[d] : bounds.index[d]); };
+  CmiUInt8 size = 1;
+  for (int d = 0; d < bounds.dimension; d++) size *= extent(d);
+  const CmiUInt8 n = std::min(size, (CmiUInt8)64);
+  for (CmiUInt8 i = 0; i < n; i++)
+  {
+    CmiUInt8 at = n > 1 ? i * (size - 1) / (n - 1) : 0;
+    if (i + 1 < n) at += i * i % ((i + 1) * (size - 1) / (n - 1) - at);
+    CkArrayIndex idx = bounds;
+    for (int d = bounds.dimension - 1; d >= 0; d--)
+    {
+      if (shorts)
+        idx.indexShorts[d] = (short)(at % extent(d));
+      else
+        idx.index[d] = (int)(at % extent(d));
+      at /= extent(d);
+    }
+    const int mine = homePe(idx);
+    if (next == nullptr)
+    {
+      homes.push_back(mine);
+      continue;
+    }
+    if (*next >= homes.size())
+      CkAbort("Rescale: PE %d has joined, and has more arrays than PE 0 told it of\n", CkMyPe());
+    const int home = homes[(*next)++];
+    if (home != mine)
+      CkAbort("Rescale: PE %d has joined, and its array map %s gives index %s the home PE %d, "
+              "but PE 0's gives PE %d. A map that keeps the number of PEs, or something computed "
+              "from it, must compute it again in rescaleReset(), and its pup must restore the "
+              "rest of its state on the new PE (manual, \"Array Map\") [combo P26]\n",
+              CkMyPe(), _chareTable[CkpvAccess(_groupTable)->find(mapID).getcIdx()]->name,
+              idx2str(idx), mine, home);
+  }
+}
+
+void CkLocationRescaleGetHomes(std::vector<int>& homes)
+{
+  CKLOCMGR_LOOP(mgr->rescaleHomes(homes, nullptr););
+}
+
+void CkLocationRescaleCheckHomes(std::vector<int>& homes)
+{
+  size_t next = 0;
+  CKLOCMGR_LOOP(mgr->rescaleHomes(homes, &next););
+}
+
 // Life tags (section 3.5): unique per creation in the run, so the home can tell a
 // re-created element's messages from a dead life's. Process number above a
-// process-wide count; CkMyNode() is below 2^24.
+// process-wide count; the process number is below 2^24.
 static std::atomic<CmiUInt8> lifeCounter{0};
-static CmiUInt8 newLife() { return ((CmiUInt8)CkMyNode() << 40) | ++lifeCounter; }
+static CmiUInt8 newLife() { return ((CmiUInt8)_ckRescaleStartNode() << 40) | ++lifeCounter; }
 
 CkLocRec* CkLocMgr::createLocal(const CkArrayIndex& idx, bool forMigration,
                                 bool ignoreArrival, bool notifyHome, int epoch,
@@ -4393,6 +4603,9 @@ static void persistentArrived(CkLocRec* rec)
 // Used to handle messages that were buffered because of active rgets in progress
 void CkLocMgr::processAfterActiveRgetsCompleted(CmiUInt8 id)
 {
+  // the data has landed: a deletion or a migration from ckJustMigrated on is
+  // allowed (cell M124 zcPupWindow)
+  zcPupArrivalsBegun.insert(id);
   // The migration finishes now that the element's zero-copy buffers are filled
   CkMigrationFinished();
   CkLocRec* myLocRec = elementNrec(id);
@@ -4402,20 +4615,15 @@ void CkLocMgr::processAfterActiveRgetsCompleted(CmiUInt8 id)
   const bool here = callArrived(myLocRec);
   if (here) callMethod(myLocRec, &CkMigratable::lbCheckWaitRelease);
 
-  // Call ResumeFromSync on elements that were waiting for rgets
-  // (not if the element deleted itself, its record kept by a bound element)
-  auto iter2 = toBeResumeFromSynced.find(id);
-  if (iter2 != toBeResumeFromSynced.end())
-  {
-    CkMigratable* el = iter2->second;
-    toBeResumeFromSynced.erase(iter2);
-    bool alive = false;
-    if (here)
-      for (const auto& m : managers) alive = alive || m.second->getEltFromArrMgr(id) == el;
-    if (alive) ckResumeFromSync(el);
-  }
+#if CMK_LBDB_ON
+  // Each element still here whose resume came while the data was arriving
+  // (ResumeFromSyncHelper); the walk skips one deleted and stops if the
+  // record leaves
+  if (CkLocRec* rec = elementNrec(id)) callMethod(rec, &CkMigratable::resumeIfParked);
+#endif
 
   // Deliver buffered messages to the elements that were waiting on rgets
+  zcPupArrivalsBegun.erase(id);
   auto iter = bufferedActiveRgetMsgs.find(id);
   if (iter != bufferedActiveRgetMsgs.end())
   {
@@ -4994,6 +5202,7 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
       // Create the element
       CkMigratable* elt = arr->allocateMigrated(elCType, type);
       int migCtorIdx = _chareTable[elCType]->getMigCtor();
+      CkPupScope scope(elCType);
       // Insert into our tables and call migration constructor
       if (!addElementToRec(rec, arr, elt, migCtorIdx, NULL))
         return;
@@ -5021,6 +5230,7 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
         }
         CkPostPupElement(p, elt);  // its post messages whose matches wait for a buffer
       }
+      CkPupScope pupScope(elt->ckGetChareType());
       elt->virtual_pup(p);
 #if CMK_ERROR_CHECKING
       if (p.isUnpacking())
@@ -5193,9 +5403,10 @@ static void ckNotePackSource(void* ctx, const void* src, size_t bytes, void* str
 // The migration to toPe is the one a load-balancing step ordered for an
 // element whose every bound element joined that step with a blocking AtSync
 // (waitForMigration), outside +LBAsync: the only migration of an element with
-// regions, counters or attachments of the persistent family. absent: the
-// arrays whose element of rec did not join the step with a blocking AtSync,
-// when that is why the migration is refused.
+// regions, counters or attachments of the persistent family, except those
+// that +region_messages lets migrate at any time (CkPersistentBeforeMigrate).
+// absent: the arrays whose element of rec did not join the step with a
+// blocking AtSync, when that is why the migration is refused.
 bool CkLocMgr::migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& absent)
 {
 #if CMK_LBDB_ON
@@ -5226,8 +5437,44 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     rec->requestStay();  // checked before the holds: a request to stay replaces a pending one
     return;
   }
+  // Its migration's zero-copy pup data still arriving here, or a step's resume
+  // waiting for that arrival's work (cell M124 zcPupWindow): the pack would
+  // send buffers the gets have not filled, or the resume would be lost. A
+  // resume waits (resumeParked) only while the id is in bufferedActiveRgetMsgs.
+  if (!bufferedActiveRgetMsgs.empty() && bufferedActiveRgetMsgs.count(rec->getID()) != 0)
+  {
+    const CmiUInt8 zid = rec->getID();
+    bool parked = false;
+#if CMK_LBDB_ON  // only a load balancing step parks a resume
+    for (const auto& m : managers)
+      if (CkMigratable* el = m.second->getEltFromArrMgr(zid)) parked = parked || el->resumeParked;
+#endif
+    if (parked || zcPupArrivalsBegun.count(zid) == 0)
+    {
+      char d[128] = "an array element";
+      for (const auto& m : managers)
+        if (CkMigratable* el = m.second->getEltFromArrMgr(zid))
+        {
+          CkDescribeObject(el, d, sizeof(d));
+          break;
+        }
+      CkAbort("Migration of %s from PE %d to PE %d while %s [combo M124]. An element whose pup uses pup_buffer "
+              "migrates again only after its previous migration has completed (its ckJustMigrated has run) and, "
+              "after a load balancing step, after its ResumeFromSync: balance with blocking AtSync() steps (or pup "
+              "the data by value, PUParray, under periodic load balancing or steps joined with AtSync(0)), and "
+              "migrate it by a message (migrateMe, under the manual's rules for mixing it with load balancing: a "
+              "reduction after ResumeFromSync first), not by a direct call (ckMigrate) before then. This protects an element that uses AtSync, or is bound to one that does; pup the data "
+              "of any other element that load balancing migrates by value\n",
+              d, CkMyPe(), toPe,
+              parked ? "the ResumeFromSync of the load balancing step it migrated here in (its own or a bound "
+                       "element's) waits for its arrival with zero-copy pup data"
+                     : "its zero-copy pup (pup_buffer) data is still arriving here: the pack would send buffers "
+                       "the gets have not filled");
+    }
+  }
 
-  // regions, counters and attachments migrate only at a blocking AtSync step
+  // regions, counters and attachments migrate only at a blocking AtSync step,
+  // or under +region_messages at any time (CkPersistentBeforeMigrate decides)
   std::vector<int> absent;
   const bool atSyncStep = rec->persistent != nullptr && migratesAtSyncStep(rec, toPe, absent);
   if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec, atSyncStep, absent.data(), (int)absent.size());

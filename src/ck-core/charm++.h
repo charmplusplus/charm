@@ -264,7 +264,10 @@ class Chare {
     /// call returns, whether it came through an entry method or a direct
     /// call; the chare must not migrate before then. A second call before
     /// then does nothing more, and a chare destroyed another way first is
-    /// not destroyed again.
+    /// not destroyed again. The message does not wait with an array element's
+    /// messages: called by a direct call on an element whose zero-copy pup
+    /// data is still arriving after a migration, it aborts as a direct
+    /// ckDestroy does if it runs before the data has landed.
     void ckDestroyLater(void);
     // object message queue
     void  CkEnableObjQ();
@@ -403,6 +406,10 @@ class IrrGroup : public Chare {
     virtual int ckGetChareType() const;
     virtual char *ckDebugChareName();
     virtual int ckDebugChareID(char *, int);
+
+    // A group that cannot stay when a rescale changes the PEs returns the reason;
+    // such a request is then refused. Asked on PE 0.
+    virtual const char *ckRescaleRefusal() const { return nullptr; }
 
     // Silly run-time type information
     virtual bool isNodeGroup() { return false; };

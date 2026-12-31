@@ -31,10 +31,11 @@ restarting of Charm++ programs. ...
 #include <ckmessage.h>
 #include "CkCheckpointStatus.decl.h"
 
-// loop over all CkLocMgr and do "code"
+// loop over all CkLocMgr and do "code"; an entry whose group was destroyed
+// (~IrrGroup sets it to NULL, as for a whole array) is skipped
 #define  CKLOCMGR_LOOP(code)	\
-  for(i=0;i<numGroups;i++) {	\
-    IrrGroup *obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();	\
+  for (int ckLoopI = 0, ckLoopN = CkpvAccess(_groupIDTable)->size(); ckLoopI < ckLoopN; ckLoopI++) {	\
+    IrrGroup *obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[ckLoopI]).getObj();	\
     if(obj && obj->isLocMgr())  {	\
       CkLocMgr *mgr = (CkLocMgr*)obj;	\
       code	\
@@ -50,7 +51,6 @@ void CkPupNodeGroupData(PUP::er &p);
 void CkPupArrayElementsData(PUP::er &p, int notifyListeners=1);
 void CkPupProcessorData(PUP::er &p);
 void CkRemoveArrayElements();
-//void CkTestArrayElements();
 
 // If writersPerNode <= 0 the number of writers is unchanged, if > 0, then set to
 // min(writersPerNode, CkMyNodeSize())
@@ -63,6 +63,12 @@ long long CkCheckpointMigrationWaits();
 // This PE's migrations in progress, as a disk checkpoint counts them
 // (CkMigrationStarted, CkMigrationFinished); read by the rescale point.
 void CkMigrationCounts(long long *started, long long *finished);
+
+// Whether this process has a disk checkpoint to finish (CkStartCheckpoint).
+bool CkDiskCheckpointInProgress();
+
+// The PEs that a rescale removed took their counts along; all were balanced.
+void CkResetMigrationCounts();
 // also used by the in-memory checkpoint, which does not need __FAULT__
 #if __FAULT__ || CMK_MEM_CHECKPOINT
 int  CkCountArrayElements();

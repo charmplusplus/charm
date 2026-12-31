@@ -151,6 +151,7 @@ class Main : public CBase_Main {
   bool stillRoot = false;
   bool unbounded = false;
   bool earlySection = false;
+  bool needComm = false;  // -comm: the run must record communication
   int round = 0;
   int redSeen = 0;      // bit k: reduction 2*round+k arrived
   bool migDone = false;
@@ -201,6 +202,7 @@ public:
       else if (!strcmp(m->argv[i], "-early")) earlySection = true;
       else if (!strcmp(m->argv[i], "-inlineclient")) inlineClient = 1;
       else if (!strcmp(m->argv[i], "-copy")) useCopies = 1;
+      else if (!strcmp(m->argv[i], "-comm")) needComm = true;
       else if (!strcmp(m->argv[i], "-r") && i + 1 < m->argc) numRounds = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-n") && i + 1 < m->argc) numElems = atoi(m->argv[++i]);
       else CkAbort("section_migrate: unknown argument %s", m->argv[i]);
@@ -247,6 +249,8 @@ public:
   void setup() {
 #if CMK_LBDB_ON
     LBManager* lbmgr = LBManagerObj();
+    if (needComm && !(lbmgr && lbmgr->CollectingCommStats()))
+      CkAbort("section_migrate: -comm needs a balancer and +LBCommOn");
     if (lbmgr && lbmgr->CollectingCommStats()) {
       CProxySection_Elem s = CProxySection_Elem::ckNew(elemProxy.ckGetArrayID(), 0, 0, 1);
       s.ping(new WorkMsg(0));

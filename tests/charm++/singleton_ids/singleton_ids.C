@@ -30,6 +30,7 @@
 //                                        that names this PE: must abort
 #include "singleton_ids.decl.h"
 #include "ckcheckpoint.h"
+#include "cklocrec.h"
 #include "cksingleton.h"
 #include <cstdlib>
 #include <cstring>
@@ -197,10 +198,10 @@ class Main : public CBase_Main {
     const CmiUInt8 first = CkpvAccess(_singletons).deathsFirst;
     CkMigrationStarted();  // as the sender of a death notice counts it
     CkSingletonDeathNotice(death);
-    if (CkSingletonEntries() != 1 || CkpvAccess(_singletons).deathsFirst != first + 1)
+    if (CkLocalSingletons() != 1 || CkpvAccess(_singletons).deathsFirst != first + 1)
       CkAbort("singleton_ids: the home forgot a chare before its location notice\n");
     CkSingletonLocationNotice(location);
-    if (CkSingletonEntries() != 0) CkAbort("singleton_ids: the home kept a dead chare\n");
+    if (CkLocalSingletons() != 0) CkAbort("singleton_ids: the home kept a dead chare\n");
     CmiFree(death);
     CmiFree(location);
   }
@@ -333,7 +334,7 @@ class Mgr : public CBase_Mgr {
     CkPrintf("phase 9: the location cache grows, keeps locations and stops at its largest size\n");
   }
   void check(int phase) {
-    long v[3] = {(long)CkSingletonEntries(), (long)CkpvAccess(_singletons).deathsFirst,
+    long v[3] = {CkLocalSingletons(), (long)CkpvAccess(_singletons).deathsFirst,
                  (long)CkpvAccess(_singletons).table.capacity()};
     contribute(sizeof(v), v, CkReduction::max_long, CkCallback(CkIndex_Main::checked(NULL), mainProxy));
     long long c[2];

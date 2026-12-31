@@ -567,6 +567,9 @@ class ampiPeMgr : public CBase_ampiPeMgr {
     ampiPeMgrProxy = thisgroup;
   }
   ampiPeMgr(CkMigrateMessage *m) noexcept : CBase_ampiPeMgr(m) {}
+  const char *ckRescaleRefusal() const override {
+    return "AMPI programs cannot remove or add PEs [combo P72]; keep every PE";
+  }
   // Runs on PE 0, so code is the one the exit handler passes to ConverseExit in
   // PE 0's process, which is the status the launcher reports (MPI_Abort).
   void exitWithCode(int code) noexcept { CkExit(code); }
@@ -590,19 +593,26 @@ class ampiPeMgr : public CBase_ampiPeMgr {
    * ptr to get the MPI_User_function. */
   MPI_User_function* getUserFunction(MPI_User_function* funcOffset) const noexcept {
     if (ampiUsingPieglobals) {
-      const auto first = localAmpiParents.begin();
-      if (first == localAmpiParents.end()) {
+      if (localAmpiParents.empty()) {
         CkAbort("AMPI> PE %d has no resident virtual ranks to reference in order to look up a user-defined reduction operator!", CkMyPe());
         return nullptr;
       }
-      else {
-        CkAssert(*first != nullptr);
-        const CthThread th = (*first)->getThread()->getThread();
+      // A rank still arriving (its migration's zero-copy pup data not landed)
+      // has no thread until prepareCtv, from ckJustMigrated: skip it
+      for (ampiParent *pptr : localAmpiParents) {
+        CkAssert(pptr != nullptr);
+        TCharm *tc = pptr->getThread();
+        if (tc == nullptr) continue;
+        const CthThread th = tc->getThread();
         CmiIsomallocContext ctx = CmiIsomallocGetThreadContext(th);
         const CmiIsomallocRegion heap = CmiIsomallocContextGetUsedExtent(ctx);
         char *basePtr = (char *)heap.start;
         return (MPI_User_function *)(basePtr + (ptrdiff_t)funcOffset);
       }
+      CkAbort("AMPI> PE %d has no resident virtual rank whose migration has completed (%d still arriving, their "
+              "zero-copy pup data not landed) to reference in order to look up a user-defined reduction operator!",
+              CkMyPe(), (int)localAmpiParents.size());
+      return nullptr;
     }
     else {
       return ampiStoredFunction(funcOffset); // an offset from the program's load address

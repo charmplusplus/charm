@@ -29,6 +29,7 @@ public:
   TempAwareRefineLB(const CkLBOptions &);
   TempAwareRefineLB(CkMigrateMessage *m):CBase_TempAwareRefineLB(m) { lbname = "TempAwareRefineLB"; }
   void work(LDStats* stats);
+  const char *ckRescaleRefusal() const { return "its table of frequencies is made for the PEs at the start"; }
   float getTemp(int);
 private:
 	enum           HeapCmp {GT = '>', LT = '<'};

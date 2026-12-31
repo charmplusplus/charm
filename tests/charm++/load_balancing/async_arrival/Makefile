@@ -65,18 +65,11 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # balancer and wait = 0 has elements arrive on PEs that have resumed the step
 # that moved them, where they must start the new epoch's count. Under the
 # default such an arrival is rare and the run stops at its 60 steps; its
-# +LBNoSyncResume companion runs past them until one has happened, and fails
-# if none happens (arrival_checked).
+# +LBNoSyncResume companion runs past them until one has happened, and prints
+# whether one did. That is reported, not checked: MetaLB picks its steps from
+# measured times, so whether the arrival happens depends on timing (one run on
+# a slow macOS runner got a single balancing step in 300).
 # The measure = 0 runs under +LBAsync check the set loads exactly at each join.
-# A +MetaLB run with wait = 0 that fails unless an element arrived on a PE
-# that had resumed a later step.
-define arrival_checked
-	$(call run, $(1)) > arrival.out 2>&1 || { cat arrival.out; exit 1; }
-	cat arrival.out
-	! grep -q "the arrival check did not run" arrival.out
-	rm -f arrival.out
-endef
-
 # A run whose decisions are executed in 3 batches (+LBForceBatches 3): with
 # +LBDebug 1 CentralLB prints each batched step, and the run fails unless one
 # was.
@@ -170,7 +163,7 @@ endif
 	$(call run, ./async_arrival 60 0 1 0 1 +p4 +MetaLB)
 	$(call run, ./async_arrival 60 0 1 0 1 3 +p4 +MetaLB +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 60 0 0 0 1 +p4 +MetaLB +balancer GreedyRefineCentralGPULB +randomized_msgq)
-	$(call arrival_checked, ./async_arrival 60 0 0 0 1 +p4 +MetaLB +LBNoSyncResume +balancer GreedyRefineCentralGPULB +randomized_msgq)
+	$(call run, ./async_arrival 60 0 0 0 1 +p4 +MetaLB +LBNoSyncResume +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 3 0 1 +p2)
 	$(call run, ./async_arrival 3 1 1 +p2)
 	$(call run, ./async_arrival 3 1 1 +p2 +LBAsync)

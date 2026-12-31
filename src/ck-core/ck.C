@@ -7,6 +7,7 @@ the bindings are written to the C language, although most
 clients, including the rest of Charm++, are actually C++.
 */
 #include "ck.h"
+#include "ckrescale.h"
 #include "trace.h"
 
 #include "pathHistory.h"
@@ -26,6 +27,7 @@ CkpvExtern(int, _nokeepEpInFlight);
 #endif
 CksvExtern(ObjNumRdmaOpsMap, pendingZCOps);
 
+CkpvDeclare(int, _ckPupChareType);
 CkpvDeclare(void *, _ckCurrentMsg);  // see CkCurrentMessage (charm++.h)
 CkpvDeclare(int, _ckCurrentEp);
 bool _ckCoroFakeMigrate = false;     // +ck_fakemigrate (parsed in init.C), read by ckcoro.h
@@ -104,6 +106,8 @@ extern int _defaultObjectQ;
 void _initChareTables()
 {
   CkpvInitialize(ck::singleton::PeState, _singletons);
+  CkpvInitialize(int, _ckPupChareType);
+  CkpvAccess(_ckPupChareType) = CK_PUP_NONE;
 
   CkpvInitialize(ObjectStack, runningObjs);
   CkpvInitialize(ArrayObjMap, array_objs);
@@ -447,8 +451,10 @@ void CkSectionID::operator=(const CkSectionID &sid) {
 // CkMulticastMgr checkpoints neither: the section is delegated again after
 // the restart and its reduction numbers start again at 0.
 void CkSectionInfo::pup(PUP::er &p) {
+  // Its new entry is known only on the PE it leaves
+  if (p.isPacking()) CkSectionRefreshCookie(*this);
   p((char *)this, sizeof(*this));
-  if (p.isUnpacking() && _inrestart) {
+  if (p.isUnpacking() && _inrestart && !_ckRescaleJoining()) {
     val = NULL;
     redNo = 0;
   }
@@ -825,8 +831,27 @@ static inline void _invokeEntry(int epIdx,envelope *env,void *obj)
 
 /********************* Creation ********************/
 
+void _ckCreateInPupAbort(const char *kind)
+{
+  const int type = CkpvAccess(_ckPupChareType);
+  CkAbort("A %s is created in the pup method or the migration constructor of %s "
+          "[combo P77]. Create it in an entry method; after a restart, in the "
+          "restart callback or later.\n",
+          kind, type == CK_PUP_MAIN_CTOR ? "a mainchare" : _chareTable[type]->name);
+}
+
+void _ckCheckCreateGroup(const char *kind)
+{
+  _ckCheckCreate(kind);
+  if (_inrestart)
+    CkAbort("A %s is created while the restart restores objects, for example in "
+            "ckJustMigrated [combo P77]. Create it in the restart callback or later.\n",
+            kind);
+}
+
 void CkCreateChare(int cIdx, int eIdx, void *msg, CkChareID *pCid, int destPE)
 {
+  if (CkpvAccess(_ckPupChareType) != CK_PUP_MAIN_CTOR) _ckCheckCreate("chare");
   CkAssert(cIdx == _entryTable[eIdx]->chareIdx);
   envelope *env = UsrToEnv(msg);
   _CHECK_USED(env);
@@ -982,6 +1007,12 @@ void _createNodeGroup(CkGroupID groupID, envelope *env)
 
 // new _groupCreate
 
+// The numbers in a group id made on another PE than 0: those of the start of the
+// run, which a rescale does not reuse. Equal to the current ones until PEs leave
+// (then one PE per process).
+static int startNumber(int now) { return _ckRescaleMoved() ? _ckRescaleGroupNode() : now; }
+static int startCount(int now) { return _ckRescaleMoved() ? _ckRescaleStartCount() : now; }
+
 static CkGroupID _groupCreate(envelope *env)
 {
   CkGroupID groupNum;
@@ -991,7 +1022,7 @@ static CkGroupID _groupCreate(envelope *env)
   if(CkMyPe() == 0)
      groupNum.idx = CkpvAccess(_numGroups)++;
   else
-     groupNum.idx = _getGroupIdx(CkNumPes(),CkMyPe(),CkpvAccess(_numGroups)++);
+     groupNum.idx = _getGroupIdx(startCount(CkNumPes()),startNumber(CkMyPe()),CkpvAccess(_numGroups)++);
   _createGroup(groupNum, env);
   return groupNum;
 }
@@ -1004,7 +1035,7 @@ static CkGroupID _nodeGroupCreate(envelope *env)
   if(CkMyNode() == 0)				// should this be CkMyPe() or CkMyNode()?
           groupNum.idx = CksvAccess(_numNodeGroups)++;
    else
-          groupNum.idx = _getGroupIdx(CkNumNodes(),CkMyNode(),CksvAccess(_numNodeGroups)++);
+          groupNum.idx = _getGroupIdx(startCount(CkNumNodes()),startNumber(CkMyNode()),CksvAccess(_numNodeGroups)++);
   CmiImmediateUnlock(CksvAccess(_nodeGroupTableImmLock));
   _createNodeGroup(groupNum, env);
   return groupNum;
@@ -1031,6 +1062,7 @@ int _getGroupIdx(int numNodes,int myNode,int numGroups)
 
 CkGroupID CkCreateGroup(int cIdx, int eIdx, void *msg)
 {
+  _ckCheckCreateGroup("group");
   CkAssert(cIdx == _entryTable[eIdx]->chareIdx);
   envelope *env = UsrToEnv(msg);
   env->setMsgtype(BocInitMsg);
@@ -1044,6 +1076,7 @@ CkGroupID CkCreateGroup(int cIdx, int eIdx, void *msg)
 
 CkGroupID CkCreateNodeGroup(int cIdx, int eIdx, void *msg)
 {
+  _ckCheckCreateGroup("nodegroup");
   CkAssert(cIdx == _entryTable[eIdx]->chareIdx);
   envelope *env = UsrToEnv(msg);
   env->setMsgtype(NodeBocInitMsg);

@@ -2,6 +2,8 @@ mainmodule ckpt_singleton {
   readonly CProxy_Main mainProxy;
   readonly CProxy_R relays;
 
+  initproc void createEarly();
+
   // Singleton (plain) chares, on PEs 0 and 1; some are deleted before the
   // checkpoint and the others must be restored by the restart. Declared
   // before Main, whose entry takes a CProxy_S.

@@ -47,11 +47,14 @@ CkpvDeclare(CmiInt8, CtrLogBufSize);
 
 typedef CkVec<char *>  usrEventVec;
 CkpvStaticDeclare(usrEventVec, usrEventlist);
+// A registered user event or user stat. The name is copied: it is read again
+// when the same id is registered a second time and when the .sts file is
+// written at exit, and the caller's string may be gone by then.
 class UsrEvent {
 public:
   int e;
-  char *str;
-  UsrEvent(int _e, char* _s): e(_e),str(_s) {}
+  std::string str;
+  UsrEvent(int _e, const char* _s): e(_e),str(_s) {}
 };
 CkpvStaticDeclare(CkVec<UsrEvent *>*, usrEvents);
 /*User Stat Vector Mirroring usrEvents. Holds all the stat names.
@@ -426,11 +429,11 @@ void LogPool::writeSts(void)
   traceWriteSTS(stsfp,CkpvAccess(usrEvents)->length());
   fprintf(stsfp, "TOTAL_STATS %d\n", (int) CkpvAccess(usrStats)->length());
   for(i=0;i<CkpvAccess(usrEvents)->length();i++){
-    fprintf(stsfp, "EVENT %d %s\n", (*CkpvAccess(usrEvents))[i]->e, (*CkpvAccess(usrEvents))[i]->str);
+    fprintf(stsfp, "EVENT %d %s\n", (*CkpvAccess(usrEvents))[i]->e, (*CkpvAccess(usrEvents))[i]->str.c_str());
   }	
   //Mirrors Event printing. Prints every stat name and number
   for(i=0;i<CkpvAccess(usrStats)->length();i++){
-    fprintf(stsfp, "STAT %d %s\n", (*CkpvAccess(usrStats))[i]->e, (*CkpvAccess(usrStats))[i]->str);
+    fprintf(stsfp, "STAT %d %s\n", (*CkpvAccess(usrStats))[i]->e, (*CkpvAccess(usrStats))[i]->str.c_str());
   }
 }
 
@@ -612,13 +615,13 @@ void LogPool::addUserSupplied(int data)
   flushLogBuffer();
 }
 
-void LogPool::addUserSuppliedNote(char* note)
+void LogPool::addUserSuppliedNote(const char* note)
 {
   pool.emplace_back(USER_SUPPLIED_NOTE, TraceTimer(), note);
   flushLogBuffer();
 }
 
-void LogPool::addUserSuppliedBracketedNote(char* note, int eventID, double bt, double et)
+void LogPool::addUserSuppliedBracketedNote(const char* note, int eventID, double bt, double et)
 {
   pool.emplace_back(USER_SUPPLIED_BRACKETED_NOTE, bt, note, eventID, et);
   flushLogBuffer();
@@ -667,6 +670,18 @@ void LogPool::modLastEntryTimestamp(double ts)
 //}
 
 
+
+// A note in the log: its length, one space, its text. Projections reads the
+// length up to the space, then that many characters.
+static void pupNote(PUP::er &p, std::string &note)
+{
+  int length = (int)note.size();
+  char space = ' ';
+  p|length;
+  p|space;
+  if (p.isUnpacking()) note.resize(length);
+  PUParray(p, &note[0], length);
+}
 
 void LogEntry::pup(PUP::er &p)
 {
@@ -758,14 +773,14 @@ void LogEntry::pup(PUP::er &p)
 	break;
     case USER_SUPPLIED_NOTE:
 	  p|itime;
-	  p|userSuppliedNote;
+	  pupNote(p, userSuppliedNote);
 	  break;
     case USER_SUPPLIED_BRACKETED_NOTE:
       //CkPrintf("Writting out a USER_SUPPLIED_BRACKETED_NOTE\n");
 	  p|itime;
 	  p|iEndTime;
 	  p|event;
-	  p|userSuppliedNote;
+	  pupNote(p, userSuppliedNote);
 	  break;
     case MEMORY_USAGE_CURRENT:
       p | memUsage;
@@ -927,7 +942,7 @@ int TraceProjections::traceRegisterUserEvent(const char* evt, int e)
     int cur = (*CkpvAccess(usrEvents))[i]->e;
     if (cur == e) {
       //CmiPrintf("%s %s\n", (*CkpvAccess(usrEvents))[i]->str, evt);
-      if (strcmp((*CkpvAccess(usrEvents))[i]->str, evt) == 0) 
+      if ((*CkpvAccess(usrEvents))[i]->str == evt)
         return e;
       else
         CmiAbort("UserEvent double registered!");
@@ -938,7 +953,7 @@ int TraceProjections::traceRegisterUserEvent(const char* evt, int e)
   // and hence newly assigned event numbers will begin from 0.
   if (e==-1) event = biggest+1;  // automatically assign new event number
   else event = e;
-  CkpvAccess(usrEvents)->push_back(new UsrEvent(event,(char *)evt));
+  CkpvAccess(usrEvents)->push_back(new UsrEvent(event, evt));
   return event;
 }
 // Registers User Stat by adding its name and number to the usrStat vector.
@@ -954,7 +969,7 @@ int TraceProjections::traceRegisterUserStat(const char* evt, int e)
     int cur = (*CkpvAccess(usrStats))[i]->e;
     if (cur == e) {
       //CmiPrintf("%s %s\n", (*CkpvAccess(usrEvents))[i]->str, evt);
-      if (strcmp((*CkpvAccess(usrStats))[i]->str, evt) == 0)
+      if ((*CkpvAccess(usrStats))[i]->str == evt)
         return e;
       else
         CmiAbort("UserStat double registered!");
@@ -965,7 +980,7 @@ int TraceProjections::traceRegisterUserStat(const char* evt, int e)
   // and hence newly assigned event numbers will begin from 0.
   if (e==-1) event = biggest+1;  // automatically assign new event number
   else event = e;
-  CkpvAccess(usrStats)->push_back(new UsrEvent(event,(char *)evt));
+  CkpvAccess(usrStats)->push_back(new UsrEvent(event, evt));
   return event;
 }
 
@@ -1116,14 +1131,14 @@ void TraceProjections::userSuppliedData(int d)
   _logPool->addUserSupplied(d);
 }
 
-void TraceProjections::userSuppliedNote(char *note)
+void TraceProjections::userSuppliedNote(const char *note)
 {
   if (!computationStarted) return;
   _logPool->addUserSuppliedNote(note);
 }
 
 
-void TraceProjections::userSuppliedBracketedNote(char *note, int eventID, double bt, double et)
+void TraceProjections::userSuppliedBracketedNote(const char *note, int eventID, double bt, double et)
 {
   if (!computationStarted) return;
   _logPool->addUserSuppliedBracketedNote(note,  eventID,  bt, et);
@@ -1366,7 +1381,8 @@ void TraceProjections::endExecute(void)
   if (traceNestedEvents) {
     if (!nestedEvents.empty()) {
       NestedEvent &ne = nestedEvents.top();
-      beginExecuteLocal(ne.event, ne.msgType, ne.ep, ne.srcPe, ne.ml, ne.idx);
+      beginExecuteLocal(ne.event, ne.msgType, ne.ep, ne.srcPe, ne.ml,
+                        ne.hasIdx ? &ne.idx : nullptr);
     }
   }
 }
