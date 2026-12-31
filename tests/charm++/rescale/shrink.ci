@@ -168,6 +168,7 @@ mainmodule shrink {
     entry void makeWorker(int pe);
     entry void deadChare();
     entry void pokeChare(CProxy_Brief b);
+    entry void pokeAgain();
     entry void make(int round, CProxy_Fresh fresh);
     entry void pingLate();
     entry void ping(int it);

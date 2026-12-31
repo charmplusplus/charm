@@ -362,7 +362,7 @@ when it is sent, also if it is held at once, and as processed when it is
 delivered, so one that is held or on its way through the home keeps quiescence
 from being detected.
 
-**Checkpoint and restart.** Each PE writes its chares, with their ids and types,
+**Checkpoint and restart.** Each PE writes its chares, with their ids, types and homes,
 and the locations it keeps as a home (`CkPupChareData`), also when it has none:
 the directory may hold an earlier checkpoint. A chare that is not constructed yet
 is not written, and neither is its creation message. A checkpoint therefore waits

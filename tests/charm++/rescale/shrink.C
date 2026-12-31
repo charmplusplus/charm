@@ -1090,7 +1090,7 @@ public:
       CkAbort("shrink: %d of %d PEs heard of the request\n", heardFrom, (int)latesOf.size());
     heardFrom = 0;
     if (workerPe >= 0) workerPe = CmiRescaleNewNode(workerPe);
-    if (deadMaker >= 0) branches[1].pokeChare(CProxy_Brief());
+    if (deadMaker >= 0) branches[1].pokeAgain();
     latesOf = now;
     joinedNow = c.join > 0;
     if (!c.leave.empty()) cookiesOld = true;
@@ -1567,9 +1567,10 @@ public:
   CProxy_Brief dead;
   void deadChare() { thisProxy[1].pokeChare(CProxy_Brief::ckNew(3)); }
   void pokeChare(CProxy_Brief b) {
-    if (CkSingletonId(b.ckGetChareID().objPtr) != 0) dead = b;
+    dead = b;
     dead.tell();
   }
+  void pokeAgain() { dead.tell(); }
   // -latechare
   void makeLateChare() { LBManager::Object()->AddMigrationDoneFn(chareAfterStep); }
   static void chareAfterStep() {
