@@ -167,6 +167,17 @@ Since beta1:
   (#4446). benchmarks/charm++/commbench is one benchmark for Charm++ and
   Converse communication (#4279, #4444).
 
+- Changed: chares created on CK_PE_ANY are now placed by the
+  neighborhood seed balancer instead of at random. A chare created alone
+  usually stays on the PE that creates it, and a PE runs the newest of
+  these chares first. Chares with priorities are placed as before. Build
+  with --with-cmake-args=-DRECONVERSE_SEED_LB=rand for random placement
+  (reconverse #185).
+
+- Changed, interop: main's argv loses the options Converse and Charm++
+  consumed, as in classic Charm++; argc is not updated, so programs use
+  CmiGetArgc(argv) (reconverse #443, #446).
+
 - Faster: nodegroup lookups take no process-wide lock (#4325); group,
   array and nodegroup broadcasts are queued fewer times (#4339); an
   [expedited] send to the sender's own PE skips the priority queue
