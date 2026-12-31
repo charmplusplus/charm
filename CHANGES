@@ -166,7 +166,9 @@ Since beta1:
   +newcomer, which register with charm_coordinator (+coordinator
   host:port; reconverse #368, #370). In every build the runtime now takes
   the options +coordinator and +newcomer: a program that uses one of these
-  names for an option of its own stops at startup.
+  names for an option of its own stops at startup. While
+  charm_coordinator runs, an abort or a crash of any process ends the whole
+  job, also the processes started later.
   Builds with --enable-shrinkexpand fetch LCI from charmplusplus/lci, a
   fork with functions that LCI's own repository does not have yet and
   that LCI's maintainers have not reviewed; every other build keeps

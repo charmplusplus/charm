@@ -218,6 +218,8 @@ define expandaborts
 	  cat shrink.out; echo "shrink $(3) in $(1) processes and $(2) that join: expected a nonzero exit"; exit 1; \
 	elif ! grep -q "$(4)" shrink.out; then \
 	  cat shrink.out; echo "shrink $(3) in $(1) processes and $(2) that join: abort message missing"; exit 1; \
+	elif grep -q "did not end with the job" shrink.out; then \
+	  cat shrink.out; exit 1; \
 	else \
 	  echo "shrink $(3) in $(1) processes and $(2) that join aborted as expected (exit $$rc)"; \
 	fi
@@ -572,7 +574,7 @@ endif
 	$(call expands,2,1,-destroygroup 1:1 $(EXPAND_OPTS),2)
 	$(call expands,2,1,-livegroup :1 $(EXPAND_OPTS),2,REFUSED=1)
 	$(call expands,2,1,-latehandler :1 $(EXPAND_OPTS),2,REFUSED=1)
-	$(call expandaborts,4,1,-stalemap :1 $(EXPAND_OPTS),array map CountMap gives index 83 .*\[combo P26\])
+	$(call expandaborts,4,1,-stalemap :1 $(EXPAND_OPTS),^Reason: PE 4 aborted: .*array map CountMap gives index 83 .*\[combo P26\])
 	$(call expands,2,1,-early :1 $(EXPAND_OPTS),3)
 	$(call expands,2,1,-done :1 $(EXPAND_OPTS) +region_messages,3,,$(DONE_JOINED))
 	$(call expands,3,1,-objloads 2:1 $(EXPAND_OPTS),3)
