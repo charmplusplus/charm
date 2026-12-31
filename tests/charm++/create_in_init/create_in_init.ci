@@ -5,6 +5,7 @@ mainmodule create_in_init {
   chare Plain { entry Plain(); };
   chare WithArg { entry WithArg(int); };
   group Grp { entry Grp(); };
+  group Map : CkArrayMap { entry Map(int); };
   nodegroup NodeGrp { entry NodeGrp(); };
   array [1D] Arr { entry Arr(); };
 };

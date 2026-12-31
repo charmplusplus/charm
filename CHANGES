@@ -73,10 +73,10 @@ Since beta1:
 
 - Rule (#4758): an initnode or initproc routine that creates a chare,
   group, nodegroup or chare array aborts with a message. The manual
-  always said not to: groups and arrays aborted with an unrelated
-  message, and a chare without constructor arguments crashed. A chare
-  or an array map with arguments was created, though. Create it in the
-  mainchare.
+  always said not to: a creation without constructor arguments
+  crashed, and a group or array with arguments aborted with an
+  unrelated message. A chare or an array map with arguments was
+  created, though. Create it in the mainchare.
 
 - New: regions, counters and targets (CkRegion, CkCounter, CkTarget,
   CkPut, CkGet, CkSignal), for repeated transfers into memory an object
