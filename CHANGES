@@ -35,6 +35,26 @@ Changes on the 'recharm' branch for the release after 9.0.
   those of its own command line. Only +pe, +p, +ppn and +pemap are its
   own.
 
+- Singleton chares (chares created with ckNew) have permanent 64-bit ids, as
+  array elements do. The id is in the CkChareID's objPtr and is never reused;
+  onPE is a hint of where the chare is. Code that compares two CkChareIDs
+  must compare objPtr. A PE's tables of singleton chares follow the number of
+  live chares: before, every creation left entries that were never freed. A
+  message to a deleted chare aborts and names its id. Two CkCallbacks to
+  different singleton chares on one PE no longer compare equal.
+
+- A restart on the checkpoint's number of PEs restores singleton chares under
+  their ids, and the chares it creates always get other ids (#4474). So do
+  the chares created after a rescale. A singleton chare's migration
+  constructor may send to other singleton chares.
+
+- Incompatible: a checkpoint with singleton chares written by an earlier
+  version cannot be restarted; the restart stops with a message. A message
+  through a singleton chare's handle that holds no id and names no PE of the
+  run aborts at the sender. The member Chare::chareIdx is gone: remove
+  "chareIdx = -1" workarounds from array elements' constructors. The macro
+  CMK_CHARE_USE_PTR is gone.
+
 ================================================================================
 What's new in Charm++ 9.0.0-beta2
 ================================================================================
@@ -151,7 +171,9 @@ Since beta1:
   +newcomer, which register with charm_coordinator (+coordinator
   host:port; reconverse #368, #370). In every build the runtime now takes
   the options +coordinator and +newcomer: a program that uses one of these
-  names for an option of its own stops at startup.
+  names for an option of its own stops at startup. While
+  charm_coordinator runs, an abort or a crash of any process ends the whole
+  job, also the processes started later.
   Builds with --enable-shrinkexpand fetch LCI from charmplusplus/lci, a
   fork with functions that LCI's own repository does not have yet and
   that LCI's maintainers have not reviewed; every other build keeps

@@ -12,6 +12,7 @@
 #include "LBManager.h"
 #include "cksyncbarrier.h"
 #include "ckpersistent-impl.h"
+#include "cksingleton.h"
 #include "TopoManager.h"
 #include <algorithm>
 
@@ -286,6 +287,7 @@ void _ckRescalePointHandler(void *msg) {
 // PE 0's readonlies, groups and nodegroups, in the order of a checkpoint, and
 // homes to compare.
 static void pupState(PUP::er &p, std::vector<int> &homes) {
+  CkSingletonPupKeys(p);
   CkPupSectionHomes(p);
   CkPupROData(p);
   CkPupGroupData(p);
@@ -428,6 +430,7 @@ void CkRescaleResume() {
   }
   CkReductionRescaleReset();
   CkSectionRescaleReset(g_oldCount);
+  CkSingletonRescale(g_oldCount);
   g_sectionStage = CmiRescaleKeptNodes() < g_oldCount;
   g_notices = 1;
   CkLocationRescaleReset();

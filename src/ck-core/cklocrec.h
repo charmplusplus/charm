@@ -36,7 +36,8 @@ long CkMigrationHeldRecords();
 // migratable" (or "which the load balancer did not move"). Read at a rescale
 // request's step.
 long CkLocalElements(char *b, size_t n, long *buffered);
-long CkLocalSingletons();         // ck.C
+// The singleton chares on this PE, and those elsewhere whose ids it made (cksingleton.C).
+long CkLocalSingletons();
 // This PE's reports of migrations held too long, in a line of their own or
 // in the summary line (tests).
 long CkMigrationHoldWarnings();

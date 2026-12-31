@@ -146,6 +146,7 @@ public:
   void startTest(void) {
     sendCount=0;
     doneCount=0;  
+    sendCount+=2; // the constructor of c3, once in a c3 and once in a c13
     groupDest=(1+groupDest)%(CkNumPes());
     
     {CProxy_cp p=CProxy_cp::ckNew(); as_cp(p,genParent);}
@@ -216,7 +217,21 @@ class cp : public CBase_cp {
 };
 CHILD(c1,typeChare,genChild1)
 CHILD(c2,typeChare,genChild2)
-CHILD(c3,typeChare,genChild3)
+// Sends to itself from its constructor: in a c13, whose second parent this is,
+// thisProxy must name the c13.
+class c3 : public CBase_c3 {
+public:
+	c3() : CBase_c3() { thisProxy.inhLexical(typeChare+genChild3+methLex); }
+	c3(CkMigrateMessage *m) : CBase_c3(m) {}
+	void inhLexical(int t) {
+		if (t!=typeChare+genChild3+methLex) badMeth("c3","inhLexical",t);
+		((CProxy_inhCoord)coordinator).done();
+	}
+	virtual void inhVirtual(int t) {
+		if (t!=typeChare+genChild3+methInh) badMeth("c3","inhVirtual",t);
+		((CProxy_inhCoord)coordinator).done();
+	}
+};
 CHILD(c13,typeChare,genChild13)
 
 //------ groups ------

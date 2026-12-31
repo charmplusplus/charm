@@ -231,6 +231,8 @@ define expandaborts
 	  cat shrink.out; echo "shrink $(3) in $(1) processes and $(2) that join: expected a nonzero exit"; exit 1; \
 	elif ! grep -q "$(4)" shrink.out; then \
 	  cat shrink.out; echo "shrink $(3) in $(1) processes and $(2) that join: abort message missing"; exit 1; \
+	elif grep -q "did not end with the job" shrink.out; then \
+	  cat shrink.out; exit 1; \
 	else \
 	  echo "shrink $(3) in $(1) processes and $(2) that join aborted as expected (exit $$rc)"; \
 	fi
@@ -534,7 +536,12 @@ endif
 	$(call shrinks,3,-fixed 1 $(SHRINK_OPTS),3)
 	$(call shrinkaborts,3,2 $(SHRINK_OPTS) +LBCentPE 2,request 1: the request removes PE 2$(COMMA) where the central balancer runs (+LBCentPE) \[combo P26\])
 	$(call shrinks,4,-chare=3 1 $(SHRINK_OPTS),4)
+	$(call shrinks,4,-chare=0 -by=3 1 $(SHRINK_OPTS),4)
 	$(call shrinks,4,-chare=1 3 $(SHRINK_OPTS),3)
+	@# a message to a dead chare whose PE left, and with it, or not, the PE that made the chare
+	$(call shrinkaborts,4,-deadchare=2 2$(COMMA)3 $(SHRINK_OPTS),id 2:1$(COMMA) which no longer exists: it was deleted)
+	$(call shrinkaborts,4,-deadchare=0 2$(COMMA)3 $(SHRINK_OPTS),id 0:1$(COMMA) which no longer exists: it was deleted)
+	$(call shrinks,4,-chare=1 2 2 $(SHRINK_OPTS),2)
 	$(call shrinks,4,-ckloop 1 $(SHRINK_OPTS),3)
 	$(call shrinks,3,1 $(SHRINK_OPTS) +balancer GreedyCentralLB,2)
 	@# .done before and after a rescale that renumbers PE 2 to PE 1; with -early also after the postponed rescale point
@@ -557,6 +564,10 @@ endif
 	$(call expands,2,1,:1 $(EXPAND_OPTS) +region_messages,3,JOIN_ARGS=-other,$(OTHER_ARGS))
 	$(call expands,2,1,:1 $(EXPAND_OPTS),3,JOIN_ARGS=+region_messages,$(OTHER_ARGS))
 	$(call expands,2,1,:1 $(EXPAND_OPTS) +LBCentPE 1,3,JOIN_ARGS=-other,$(OTHER_ARGS))
+	@# the job's file of the topology is not written again by the process that joins
+	$(call expands,2,1,:1 $(EXPAND_OPTS) +printTopo rescale.topo,3,JOIN_ARGS=-other,$(OTHER_ARGS))
+	@grep -q "NumPes -  2" rescale.topo.0 || { cat rescale.topo.0; exit 1; }
+	@rm -f rescale.topo.0
 	@# a job restarted from a checkpoint, whose arguments contain +restart
 	@rm -rf giveup.ckpt
 	$(call gives_up,2,join giveup.ckpt,giveup: checkpoint written$(COMMA) 2 PEs)
@@ -564,6 +575,10 @@ endif
 	@rm -rf giveup.ckpt
 	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
+	@# singleton chares: PEs join, one with the number of a PE that left; one that made a chare before it joined
+	$(call expands,2,2,-chare=1 :2 $(EXPAND_OPTS),4)
+	$(call expands,3,2,-chare=1 2:1 2:1 $(EXPAND_OPTS),3)
+	$(call expandaborts,2,1,-earlychare :1 $(EXPAND_OPTS),before it joined the job.*\[combo P83\])
 	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)
 	$(call expands,2,3,:1 1 :2 $(EXPAND_OPTS),4)
 	$(call expands,2,3,-section :1 1 :2 $(EXPAND_OPTS),4)
@@ -582,7 +597,7 @@ endif
 	$(call expands,2,1,-destroygroup 1:1 $(EXPAND_OPTS),2)
 	$(call expands,2,1,-livegroup :1 $(EXPAND_OPTS),2,REFUSED=1)
 	$(call expands,2,1,-latehandler :1 $(EXPAND_OPTS),2,REFUSED=1)
-	$(call expandaborts,4,1,-stalemap :1 $(EXPAND_OPTS),array map CountMap gives index 83 .*\[combo P26\])
+	$(call expandaborts,4,1,-stalemap :1 $(EXPAND_OPTS),^Reason: PE 4 aborted: .*array map CountMap gives index 83 .*\[combo P26\])
 	$(call expands,2,1,-early :1 $(EXPAND_OPTS),3)
 	$(call expands,2,1,-done :1 $(EXPAND_OPTS) +region_messages,3,,$(DONE_JOINED))
 	$(call expands,3,1,-objloads 2:1 $(EXPAND_OPTS),3)
@@ -603,7 +618,7 @@ endif
 	$(call shrinks,4,-ckpt=shrink.ckpt 1 $(SHRINK_OPTS),3)
 	$(call shrinks,3,+restart shrink.ckpt $(SHRINK_OPTS),3)
 	@rm -rf shrink.ckpt
-	$(call expands,2,1,-ckpt=shrink.ckpt :1 $(EXPAND_OPTS),3)
+	$(call expands,2,1,-chare=1 -ckpt=shrink.ckpt :1 $(EXPAND_OPTS),3)
 	$(call shrinks,3,+restart shrink.ckpt $(SHRINK_OPTS),3)
 	@rm -rf shrink.ckpt
 endif
@@ -650,7 +665,7 @@ endif
 smptest: all
 
 clean:
-	rm -rf rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
+	rm -rf rescale.topo.0 rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
 	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out \
 	  shrink shrink.o shrink.decl.h shrink.def.h shrink.out shrink.ckpt \
 	  shrink_traced shrink_traced.* \

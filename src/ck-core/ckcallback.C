@@ -460,6 +460,8 @@ bool CkCallback::containsPointer() const {
   case bcastNodeGroup:
   case bcastArray:
   case sendFuture:
+  case sendChare:
+  case isendChare:
     return false;
 
   case resumeThread:
@@ -468,14 +470,6 @@ bool CkCallback::containsPointer() const {
   case replyCCS:
   case bcastSection:
     return true;
-
-  case sendChare:
-  case isendChare:
-#if CMK_CHARE_USE_PTR
-    return true;
-#else
-    return false;
-#endif
 
   default:
     CkAbort("Asked about an unknown CkCallback type");

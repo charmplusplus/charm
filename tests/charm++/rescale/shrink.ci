@@ -12,6 +12,7 @@ mainmodule shrink {
   readonly CProxy_Grid grid;
   readonly int numCells;
   readonly bool startup;
+  initproc void earlyChare();
   readonly bool loops;
   readonly bool setClientOften;
   readonly bool cross;
@@ -58,6 +59,9 @@ mainmodule shrink {
     entry void pingLateNodes();
     entry void heard(int pe, int leaving);
     entry void workerAnswered(int pe);
+    entry void briefMade(CmiUInt8 id);
+    entry void briefsAreGone();
+    entry void workerMade(CkChareID w);
     entry void demandMade();
     entry void propMade();
     entry [reductiontarget] void keptCount(int n);
@@ -79,7 +83,12 @@ mainmodule shrink {
     entry void release();
     entry [reductiontarget] void ownSum(CmiInt8 s);
   };
-  chare Worker {
+  chare Brief {
+    entry Brief();
+    entry Brief(int, int);
+    entry void tell();
+  };
+  chare [migratable] Worker {
     entry Worker();
     entry void ping();
   };
@@ -154,6 +163,12 @@ mainmodule shrink {
   };
   group [migratable] Branch {
     entry Branch();
+    entry void useChares(CProxy_Worker worker);
+    entry void briefsGone(int workerPe, int makerPe);
+    entry void makeWorker(int pe);
+    entry void deadChare();
+    entry void pokeChare(CProxy_Brief b);
+    entry void pokeAgain();
     entry void make(int round, CProxy_Fresh fresh);
     entry void pingLate();
     entry void ping(int it);
