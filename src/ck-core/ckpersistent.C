@@ -75,7 +75,7 @@ struct Teardown {
   OriginSet waiting;  // origin objects that have not replied
 };
 
-// A pooled counter of N = 1 behind CkPutOpts::done.
+// The Converse counter of N = 1 behind one CkPutOpts::done transfer.
 struct DoneSlot {
   CmiCounter conv;
   CkCallback cb;
@@ -90,7 +90,6 @@ struct PersistentPe {
   // destroys waiting for detach replies, by token
   std::unordered_map<uint64_t, Teardown> teardowns;
   uint64_t nextToken = 1;
-  std::vector<DoneSlot*> freeDone;
   // CkPersistentScope: the element the runtime calls, while scopeActive runs
   Chare* scopeObj = nullptr;
   Chare* scopeActive = nullptr;
@@ -1690,24 +1689,18 @@ CkCounterImpl* newCounter(CkPersistentObj* po, int n, const CkCallback& action, 
   return c;
 }
 
+// A destroy from inside the counter's own action completes at once.
 void doneFired(void* arg, CmiCounter) {
   auto* s = static_cast<DoneSlot*>(arg);
   CkCallback cb = s->cb;
-  s->cb = CkCallback(CkCallback::ignore);
-  pe().freeDone.push_back(s);  // re-armed already (CMI_COUNTER_AUTO_REARM)
+  CmiCounterDestroy(s->conv, 0, nullptr, nullptr);
+  delete s;
   cb.send();
 }
 
 CmiCounter doneCounter(const CkCallback& cb) {
-  DoneSlot* s;
-  if (!pe().freeDone.empty()) {
-    s = pe().freeDone.back();
-    pe().freeDone.pop_back();
-  } else {
-    s = new DoneSlot();
-    s->conv = CmiCounterCreate(1, CmiCounterActionFn(doneFired, s), CMI_COUNTER_AUTO_REARM);
-  }
-  s->cb = cb;
+  auto* s = new DoneSlot{nullptr, cb};
+  s->conv = CmiCounterCreate(1, CmiCounterActionFn(doneFired, s), 0);
   return s->conv;
 }
 
@@ -1720,7 +1713,7 @@ void checkLocal(const CkCounterImpl* c, const char* call) {
             CkMyPe());
 }
 
-// The local counter a transfer names: .local's (c), a pooled one for .done, or none.
+// The local counter a transfer names: .local's (c), the transfer's own for .done, or none.
 CmiCounter localOf(const CkPutOpts& opts, CkCounterImpl* c, const char* call) {
   const bool done = hasAction(opts.done_);
   if (opts.local_ != nullptr) {

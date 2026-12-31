@@ -241,12 +241,15 @@ has not landed. `localIssued` does not travel with a migrating counter: the
 landed count starts again at the new PE, and the migration's check found every
 completion in. A destroy whose Converse destroy waits for `.local` completions is
 counted in `CkPersistentMigrationCounts::localHeld`, for tests.
-`.done(cb)` takes a counter of 1 from the PE's pool
-(`DoneSlot`, `CMI_COUNTER_AUTO_REARM`), whose action sends `cb` and returns
-the slot to the pool. Each `.done` transfer in flight holds one of the PE's
-Converse counters (at most 65,536, `+counter_table`), and the pool never
-frees its slots, so it keeps the peak; past the limit `CmiCounterCreate`
-aborts. The manual points to `.local` for many transfers.
+`.done(cb)` makes a Converse counter of 1 (`DoneSlot`) for the transfer, whose
+action destroys it and sends `cb`; a destroy from inside the counter's own
+action completes at once. Each `.done` transfer in flight holds one of the
+PE's Converse counters (at most 65,536, `+counter_table`) until `cb` runs;
+past the limit `CmiCounterCreate` aborts. The manual points to `.local` for
+many transfers. No `.done` counter outlives its transfer, so a rescale that
+gives the process another PE number finds none: quiescence detection counts
+each from the issue until its action runs, and the rescale point checks
+quiescence.
 
 The load-balancer edge: for an array owner, `recordEdge` adds the transfer's
 bytes to the load-balancing database's communication graph as a message from
@@ -1489,10 +1492,10 @@ origin array is destroyed, a late message still aborts.
 **Completions.** `.local` and `.done` mean that the source (a get's
 destination) may be used again. A put's source is copied into the message,
 so `putMsg` completes it at once with `CmiCounterContribute` on the `.local`
-counter (`localIssued` counted as for a direct put) or on a pooled `.done`
-counter (`doneCounter`): the action or callback runs from the scheduler, as
-a direct in-process put's does. A get's completes in `handleGetReply`.
-Neither needs an acknowledgement from the owner.
+counter (`localIssued` counted as for a direct put) or on the transfer's
+`.done` counter (`doneCounter`): the action or callback runs from the
+scheduler, as a direct in-process put's does. A get's completes in
+`handleGetReply`. Neither needs an acknowledgement from the owner.
 
 **Counts** (hazard 1 of the survey). Each origin entry counts its message
 transfers in `staged` (puts, signals and gets), apart from `issued`; both
