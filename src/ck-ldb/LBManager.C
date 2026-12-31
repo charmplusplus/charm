@@ -371,6 +371,8 @@ void _loadbalancerInit()
   CmiGetArgIntDesc(argv, "+LBVersion", &_lb_args.lbversion(),
                    "LB database file version number");
   CmiGetArgIntDesc(argv, "+LBCentPE", &_lb_args.central_pe(), "CentralLB processor");
+  // The option is the job's, which sends the PE with its state (ckrescale.C).
+  if (CmiRescaleJoining()) _lb_args.central_pe() = 0;
   if (_lb_args.central_pe() < 0 || _lb_args.central_pe() >= CkNumPes())
     CmiAbort("+LBCentPE %d is not a PE of this run (0 to %d)\n", _lb_args.central_pe(),
              CkNumPes() - 1);

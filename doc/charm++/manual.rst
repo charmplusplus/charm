@@ -15590,7 +15590,7 @@ no process can join any more; if it stops answering for 30 seconds, the job
 aborts. The
 job is then started with ``+coordinator <host>:<port>``. A process that is
 to join is the same program, started by itself at any time and on any
-node, with the same ``+coordinator`` option and ``+newcomer``:
+node, with ``+rescalable``, the same ``+coordinator`` and ``+newcomer``:
 
 .. code-block:: bash
 
@@ -15601,7 +15601,8 @@ node, with the same ``+coordinator`` option and ``+newcomer``:
 
 It runs with the arguments and options of the job, which it gets from the
 coordinator, whatever else is on its own command line; it says so when they
-differ. Only ``+pemap`` and ``+setcpuaffinity`` are its own. A file or a
+differ. Only its size (``+pe``, ``+p``, ``+ppn``) and ``+pemap`` are its own;
+without a ``+pemap`` of its own it is not bound to a CPU. A file or a
 directory named in the job's options must therefore have the same name on its
 node. Environment variables are not taken from the job.
 

@@ -1874,7 +1874,8 @@ void _initCharm(int unused_argc, char **argv)
 
     if(CmiMyPe() == 0) {
         char *topoFilename;
-        if(CmiGetArgStringDesc(argv,"+printTopo",&topoFilename,"topo file name")) 
+        if(CmiGetArgStringDesc(argv,"+printTopo",&topoFilename,"topo file name") &&
+           !CmiRescaleJoining())  // the job has written the file
         {
             std::stringstream sstm;
             sstm << topoFilename << "." << CmiMyPartition();

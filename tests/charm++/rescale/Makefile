@@ -211,9 +211,10 @@ define expands
 	rm -f shrink.out
 endef
 
-# As expands, with giveup: prints $(4).
+# As expands, with giveup: prints $(4). The processes that join are started without
+# the job's arguments.
 define expands_giveup
-	@LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./giveup $(3) $(TESTOPTS) > giveup.out 2>&1; rc=$$?; \
+	@JOIN_ARGS=-other LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./giveup $(3) $(TESTOPTS) > giveup.out 2>&1; rc=$$?; \
 	cat giveup.out; \
 	if [ $$rc -ne 0 ]; then \
 	  echo "giveup $(3) in $(1) processes and $(2) that join: exit $$rc"; exit 1; \
@@ -555,6 +556,7 @@ endif
 	@# a process that joins runs under the job's options, not its own
 	$(call expands,2,1,:1 $(EXPAND_OPTS) +region_messages,3,JOIN_ARGS=-other,$(OTHER_ARGS))
 	$(call expands,2,1,:1 $(EXPAND_OPTS),3,JOIN_ARGS=+region_messages,$(OTHER_ARGS))
+	$(call expands,2,1,:1 $(EXPAND_OPTS) +LBCentPE 1,3,JOIN_ARGS=-other,$(OTHER_ARGS))
 	@# a job restarted from a checkpoint, whose arguments contain +restart
 	@rm -rf giveup.ckpt
 	$(call gives_up,2,join giveup.ckpt,giveup: checkpoint written$(COMMA) 2 PEs)
