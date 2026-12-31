@@ -34,6 +34,7 @@ clean:
 test: all
 	$(call run, +p2 ./hello_user 8 )
 	$(call run, +p2 ./hello_user_with_main 8 )
+	$(call run, +p2 ./hello_user +fifo 8 )
 ifeq ($(CMK_SMP), 1)
 	$(RUN_PROCS) $(call run, +p4 ./hello_user 8 ++ppn 2 )
 	$(RUN_PROCS) $(call run, +p4 ./hello_user_with_main 8 ++ppn 2 )

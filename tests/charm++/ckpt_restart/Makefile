@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC=../../../bin/charmc $(OPTS)
 
-all: ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio ckpt_groupid create_in_pup ckpt_ckloop
+all: ckpt_restart ckpt_plain_main ckpt_singleton ckpt_singleton_extra ckpt_ckio ckpt_groupid create_in_pup ckpt_ckloop
 	rm -rf log/
 
 # GreedyLB comes from CommonLBs; RotateLB is built into the load balancing manager.
@@ -22,6 +22,11 @@ ckpt_singleton: ckpt_singleton.decl.h ckpt_singleton.C
 
 ckpt_singleton.decl.h: ckpt_singleton.ci
 	$(CHARMC) ckpt_singleton.ci
+
+# The same program with one more member in the chare S (test-other-build).
+ckpt_singleton_extra: ckpt_singleton.decl.h ckpt_singleton.C
+	$(CHARMC) -language charm++ -DEXTRA_MEMBER -c ckpt_singleton.C -o ckpt_singleton_extra.o
+	$(CHARMC) -language charm++ ckpt_singleton_extra.o -o ckpt_singleton_extra
 
 ckpt_ckio: ckpt_ckio.decl.h ckpt_ckio.C
 	$(CHARMC) -language charm++ ckpt_ckio.C -o ckpt_ckio -module CkIO
@@ -115,6 +120,10 @@ endif
 	-sync
 	$(call run, ./ckpt_restart +p4 +restart log -expect-check ref.chk )
 	-rm -rf log
+	# In random message order, the callback must find the checkpoint finished.
+	for s in 1 2 3 4 5 6 7 8; do \
+	  $(call run, $(CKPT) +p1 +randomized_msgq +randomized_seed $$s ) || exit 1; rm -rf log; \
+	done
 	# A chain of three restarts, each from the checkpoint the previous one wrote (-c).
 	$(call run, $(CKPT) +p4 +balancer RotateLB -expect-check ref.chk )
 	$(call run, ./ckpt_restart +p4 +restart log -c -expect-check ref.chk )
@@ -122,6 +131,7 @@ endif
 	$(call run, ./ckpt_restart +p4 +restart log -expect-check ref.chk )
 	-rm -rf log ref.chk
 	$(MAKE) test-plain-main
+	$(MAKE) test-other-build
 	$(MAKE) test-singleton
 	$(MAKE) test-ckio
 	$(MAKE) test-groupid
@@ -150,6 +160,42 @@ test-plain-main: ckpt_plain_main
 	fi
 	-rm -rf plain_main.log abort-plain-main.out
 
+# A checkpoint restarts only with the program and Charm++ build that wrote it.
+# Each restart below must exit nonzero with its message: with
+# +checkpoint_test_other_build (the restart sees other registrations); by
+# another program (ckpt_singleton, whose readonlies differ, from ckpt_restart's
+# checkpoint); by the same program with one more member packed first in a
+# chare (ckpt_singleton from ckpt_singleton_extra's checkpoint); and from a file that does not start with the build identity (its
+# first 4 bytes overwritten, as a file written before it starts with the PE
+# count). One process, as in test-plain-main.
+OTHER_PROGRAM_MSG = but the program's entry methods, chares, messages, readonlies or reducers differ
+OLD_FILE_MSG = written by another Charm++ build (one that did not record its build)
+# $(1): arguments of a ckpt_restart run that must abort; $(2): text its output must contain.
+define restart_abort
+	@TESTRUN_PROCS=1 $(call run, ./ckpt_restart $(1) ) > abort-other-build.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-other-build.out; echo "ckpt_restart $(1): expected a nonzero exit"; exit 1; \
+	elif ! grep "$(2)" abort-other-build.out > /dev/null; then \
+	  cat abort-other-build.out; echo "ckpt_restart $(1): abort message missing"; exit 1; \
+	else \
+	  echo "ckpt_restart $(1) passed (exit $$rc)"; \
+	fi
+endef
+test-other-build: ckpt_restart ckpt_singleton ckpt_singleton_extra
+	-rm -rf log
+	TESTRUN_PROCS=1 $(call run, $(CKPT) +p2 )
+	-sync
+	$(call restart_abort,+p2 +restart log +checkpoint_test_other_build,$(OTHER_PROGRAM_MSG))
+	$(call singleton_abort,+p2 +restart log,$(OTHER_PROGRAM_MSG))
+	-rm -rf singleton.log
+	TESTRUN_PROCS=1 $(call run, ./ckpt_singleton_extra +p2 )
+	-sync
+	$(call singleton_abort,+p2 +restart singleton.log,$(OTHER_PROGRAM_MSG))
+	-rm -rf singleton.log
+	perl -e 'open(my $$f, "+<", "log/RO.dat") or die "log/RO.dat: $$!"; binmode $$f; print $$f "XXXX"; close $$f or die'
+	$(call restart_abort,+p2 +restart log,$(OLD_FILE_MSG))
+	-rm -rf log abort-other-build.out abort-singleton.out
+
 # Singleton (plain) chares deleted before a checkpoint: the restart on the same
 # PE count must keep the surviving chares at their slots and their virtual ids
 # (the ids ckNew returns) at theirs (it crashed on the first deleted chare
@@ -165,7 +211,7 @@ test-plain-main: ckpt_plain_main
 # process: an abort in one process of an lcrun job may leave the other running.
 SINGLETON_DELETED_MSG = 2 on PE 0, which no longer exists
 SINGLETON_PES_MSG = singleton chares are not restored by a restart on a different number of PEs
-SINGLETON_EARLY_MSG = created before its singleton chares were restored \[combo P51\]
+SINGLETON_EARLY_MSG = A chare is created in an initproc or initnode routine.*\[combo P86\]
 SINGLETON_NESTED_MSG = A chare is created in the pup method or the migration constructor of S \[combo P77\]
 # $(1): arguments of a run that must abort; $(2): text its output must contain.
 define singleton_abort
@@ -345,6 +391,6 @@ smptest:
 	@echo "ckpt_restart: no separate smptest (make test covers 1 and 2 processes)"
 
 clean:
-	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio ckpt_groupid create_in_pup ckpt_ckloop charmrun \
-	  ref.chk abort-plain-main.out abort-singleton.out abort-create.out distlb-restart.out ckpt_ckio.dat
+	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton ckpt_singleton_extra ckpt_ckio ckpt_groupid create_in_pup ckpt_ckloop charmrun \
+	  ref.chk abort-plain-main.out abort-other-build.out abort-singleton.out abort-create.out distlb-restart.out ckpt_ckio.dat
 	rm -rf log/ plain_main.log singleton.log ckio.log groupid.log create.log ckloop.log

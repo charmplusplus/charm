@@ -47,7 +47,7 @@ NATIVE=""
 STANDALONE=""
 LANGUAGE=""
 PARADIGM=""
-BALANCE="rand"
+BALANCE=""
 TRACEMODE=()
 TRACE_OBJ=()
 MEMORY="default"
@@ -1569,12 +1569,12 @@ Debug "Finished with TRACEMODE=${TRACEMODE[*]} and BALANCE=$BALANCE..."
 
 BAL_OBJ=(-lreconverse)
 
-# libreconverse has only the rand seed balancer (cldb.rand.cpp); there are no
+# libreconverse is built with one seed balancer, chosen when reconverse is built:
+# neighborhood (the default) or rand (-DRECONVERSE_SEED_LB=rand). There are no
 # libldb-* libraries for -balance to select.
-if [[ "$BALANCE" != 'rand' ]]
+if [[ -n "$BALANCE" ]]
 then
-  Warning "Warning: -balance $BALANCE is ignored on reconverse, which has only the rand seed balancer."
-  BALANCE='rand'
+  Warning "Warning: -balance $BALANCE is ignored on reconverse: the seed balancer is chosen when reconverse is built (neighborhood by default; build with --with-cmake-args=-DRECONVERSE_SEED_LB=rand for random placement)."
 fi
 
 # Reconverse links no thread library (libreconverse has one user-level thread
