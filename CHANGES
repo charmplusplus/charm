@@ -65,11 +65,12 @@ Since beta1:
   joins its creator's sequence of reductions, broadcasts and AtSync
   steps. The manual no longer says any PE may insert at any time.
 
-- Rule: an initnode or initproc routine that creates a chare, group,
-  nodegroup or chare array aborts with a message. The manual always
-  said not to: groups and arrays aborted with an unrelated message, a
-  chare without constructor arguments crashed, and one with arguments
-  was created. Create it in the mainchare.
+- Rule (#4758): an initnode or initproc routine that creates a chare,
+  group, nodegroup or chare array aborts with a message. The manual
+  always said not to: groups and arrays aborted with an unrelated
+  message, and a chare without constructor arguments crashed. A chare
+  or an array map with arguments was created, though. Create it in the
+  mainchare.
 
 - New: regions, counters and targets (CkRegion, CkCounter, CkTarget,
   CkPut, CkGet, CkSignal), for repeated transfers into memory an object
