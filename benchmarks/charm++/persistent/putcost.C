@@ -2,7 +2,7 @@
  * details 11.4): CkPut through a CkTarget against CmiPut through a Converse
  * attachment, on the same path, interleaved.
  *
- * Usage: putcost [-n N] [-reps R] [-bytes B] [-origin PE] [-array]
+ * Usage: putcost [-n N] [-reps R] [-bytes B] [-origin PE] [-array] [-done [-get]]
  *
  * The owner is the branch of group Bench on PE 0, the origin the branch on
  * PE -origin (default the last PE: in another process when there are two).
@@ -28,6 +28,15 @@
  * PE 0 instead of the group's branch (the Converse region stays the
  * branch's): run with +region_messages, CkPut then goes as a Charm++ message
  * to the element (Message mode), and the difference is that mode's cost.
+ *
+ * With -done a block is instead N CkPuts (with -get, N CkGets) of B bytes,
+ * each with .done(CkCallback(Bench::transferDone, the origin's branch)); the
+ * block ends when the Nth callback has run. The target is the region's piece
+ * with no counter (CkRegion::target(piece, origin)); the CkCounter and the
+ * Converse region and counter are still made and destroyed, but nothing
+ * counts into them and no CmiPut block runs. It prints the issue time and the
+ * block time (first call to the Nth callback) per transfer, median, minimum
+ * and maximum over R repeats after one warm-up block, and a line DONECOST ....
  */
 #include "putcost.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMessageMode
@@ -41,7 +50,7 @@
 class Main : public CBase_Main {
  public:
   Main(CkArgMsg* m) {
-    int n = 1000, reps = 10, bytes = 8, origin = CkNumPes() - 1, arr = 0;
+    int n = 1000, reps = 10, bytes = 8, origin = CkNumPes() - 1, arr = 0, done = 0, get = 0;
     for (int i = 1; i < m->argc; i++) {
       const char* a = m->argv[i];
       if (!strcmp(a, "-n") && i + 1 < m->argc) n = atoi(m->argv[++i]);
@@ -49,13 +58,16 @@ class Main : public CBase_Main {
       else if (!strcmp(a, "-bytes") && i + 1 < m->argc) bytes = atoi(m->argv[++i]);
       else if (!strcmp(a, "-origin") && i + 1 < m->argc) origin = atoi(m->argv[++i]);
       else if (!strcmp(a, "-array")) arr = 1;
+      else if (!strcmp(a, "-done")) done = 1;
+      else if (!strcmp(a, "-get")) get = 1;
       else CkAbort("putcost: unknown argument %s\n", a);
     }
     delete m;
+    if (get && !done) CkAbort("putcost: -get needs -done\n");
     if (n < 1 || reps < 1 || bytes < 1 || origin < 0 || origin >= CkNumPes())
       CkAbort("putcost: -n, -reps, -bytes or -origin out of range\n");
     mainProxy = thisProxy;
-    CProxy_Bench b = CProxy_Bench::ckNew(n, reps, bytes, origin, arr);
+    CProxy_Bench b = CProxy_Bench::ckNew(n, reps, bytes, origin, arr, done ? 1 + get : 0);
     b[0].setup();
   }
   void done() { CkExit(); }
@@ -68,6 +80,7 @@ static double median(std::vector<double> v) {
 
 class Bench : public CBase_Bench {
   int n, reps, bytes, originPe, arrayOwner;
+  int doneMode;  // 0: CkPut against CmiPut; 1: CkPut with .done; 2: CkGet with .done
   CProxy_Own own;  // -array
   // owner
   std::vector<char> ckbuf, cbuf;
@@ -83,6 +96,10 @@ class Bench : public CBase_Bench {
   int rep = -1, step = 0;  // rep -1: the warm-up
   double t0 = 0, issue = 0;
   std::vector<double> issueNs[2], blockNs[2];  // [0] CkPut, [1] CmiPut
+  // -done
+  std::vector<char> dst;
+  int got = 0;
+  CkCallback doneCb;
 
   static void convFired(void* arg, CmiCounter) {
     Bench* b = static_cast<Bench*>(arg);
@@ -111,7 +128,48 @@ class Bench : public CBase_Bench {
     issue = CkWallTimer() - t0;
   }
 
+  // -done: N transfers, each with its own .done callback
+  void runDoneBlock() {
+    got = 0;
+    CkPutOpts o;
+    o.done(doneCb);
+    t0 = CkWallTimer();
+    if (doneMode == 1) {
+      for (int i = 0; i < n; i++) CkPut(t, src.data(), (size_t)bytes, o);
+    } else {
+      for (int i = 0; i < n; i++) CkGet(dst.data(), (size_t)bytes, t, o);
+    }
+    issue = CkWallTimer() - t0;
+  }
+
+  void reportDone() {
+    const bool sameProc = CkNodeOf(0) == CkMyNode();
+    const bool sameHost = CmiPhysicalNodeID(0) == CmiPhysicalNodeID(CkMyPe());
+    const char* loc = sameProc ? "same_process" : sameHost ? "same_host" : "cross_host";
+    const size_t mmax = CmiRegionPutMessageMaxBytes();
+    const char* way = sameProc ? "local" : doneMode == 2 ? "get" : (size_t)bytes <= mmax ? "message" : "put_signal";
+    if (arrayOwner && CkPersistentMessageMode()) way = "charm_message";
+    const char* op = doneMode == 1 ? "put" : "get";
+    double med[2], lo[2], hi[2];
+    for (int w = 0; w < 2; w++) {
+      const std::vector<double>& v = w == 0 ? issueNs[0] : blockNs[0];
+      med[w] = median(v);
+      lo[w] = *std::min_element(v.begin(), v.end());
+      hi[w] = *std::max_element(v.begin(), v.end());
+    }
+    CkPrintf("putcost -done: owner PE 0 (%s), origin PE %d (%s), %d-byte %ss with .done as %s, %d per block, %d "
+             "repeats\n",
+             arrayOwner ? "array element" : "group branch", CkMyPe(), loc, bytes, op, way, n, reps);
+    CkPrintf("putcost -done: issue ns/transfer median %.1f (min %.1f, max %.1f); block ns/transfer median %.1f (min "
+             "%.1f, max %.1f)\n",
+             med[0], lo[0], hi[0], med[1], lo[1], hi[1]);
+    CkPrintf("DONECOST op=%s locality=%s way=%s bytes=%d n=%d reps=%d issue=%.2f issue_min=%.2f issue_max=%.2f "
+             "block=%.2f block_min=%.2f block_max=%.2f\n",
+             op, loc, way, bytes, n, reps, med[0], lo[0], hi[0], med[1], lo[1], hi[1]);
+  }
+
   void report() {
+    if (doneMode) return reportDone();
     const bool sameProc = CkNodeOf(0) == CkMyNode();
     const bool sameHost = CmiPhysicalNodeID(0) == CmiPhysicalNodeID(CkMyPe());
     const char* loc = sameProc ? "same_process" : sameHost ? "same_host" : "cross_host";
@@ -146,8 +204,8 @@ class Bench : public CBase_Bench {
   }
 
  public:
-  Bench(int n_, int reps_, int bytes_, int originPe_, int arr_)
-      : n(n_), reps(reps_), bytes(bytes_), originPe(originPe_), arrayOwner(arr_) {}
+  Bench(int n_, int reps_, int bytes_, int originPe_, int arr_, int done_)
+      : n(n_), reps(reps_), bytes(bytes_), originPe(originPe_), arrayOwner(arr_), doneMode(done_) {}
 
   // owner (PE 0)
   void setup() {
@@ -158,7 +216,7 @@ class Bench : public CBase_Bench {
     CmiTarget ct = CmiTargetMake(creg, 0, cctr);
     if (arrayOwner) {  // Own[0] makes the target and sends it
       own = CProxy_Own::ckNew();
-      own[0].insert(thisProxy, n, bytes, originPe, (int)sizeof(ct), (char*)&ct, CkMyPe());
+      own[0].insert(thisProxy, n, bytes, originPe, doneMode, (int)sizeof(ct), (char*)&ct, CkMyPe());
       own.doneInserting();
       return;
     }
@@ -166,7 +224,9 @@ class Bench : public CBase_Bench {
     reg = CkRegion(ckbuf.data(), ckbuf.size());
     reg.addPiece(0, (size_t)bytes);
     ctr = CkCounter(n, CkCallback(CkIndex_Bench::ckFired(NULL), thisProxy[CkMyPe()]), CkCounter::AutoRearm);
-    thisProxy[originPe].take(reg.target(0, ctr, thisProxy[originPe]), (int)sizeof(ct), (char*)&ct);
+    // -done: the piece with no counter, so that a put's only completion is its .done
+    thisProxy[originPe].take(doneMode ? reg.target(0, thisProxy[originPe]) : reg.target(0, ctr, thisProxy[originPe]),
+                             (int)sizeof(ct), (char*)&ct);
   }
   void ckFired(CkDataMsg* m) {
     delete m;
@@ -202,7 +262,31 @@ class Bench : public CBase_Bench {
     }
     rep = -1;
     step = 0;
+    if (doneMode) {
+      dst.assign((size_t)bytes, 1);  // the region holds 0s: a landed get clears it
+      doneCb = CkCallback(CkIndex_Bench::transferDone(), thisProxy[CkMyPe()]);
+      runDoneBlock();
+      return;
+    }
     runBlock();
+  }
+  void transferDone() {
+    if (!doneMode) CkAbort("putcost: a .done callback without -done\n");
+    if (++got < n) return;
+    const double block = CkWallTimer() - t0;
+    if (got > n) CkAbort("putcost: %d .done callbacks in a block of %d\n", got, n);
+    if (rep >= 0) {
+      issueNs[0].push_back(1e9 * issue / n);
+      blockNs[0].push_back(1e9 * block / n);
+    }
+    if (++rep == reps) {
+      if (doneMode == 2)
+        for (int i = 0; i < bytes; i++)
+          if (dst[i] != 0) CkAbort("putcost: the get read %d at byte %d, not 0\n", dst[i], i);
+      CmiDetachTarget(h, detached, this);
+      return;
+    }
+    runDoneBlock();
   }
   void blockDone(int kind) {
     const double block = CkWallTimer() - t0;
@@ -231,12 +315,13 @@ class Own : public CBase_Own {
   CkCounter ctr;
 
  public:
-  Own(CProxy_Bench b_, int n, int bytes, int originPe_, int len, char* ct) : b(b_), originPe(originPe_) {
+  Own(CProxy_Bench b_, int n, int bytes, int originPe_, int doneMode, int len, char* ct) : b(b_), originPe(originPe_) {
     buf.assign((size_t)bytes, 0);
     reg = CkRegion(buf.data(), buf.size());
     reg.addPiece(0, (size_t)bytes);
     ctr = CkCounter(n, CkCallback(CkIndex_Own::ckFired(NULL), thisProxy[thisIndex]), CkCounter::AutoRearm);
-    b[originPe].take(reg.target(0, ctr, CkOrigin(b[originPe])), len, ct);
+    b[originPe].take(doneMode ? reg.target(0, CkOrigin(b[originPe])) : reg.target(0, ctr, CkOrigin(b[originPe])), len,
+                     ct);
   }
   Own(CkMigrateMessage*) {}
   void ckFired(CkDataMsg* m) {
