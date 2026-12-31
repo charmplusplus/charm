@@ -536,9 +536,9 @@ entries. Its limits:
 - A checkpoint written after a late registration does not restart: the
   restart compares the registrations of the program at start-up with those
   recorded in the checkpoint and aborts, naming CkDyn late registration
-  among the causes. A process that joins a rescale after a late
-  registration aborts the same way. Register every class at start-up in a
-  program that checkpoints or rescales.
+  among the causes. A rescale request that adds PEs after a late
+  registration is refused (``[combo P84]``). Register every class at
+  start-up in a program that checkpoints or rescales.
 
 Array dimensions
 ----------------

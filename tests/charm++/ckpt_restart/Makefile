@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC=../../../bin/charmc $(OPTS)
 
-all: ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio ckpt_groupid create_in_pup ckpt_ckloop
+all: ckpt_restart ckpt_plain_main ckpt_singleton ckpt_singleton_extra ckpt_ckio ckpt_groupid create_in_pup ckpt_ckloop
 	rm -rf log/
 
 # GreedyLB comes from CommonLBs; RotateLB is built into the load balancing manager.
@@ -22,6 +22,11 @@ ckpt_singleton: ckpt_singleton.decl.h ckpt_singleton.C
 
 ckpt_singleton.decl.h: ckpt_singleton.ci
 	$(CHARMC) ckpt_singleton.ci
+
+# The same program with one more member in the chare S (test-other-build).
+ckpt_singleton_extra: ckpt_singleton.decl.h ckpt_singleton.C
+	$(CHARMC) -language charm++ -DEXTRA_MEMBER -c ckpt_singleton.C -o ckpt_singleton_extra.o
+	$(CHARMC) -language charm++ ckpt_singleton_extra.o -o ckpt_singleton_extra
 
 ckpt_ckio: ckpt_ckio.decl.h ckpt_ckio.C
 	$(CHARMC) -language charm++ ckpt_ckio.C -o ckpt_ckio -module CkIO
@@ -159,7 +164,8 @@ test-plain-main: ckpt_plain_main
 # Each restart below must exit nonzero with its message: with
 # +checkpoint_test_other_build (the restart sees other registrations); by
 # another program (ckpt_singleton, whose readonlies differ, from ckpt_restart's
-# checkpoint); and from a file that does not start with the build identity (its
+# checkpoint); by the same program with one more member packed first in a
+# chare (ckpt_singleton from ckpt_singleton_extra's checkpoint); and from a file that does not start with the build identity (its
 # first 4 bytes overwritten, as a file written before it starts with the PE
 # count). One process, as in test-plain-main.
 OTHER_PROGRAM_MSG = but the program's entry methods, chares, messages, readonlies or reducers differ
@@ -175,12 +181,17 @@ define restart_abort
 	  echo "ckpt_restart $(1) passed (exit $$rc)"; \
 	fi
 endef
-test-other-build: ckpt_restart ckpt_singleton
+test-other-build: ckpt_restart ckpt_singleton ckpt_singleton_extra
 	-rm -rf log
 	TESTRUN_PROCS=1 $(call run, $(CKPT) +p2 )
 	-sync
 	$(call restart_abort,+p2 +restart log +checkpoint_test_other_build,$(OTHER_PROGRAM_MSG))
 	$(call singleton_abort,+p2 +restart log,$(OTHER_PROGRAM_MSG))
+	-rm -rf singleton.log
+	TESTRUN_PROCS=1 $(call run, ./ckpt_singleton_extra +p2 )
+	-sync
+	$(call singleton_abort,+p2 +restart singleton.log,$(OTHER_PROGRAM_MSG))
+	-rm -rf singleton.log
 	perl -e 'open(my $$f, "+<", "log/RO.dat") or die "log/RO.dat: $$!"; binmode $$f; print $$f "XXXX"; close $$f or die'
 	$(call restart_abort,+p2 +restart log,$(OLD_FILE_MSG))
 	-rm -rf log abort-other-build.out abort-singleton.out
@@ -380,6 +391,6 @@ smptest:
 	@echo "ckpt_restart: no separate smptest (make test covers 1 and 2 processes)"
 
 clean:
-	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton ckpt_ckio ckpt_groupid create_in_pup ckpt_ckloop charmrun \
+	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton ckpt_singleton_extra ckpt_ckio ckpt_groupid create_in_pup ckpt_ckloop charmrun \
 	  ref.chk abort-plain-main.out abort-other-build.out abort-singleton.out abort-create.out distlb-restart.out ckpt_ckio.dat
 	rm -rf log/ plain_main.log singleton.log ckio.log groupid.log create.log ckloop.log

@@ -131,7 +131,7 @@ What sizes itself by the entry or chare count, and how a late class fares:
 | `_debugEntryTable` (debug-charm.C, `CMK_CHARMDEBUG` only) | `CpdFinishInitialization`, before `_registerDone` | a breakpoint on a late entry indexes past the table |
 | readonlies (`_readonlyTable`) | broadcast once at start-up | a readonly registered late is never broadcast; CkDyn registers `ckdyn_ro` in `CkDynInit`, before start |
 | `_mainTable` | main chares are created at start-up | a `MAINCHARE` class registered late is never constructed |
-| checkpoint restart, rescale | the restarting run, or the process that joins, registers classes at start-up | a checkpoint written after a late registration is refused, and so is a process that joins after one: the build identity's registration hash (ckcheckpoint.C, `pupBuildIdentity`) differs |
+| checkpoint restart, rescale | the restarting run, or the process that joins, registers classes at start-up | a checkpoint written after a late registration is refused: the build identity's registration hash (ckcheckpoint.C, `pupBuildIdentity`) differs. A rescale request that adds PEs after one is refused at the request (`LBManager::rescaleRefusal`, P84) |
 
 The `ADAPT_SCHED_MEM` table of memory-critical entries (init.C) is built at
 start-up too, but CkDyn never sets `CK_EP_MEMCRITICAL`.

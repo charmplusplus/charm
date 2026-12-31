@@ -550,6 +550,11 @@ static std::vector<std::pair<const char*, int>> layoutOptions()
 #else
       {"binomial reduction tree", 0},
 #endif
+#if CMK_AMPI_WITH_ROMIO
+      {"AMPI with ROMIO", 1},
+#else
+      {"AMPI with ROMIO", 0},
+#endif
 #if CMK_GPU
       {"GPU", 1},
 #else
@@ -608,10 +613,21 @@ static CmiUInt8 registrationHash()
   }
   addInt(_chareTable.size());
   for (size_t i = 0; i < _chareTable.size(); ++i)
-    addName(_chareTable[i] ? _chareTable[i]->name : nullptr);
+  {
+    const ChareInfo* c = _chareTable[i];
+    addName(c ? c->name : nullptr);
+    addInt(c ? (CmiInt8)c->size : -1);
+    addInt(c ? c->chareType : -1);
+    // A CkDyn class registered with 0 dimensions takes its count at run time
+    // (noteDims, ckdyn.C).
+    addInt(c ? (c->isDynamic ? -2 : c->ndims) : -1);
+  }
   addInt(_msgTable.size());
   for (size_t i = 0; i < _msgTable.size(); ++i)
+  {
     addName(_msgTable[i] ? _msgTable[i]->name : nullptr);
+    addInt(_msgTable[i] ? (CmiInt8)_msgTable[i]->size : -1);
+  }
   addInt(_readonlyTable.size());
   for (size_t i = 0; i < _readonlyTable.size(); ++i)
   {
@@ -698,9 +714,7 @@ static void pupBuildIdentity(PUP::er& p)
                     ") and options, but the program's entry methods, chares, messages,"
                     " readonlies or reducers differ from this program's, or classes were"
                     " registered after start-up (CkDyn late registration)",
-                "it was built from a different program than the job (Charm++ " + commit +
-                    "), or the job registered classes after start-up (CkDyn late"
-                    " registration)");
+                "it was built from a different program than the job (Charm++ " + commit + ")");
 }
 
 // The readonlies, the element id layout and the readonly messages.
