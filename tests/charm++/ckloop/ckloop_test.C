@@ -6,6 +6,10 @@
 //
 // CkLoop uses the PEs of a process as helpers only in SMP and multicore
 // builds; other builds skip the test.
+//
+// The race the lock in CurLoopInfo::stealWork guards against (a helper of a
+// finished loop meeting the setup of the next) is rare; the test does not
+// reliably fail without that lock.
 
 #include <atomic>
 #include <thread>
@@ -22,7 +26,7 @@ struct LoopCase
 };
 PUPbytes(LoopCase)
 
-#include "ckloop.decl.h"
+#include "ckloop_test.decl.h"
 
 /*readonly*/ CProxy_Main mainProxy;
 
@@ -177,4 +181,4 @@ public:
   }
 };
 
-#include "ckloop.def.h"
+#include "ckloop_test.def.h"

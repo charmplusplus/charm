@@ -1,23 +1,25 @@
 -include ../../common.mk
 CHARMC=../../../bin/charmc $(OPTS)
 
-all: ckloop
+# Not named ckloop: ckloop.decl.h would clash with the library's CkLoop.decl.h on
+# case-insensitive file systems.
+all: ckloop_test
 
-ckloop: ckloop.decl.h ckloop.def.h ckloop.C
-	$(CHARMC) -language charm++ ckloop.C -o ckloop -module CkLoop
+ckloop_test: ckloop_test.decl.h ckloop_test.def.h ckloop_test.C
+	$(CHARMC) -language charm++ ckloop_test.C -o ckloop_test -module CkLoop
 
-ckloop.decl.h ckloop.def.h: ckloop.ci
-	$(CHARMC) ckloop.ci
+ckloop_test.decl.h ckloop_test.def.h: ckloop_test.ci
+	$(CHARMC) ckloop_test.ci
 
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o ckloop charmrun ckloop.exe ckloop.pdb ckloop.ilk
+	rm -f *.decl.h *.def.h conv-host *.o ckloop_test charmrun ckloop_test.exe ckloop_test.pdb ckloop_test.ilk
 
 test: all
-	$(call run, ./ckloop +p4 )
+	$(call run, ./ckloop_test +p4 )
 
 testp: all
-	$(call run, ./ckloop +p$(P) )
+	$(call run, ./ckloop_test +p$(P) )
 
 smptest: all
-	$(call run, ./ckloop +p2 ++ppn 2 )
-	$(call run, ./ckloop +p4 ++ppn 4 )
+	$(call run, ./ckloop_test +p2 ++ppn 2 )
+	$(call run, ./ckloop_test +p4 ++ppn 4 )
