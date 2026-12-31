@@ -447,7 +447,9 @@ Runtime (reconverse):
   32 MB, so that large blocks are reused rather than mapped and freed
   every step; settings from MALLOC_*_ or GLIBC_TUNABLES are kept, and
   +noglibc_tuned_malloc turns it off; +glibc_tuned_malloc turns it on
-  in smaller processes (reconverse #275, #445); opt-in jemalloc, CMake option
+  in smaller processes; programs linked with -memory isomalloc (every
+  AMPI program) print the line, but glibc keeps its defaults there
+  (reconverse #275, #445); opt-in jemalloc, CMake option
   RECONVERSE_USE_JEMALLOC (reconverse #272); a PE frees another PE's
   pool blocks without that PE's lock, off with
   +nomempool_remote_free (reconverse #307); the CmiMemoryUsage family
