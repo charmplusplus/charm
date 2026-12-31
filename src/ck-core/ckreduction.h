@@ -249,6 +249,9 @@ public:
 	// counts). Called wherever a reducer is chosen for a batch of messages.
 	static void checkSameReducer(int n, CkReductionMsg *const *msgs);
 
+	// The registered reducers' names, by reducerType (checkpoint build identity).
+	static std::vector<const char*> reducerNames();
+
 private:
 	friend class CkReductionMgr;
  	friend class CkNodeReductionMgr;

@@ -70,6 +70,12 @@ Since beta1:
   restarted; the restart stops with a message that says why (#4336,
   #4449).
 
+- Incompatible: a checkpoint restarts only with the same Charm++ commit,
+  build options and program that wrote it, and a process joins a rescale
+  only under the same condition; otherwise the restart or the process
+  aborts with a message that names the difference. Checkpoints written by
+  earlier 9.0 builds are refused the same way.
+
 - Incompatible: charmc compiles C++ as C++17, not C++11, and the Charm++
   sources are built as C++17 (#4306). Code that uses library features
   removed in C++17, such as std::random_shuffle, must change. The

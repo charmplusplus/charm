@@ -286,11 +286,12 @@ void _ckRescalePointHandler(void *msg) {
 }
 
 // PE 0's readonlies, groups and nodegroups, in the order of a checkpoint, and
-// homes to compare.
+// homes to compare. CkPupROData comes first: its build identity refuses a
+// process of another build before anything else is read.
 static void pupState(PUP::er &p, std::vector<int> &homes) {
+  CkPupROData(p);
   CkSingletonPupKeys(p);
   CkPupSectionHomes(p);
-  CkPupROData(p);
   CkPupGroupData(p);
   CkPupNodeGroupData(p);
   p | homes;

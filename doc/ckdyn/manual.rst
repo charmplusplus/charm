@@ -533,9 +533,12 @@ entries. Its limits:
 - With the trace-summary or trace-utilization modules, executing an entry of
   a late class aborts (their per-entry tables are sized at start-up);
   trace-projections works.
-- A checkpoint holding objects of a late class restarts only if the
-  restarted program registers the same classes, in the same order, at
-  start-up.
+- A checkpoint written after a late registration does not restart: the
+  restart compares the registrations of the program at start-up with those
+  recorded in the checkpoint and aborts, naming CkDyn late registration
+  among the causes. A rescale request that adds PEs after a late
+  registration is refused (``[combo P84]``). Register every class at
+  start-up in a program that checkpoints or rescales.
 
 Array dimensions
 ----------------
