@@ -1,8 +1,9 @@
 #!/bin/sh
 # expand.sh <procs> <joining> <program> <args>: runs the job in <procs> processes
 # and starts <joining> processes that join it, each with TESTRUN (bin/testrun of
-# the build) and the further arguments JOIN_ARGS, all with the charm_coordinator that it starts first. A joining process that fails ends the job,
-# which would otherwise wait for it. With REFUSED=1 the job must end without
+# the build) and the further arguments JOIN_ARGS, all with the charm_coordinator that it starts first. A process that aborts
+# ends the whole job; a joining one that the job refuses is waited for in vain, so
+# this script ends the job then. With REFUSED=1 the job must end without
 # taking them in.
 procs=$1 joining=$2
 shift 2
@@ -41,9 +42,8 @@ while [ $i -lt $joining ]; do
     if [ -n "$REFUSED" ]; then
       grep -q "this process did not join: the job has ended" "$dir/join$i" || rc=1
     else
-      ! grep -q "this process did not join" "$dir/join$i" || rc=1
+      ! grep -q "this process did not join" "$dir/join$i" || { rc=1; killtree $job; }
     fi
-    [ $rc -eq 0 ] || killtree $job
     exit $rc
   ) &
   pids="$pids $!"
@@ -52,7 +52,6 @@ done
 wait $job
 status=$?
 for p in $pids; do
-  [ $status -eq 0 ] || killtree $p
   wait $p || { echo "expand.sh: a process that joined failed"; [ $status -ne 0 ] || status=1; }
 done
 exit $status

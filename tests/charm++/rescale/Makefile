@@ -508,7 +508,7 @@ endif
 	$(call expands,2,1,-destroygroup 1:1 $(EXPAND_OPTS),2)
 	$(call expands,2,1,-livegroup :1 $(EXPAND_OPTS),2,REFUSED=1)
 	$(call expands,2,1,-latehandler :1 $(EXPAND_OPTS),2,REFUSED=1)
-	$(call expandaborts,4,1,-stalemap :1 $(EXPAND_OPTS),array map CountMap gives index 83 .*\[combo P26\])
+	$(call expandaborts,4,1,-stalemap :1 $(EXPAND_OPTS),PE 4 aborted: .*array map CountMap gives index 83 .*\[combo P26\])
 	$(call expands,2,1,-early :1 $(EXPAND_OPTS),3)
 	$(call expands,3,1,-objloads 2:1 $(EXPAND_OPTS),3)
 	$(call expands,1,3,:3 1$(COMMA)2$(COMMA)3 $(EXPAND_OPTS),1)

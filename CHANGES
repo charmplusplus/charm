@@ -117,7 +117,8 @@ Since beta1:
   host:port; reconverse #368, #370). Not in a program that has made
   sections (CkMulticast, CkDyn). In every build the runtime now takes the
   options +coordinator and +newcomer: a program that uses one of these
-  names for an option of its own stops at startup.
+  names for an option of its own stops at startup. An abort or a crash of
+  any process ends the whole job, also the processes started later.
   Builds with --enable-shrinkexpand fetch LCI from charmplusplus/lci, a
   fork with functions that LCI's own repository does not have yet and
   that LCI's maintainers have not reviewed; every other build keeps
