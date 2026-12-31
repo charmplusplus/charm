@@ -4605,7 +4605,9 @@ void ampiMarkAtexit()
   atexit_called = true;
 }
 
-CLINKAGE
+// Not inlined into AMPI_threadstart, which calls it after main has returned,
+// for the reason given at getAmpiParent.
+CLINKAGE CMI_NOINLINE
 void AMPI_Exit(int exitCode)
 {
   // If we are not actually running AMPI code (e.g., by compiling a serial

@@ -656,14 +656,17 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# +LBDiffusionNumNbors 4: four each, step 0 ends at 1.385 against a bound
 	# of 1.038. Eight at the default (+LBDiffusionNumNbors 6), 20 elements
 	# each: four to six each and at least one with six, so the graph is not
-	# complete; step 0 ends at the bound, 1.477.
+	# complete; step 0 ends at the bound, 1.477. Eight checks step 0 only:
+	# DiffusionLB breaks ties between equal elements by their order on the
+	# process, which after a step follows the order the migrations arrived,
+	# so later steps differ between runs.
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect improve -map process -inprocess 1 -profile uniform -nonmig 0 +LBDiffusionNumNbors 3 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=4 -v least=2 -v most=2 -f nbors.awk nbors.out
 	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -steps 4 -expect improve -tol 1.6 +LBDiffusionNumNbors 4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=6 -v least=4 -v most=4 -f nbors.awk nbors.out
-	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -n 160 -steps 4 -expect improve -tol 1.4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
+	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -n 160 -steps 1 -expect improve -tol 1.4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=8 -v least=4 -v most=6 -v reach=1 -f nbors.awk nbors.out
 	rm -f nbors.out
