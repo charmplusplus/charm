@@ -3267,6 +3267,15 @@ infrastructure:
   options to point to the include and library directories used,
   respectively. (``+balancer ScotchLB``)
 
+  ScotchLB is unsupported in Charm++ 9.0. Charm++'s CI neither builds
+  nor tests it, and issue #3401 (floating-point exceptions with
+  ScotchLB) is open. ScotchLB also divides by the largest object load
+  without checking for zero, so a step in which no object has any
+  measured load gives SCOTCH undefined weights. The sources of
+  ScotchRefineLB and ScotchTopoLB are in the tree but have no build
+  target. For graph partitioning use MetisLB, which needs no external
+  library. Support for ScotchLB is planned for a later release.
+
 The following centralized greedy balancers use the CentralLB
 infrastructure as well. Each balances the load dimension that binds the
 step, as MetisLB does: host time across PEs, or, on a GPU build where
@@ -3714,12 +3723,11 @@ Metabalancer feature to automatically decide which load balancing
 strategy to invoke. A model trained on a generic representative load
 imbalance benchmark can be found in ``charm/src/ck-ldb/rf_model``.
 Metabalancer makes a decision on which load balancing strategy to
-invoke out of a subset of strategies, namely GreedyLB, RefineLB,
-HybridLB, DistributedLB, MetisLB and ScotchLB. For using the model
-based prediction in Metabalancer, Charm++ needs to be built with all
-the above load balancing strategies, including ScotchLB, which relies
-on the external graph partitioning library SCOTCH specified in Section
-:numref:`lbStrategy`.
+invoke out of a subset of strategies, namely GreedyLB, GreedyRefineLB,
+RefineLB, HybridLB, DistributedLB and MetisLB, all of which are built
+by default. ScotchLB is not among them. A choice of DistributedLB or
+MetisLB currently leaves the previous strategy in place: switching to
+them is not implemented.
 
 .. _lbarray:
 
@@ -4309,51 +4317,41 @@ Seed load balancing involves the movement of object creation messages,
 or "seeds", to create a balance of work across a set of processors. This
 seed load balancing scheme is used to balance chares at creation time.
 After the chare constructor is executed on a processor, the seed
-balancer does not migrate it. Depending on the movement strategy,
-several seed load balancers are available now. Examples can be found
+balancer does not migrate it. Examples can be found in
 ``examples/charm++/NQueen``.
 
-#. | *random*
+Charm++ on reconverse is built with one seed balancer:
+
+#. | *neighborhood* (the default)
+   | Each PE keeps the seeds it creates in its own queue and exchanges load
+     information with a few neighbors: some PEs of its own process, and PEs
+     chosen by a random regular graph over all PEs. The load of a PE is the
+     number of its waiting seeds and messages. A PE whose load is above the
+     level that it and its neighbors would reach with their seeds spread
+     evenly sends seeds to the neighbors below that level, first within its
+     own process. A chare created alone usually stays on the PE that created
+     it, unless messages are waiting there. Chares created with a priority are
+     placed at random instead, in queues that keep priorities. A PE runs its other
+     chares newest first, also with FIFO queueing.
+
+#. | *rand*
    | A strategy that places seeds randomly when they are created and
-     does no movement of seeds thereafter. This is used as the default
-     seed load balancer.
+     does no movement of seeds thereafter.
 
-#. | *neighbor*
-   | A strategy which imposes a virtual topology on the processors, load
-     exchange happens among neighbors only. The overloaded processors
-     initiate the load balancing and send work to its neighbors when it
-     becomes overloaded. The default topology is mesh2D, one can use
-     command line option to choose other topology such as ring, mesh3D
-     and dense graph.
+The neighbor, spray and workstealing strategies of classic Charm++ (8.x)
+are not available on reconverse.
 
-#. | *spray*
-   | A strategy which imposes a spanning tree organization on the
-     processors, results in communication via global reduction among all
-     processors to compute global average load via periodic reduction.
-     It uses averaging of loads to determine how seeds should be
-     distributed.
+**Choosing the seed balancer**
 
-#. | *workstealing*
-   | A strategy that the idle processor requests a random processor and
-     steal chares.
-
-Other strategies can also be explored by following the simple API of the
-seed load balancer.
-
-**Compile and run time options for seed load balancers**
-
-To choose a seed load balancer other than the default *rand* strategy,
-use link time command line option **-balance foo**.
-
-When using neighbor seed load balancer, one can also specify the virtual
-topology at runtime. Use **+LBTopo topo**, where *topo* can be one of:
-(a) ring, (b) mesh2d, (c) mesh3d and (d) graph.
-
-To write a seed load balancer, name your file as *cldb.foo.c*, where
-*foo* is the strategy name. Compile it in the form of library under
-charm/lib, named as *libcldb-foo.a*, where *foo* is the strategy name
-used above. Now one can use **-balance foo** as compile time option to
-**charmc** to link with the *foo* seed load balancer.
+The seed balancer is chosen when Charm++ (and reconverse) is built, not when
+a program is linked: build with
+``--with-cmake-args=-DRECONVERSE_SEED_LB=rand`` for random placement. The
+link time option **-balance** is ignored, with a warning. The design and the
+run time options of the neighborhood balancer (``+cldC``,
+``+cldStatusPeriod``, ``+cldSeedStats`` and others) are described in
+reconverse's ``doc/internals/seed-balancing.md``. A new strategy is a file
+``src/cldb.<name>.cpp`` in reconverse, chosen with
+``-DRECONVERSE_SEED_LB=<name>``.
 
 Global Location Update
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -12971,7 +12969,10 @@ call abort with an error message, since running Charm++ on a subset of
 the ranks is not supported. ``CharmLibInit`` checks that Charm++ and MPI
 number the processes the same way and aborts otherwise. Arguments ``argc`` and ``argv`` should
 contain the information required by Charm++ such as the load balancing
-strategy, etc.
+strategy, etc. When ``CharmLibInit`` returns, ``argv`` no longer holds the
+options that Converse and Charm++ consumed, but ``argc`` is not updated: a
+program that reads its own arguments afterwards counts them with
+``CmiGetArgc(argv)``.
 
 During initialization, control is transferred from MPI to the
 Charm++ RTS on the MPI ranks that made the call. Along with basic setup,
@@ -13285,6 +13286,11 @@ two functions one after another.
 
 **void CharmBeginInit(int argc, char **argv)**
 **void CharmFinishInit()**
+
+When ``CharmBeginInit`` (or ``CharmInit``) returns, ``argv`` no longer holds
+the options that Converse and Charm++ consumed, but ``argc`` is not updated:
+a program that reads its own arguments afterwards counts them with
+``CmiGetArgc(argv)``, as ``hello_user.cpp`` does.
 
 A small example of user driven interoperation can be found in
 ``examples/charm++/user-driven-interop``.
@@ -16211,15 +16217,9 @@ The following command-line options are available to users of charmc:
    -  f90charm if your program includes f90 Charm interface.
 
 ``-balance`` *seed load-balance-strategy*:
-   When linking any Converse program (including any Charm++ or sdag
-   program), one must include a seed load-balancing library. There are
-   currently three to choose from: ``rand``, ``test``, and ``neighbor``
-   are supported. Default is ``-balance rand``.
-
-   When linking with ``neighbor`` seed load balancer, one can also
-   specify a virtual topology for constructing neighbors during run-time
-   using ``+LBTopo topo``, where *topo* can be one of (a) ring, (b)
-   mesh2d, (c) mesh3d and (d) graph. The default is mesh2d.
+   Ignored on reconverse, with a warning. The seed balancer is chosen when
+   Charm++ is built: ``neighborhood`` by default, or ``rand`` with
+   ``--with-cmake-args=-DRECONVERSE_SEED_LB=rand`` (see :ref:`seedlb`).
 
 ``-tracemode`` *tracing-mode*:
    Selects the desired degree of tracing for Charm++ programs. See the
