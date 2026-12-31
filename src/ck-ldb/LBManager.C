@@ -1861,6 +1861,11 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
              "[combo P26]: give it a migration constructor and a pup routine", why);
     return buf;
   }
+  // A new process registers its classes at start-up only.
+  if (joining > 0 && _registeredLate() > 0)
+    return "the request adds PEs, and the program registered classes after start-up (CkDyn late "
+           "registration), which a new process does not have [combo P84]: register every class "
+           "at start-up";
   // +rescale_test_evacuate only empties the PEs.
   if ((kept < CkNumPes() || joining > 0) && !_lb_args.rescaleTestEvacuate())
   {
