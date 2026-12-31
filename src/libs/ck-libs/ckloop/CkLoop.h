@@ -7,6 +7,9 @@
 #include "charm++.h"
 #include "CkLoopAPI.h"
 #include <atomic>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #define USE_TREE_BROADCAST_THRESHOLD 8
 #define TREE_BCAST_BRANCH (4)
 
@@ -21,7 +24,31 @@
  * */
 #define USE_CONVERSE_NOTIFICATION 1
 
- CmiNodeLock loop_info_inited_lock;
+/* Short critical sections only (check inited, take a chunk index, publish a new loop): a spin lock,
+ * one per CurLoopInfo. CmiNodeLock is a blocking pthread mutex in SMP/multicore builds; with all ranks
+ * of a node notified for each loop, contended helpers slept in futex, which costs hundreds of
+ * microseconds per call on some systems (Grace: 0.3-0.5 ms, a third of the step time in slab PME with
+ * 72 PEs). */
+struct CkLoopSpinLock {
+  std::atomic<int> f{0};
+  void lock() {
+    while (f.exchange(1, std::memory_order_acquire))
+      while (f.load(std::memory_order_relaxed)) {
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+        asm volatile("yield" ::: "memory");
+#elif defined(__powerpc__) || defined(__ppc__)
+        asm volatile("or 27,27,27" ::: "memory");
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+        _mm_pause();
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+        __yield();
+#endif
+      }
+  }
+  void unlock() { f.store(0, std::memory_order_release); }
+};
 
 #if CMK_TRACE_ENABLED
 CpvDeclare(envelope*, dummyEnv);
@@ -35,7 +62,7 @@ class CurLoopInfo {
 private:
     float staticFraction;
     std::atomic<int> curChunkIdx;
-    int numChunks;
+    std::atomic<int> numChunks; // stealWork and isFree read it without the lock
     int chunkSize;
     REDUCTION_TYPE type; // only used in hybrid mode
     HelperFn fnPtr;
@@ -52,6 +79,12 @@ private:
     //a tag to indicate whether the task for this new loop has been inited
     //this tag is needed to prevent other helpers to run the old task
     std::atomic<int> inited;
+    // Protects the fields set() writes against a helper of the previous loop of this record (see set()).
+    // No state is shared between records, so each has its own lock. It sits on a cache line of its own,
+    // so that helpers waiting for it do not slow down the updates of curChunkIdx and finishFlag.
+    char lockPadBefore_[CMI_CACHE_LINE_SIZE];
+    CkLoopSpinLock lock_;
+    char lockPadAfter_[CMI_CACHE_LINE_SIZE - sizeof(CkLoopSpinLock)];
 
     // For Hybrid mode:
     std::atomic<int> numStaticRegionsCompleted{0};
@@ -80,8 +113,8 @@ public:
       * task info as it is trying to execute the old loop task!
       * In reality for user cases, this case happens very rarely!! -Chao Mei
       */
-        CmiLock(loop_info_inited_lock);
-        numChunks = nc;
+        lock_.lock();
+        numChunks.store(nc, std::memory_order_relaxed);
         fnPtr = f;
         lowerIndex = lIdx;
         upperIndex = uIdx;
@@ -91,7 +124,7 @@ public:
         finishFlag = 0;
         //needs to be set last
         inited = 1;
-        CmiUnlock(loop_info_inited_lock);
+        lock_.unlock();
     }
 
     void setReductionType(REDUCTION_TYPE p) {
@@ -144,12 +177,12 @@ public:
 
     void waitLoopDone(int sync) {
         //while(!__sync_bool_compare_and_swap(&finishFlag, numChunks, 0));
-        if (sync) while (finishFlag.load(std::memory_order_relaxed)!=numChunks);
+        if (sync) while (finishFlag.load(std::memory_order_relaxed)!=numChunks.load(std::memory_order_relaxed));
         std::atomic_thread_fence(std::memory_order_acquire);
        //finishFlag = 0;
-        CmiLock(loop_info_inited_lock);
+        lock_.lock();
         inited = 0;
-        CmiUnlock(loop_info_inited_lock);
+        lock_.unlock();
     }
 
     void waitLoopDoneHybrid(int sync) {
@@ -162,9 +195,9 @@ public:
             // count++; if ((count % 100000) == 0);
             // printf("DEBUG: nsrc= %d \t ndcf = %d \t ndcc = %d \n" , (int) numStaticRegionsCompleted, (int) numDynamicChunksFired, (int) numDynamicChunksCompleted);
         };
-        CmiLock(loop_info_inited_lock);
+        lock_.lock();
         inited = 0;
-        CmiUnlock(loop_info_inited_lock);
+        lock_.unlock();
     }
 
     int getNextChunkIdx() {
@@ -177,7 +210,7 @@ public:
     }
 
     int isFree() {
-      int fin = finishFlag.load(std::memory_order_acquire) == numChunks;
+      int fin = finishFlag.load(std::memory_order_acquire) == numChunks.load(std::memory_order_relaxed);
       return fin;
     }
 
@@ -248,7 +281,6 @@ public:
       for (i = 0; i < CkMyNodeSize(); i++)
         CmiFree(CpvAccessOther(dummyEnv,i));
 #endif
-      CmiDestroyLock(loop_info_inited_lock);
         delete [] helperPtr;
     }
 

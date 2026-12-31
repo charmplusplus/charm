@@ -7884,9 +7884,7 @@ creates a group or an array:
 Without it, the PEs disagree about where elements are after PEs were added.
 A PE that joins compares the answers of its maps with those of PE 0, for up
 to 64 indices spread over the bounds of each array (its size, or what
-``setBounds`` gives), and aborts when one differs. The message is in the output
-of that new process. The abort does not end the job, whose other processes then
-wait for the new one: stop the job by hand. So a map can be asked for
+``setBounds`` gives), and aborts the job when one differs. So a map can be asked for
 any index within the bounds, also one whose element was never created. Not
 compared are a map that no array uses yet, and a map used only by arrays
 without bounds. Create such a map after the rescale if it has no
@@ -15419,15 +15417,21 @@ processes that wait. A request whose target is the number of PEs kept plus
   stay (section :numref:`array map`): its ``pup`` runs on the new PE only.
   Without the override the PEs can disagree about where elements are, and
   messages are lost. A PE that joins compares some indices of each array
-  and aborts when it finds a difference.
+  and aborts the job when it finds a difference.
 - A process that joins must be built from the same Charm++ commit, with the
   same build options, as the same program: one that differs aborts when it
-  receives the readonlies, with a message that names the difference. A
+  receives the readonlies, with a message that names the difference, and
+  that abort ends the whole job (next item). A
   request that adds PEs after a CkDyn late registration is refused.
-- An abort ends only the processes that were started together. When a process
-  that joined aborts, its message is in its own output, and the job, which
-  waits for it, must be stopped by hand; when the job aborts, the processes
-  that joined must be. A script that starts them can watch both.
+- When a process aborts, is killed or crashes, the whole job ends: the processes
+  that were started with it as in any job, and all others through the
+  coordinator. The message of an abort in process 0 or in a process that joined is
+  also in the output of the others; of an abort elsewhere, only in the output
+  of the processes started together. If the coordinator has ended, only the
+  processes that were started together end, and the others must be stopped by
+  hand. If the host of a process loses its power or its network, the
+  coordinator does not notice, and the processes of the other launches must be
+  stopped by hand too.
 - It gets array elements at once: after the step that carries the request,
   when the new PEs are there, another balancing step runs before the
   elements receive ``ResumeFromSync``. It uses the loads measured before
@@ -15453,8 +15457,7 @@ processes that wait. A request whose target is the number of PEs kept plus
   environment. Do not put it on a command line, which other users can see.
 - The processes that a request takes in must be waiting when it is made.
   If one has gone when the rescale point is reached, the request is
-  postponed. If one ends after that, while the PEs change, the job aborts
-  or hangs.
+  postponed. If one ends after that, while the PEs change, the job aborts.
 
 Requesting a rescale from a CCS client. A program started with
 ``++server`` (or ``++server-port N``) takes rescale requests from a

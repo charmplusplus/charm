@@ -6,6 +6,7 @@ DIRS = \
   simplearrayhello \
   cxx_standard \
   ckdyn \
+  ckloop \
   migratable_threads \
   provisioning \
   load_balancing \
