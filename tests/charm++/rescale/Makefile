@@ -476,6 +476,7 @@ ifneq ($(TESTRUN_PROCS),2)
 	$(call shrinks,4,1 1 1 $(SHRINK_OPTS),1)
 	$(call shrinks,4,2 $(SHRINK_OPTS) +LBPeerDecision +LBScatterThreshold 1,3)
 	$(call shrinks,4,-early 3 1 $(SHRINK_OPTS),2)
+	$(call shrinks,3,-pending 1 $(SHRINK_OPTS),2)
 	$(call shrinks,4,-reuse 1 $(SHRINK_OPTS),3)
 	$(call shrinks,4,-reuse 3 $(SHRINK_OPTS),3)
 	$(call shrinks,3,-section 1 $(SHRINK_OPTS),2)
@@ -629,6 +630,33 @@ endif
 
 # A rescalable run has one PE per process; test checks the refusal of two.
 smptest: all
+
+# In a GPU build (cuda or hip) all processes of a rescalable run use the first GPU:
+# such a process may see only one.
+export CUDA_VISIBLE_DEVICES = 0
+export HIP_VISIBLE_DEVICES = 0
+
+# A GPU build with --enable-shrinkexpand on a machine with a GPU; CI has none.
+gputest: shrink
+	$(call shrinks,4,3 1 $(SHRINK_OPTS),2)
+	$(call expands,3,1,1:1 $(EXPAND_OPTS),3)
+	$(call shrinks,3,-channel 1 $(SHRINK_OPTS),2)
+	$(call shrinks,3,-channel=late 1 $(SHRINK_OPTS),2)
+	$(call expands,1,1,-channel :1 $(EXPAND_OPTS),2)
+	$(call expands,2,1,-channel :1 $(EXPAND_OPTS),3)
+	rm -rf shrink.ckpt
+	$(call expands,2,1,-ckpt=shrink.ckpt :1 $(EXPAND_OPTS),3)
+	$(call shrinks,3,+restart shrink.ckpt $(SHRINK_OPTS),3)
+	rm -rf shrink.ckpt
+	$(call shrinkaborts,2,1 $(SHRINK_OPTS) +gpushm,rescalable with +gpushm is not supported yet \[combo P80\])
+	$(call shrinkaborts,2,1 $(SHRINK_OPTS) +gpupool +gpupoolalloc vmm,\[combo P82\])
+
+# As gputest, with two GPUs or more
+gputest2: export CUDA_VISIBLE_DEVICES = 0,1
+gputest2: export HIP_VISIBLE_DEVICES = 0,1
+gputest2: shrink
+	$(call shrinkaborts,2,1 $(SHRINK_OPTS),sees 2 GPUs.*\[combo P81\])
+
 
 clean:
 	rm -rf rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \

@@ -1,6 +1,10 @@
 -include ../../common.mk
 CHARMC=../../../bin/ampicxx $(OPTS) $(MOPTS)
 
+# In a GPU build a process of a rescalable run may see only one GPU.
+export CUDA_VISIBLE_DEVICES = 0
+export HIP_VISIBLE_DEVICES = 0
+
 all: rescale_refused
 
 rescale_refused: rescale_refused.C

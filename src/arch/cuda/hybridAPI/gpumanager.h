@@ -33,9 +33,10 @@
 //
 // Cached rather than recomputed: the transfer path reads it per buffer, while
 // the topology query behind it is O(PEs on the physical node). It is a
-// property of the job's node set, so anything that changes that set
-// (shrink/expand) must call hapiRefreshTopologyCache() on every PE before the
-// next device operation, and rebuild the per-host structures indexed by it.
+// property of the job's node set. A rescale changes that set and does not
+// refresh the cache: only +gpushm reads it after startup, and +rescalable
+// refuses +gpushm (P80). To lift that, call hapiRefreshTopologyCache() on every
+// PE at the rescale and rebuild the per-host structures indexed by it.
 CpvExtern(int, my_node_rank_local);
 void hapiRefreshTopologyCache();
 

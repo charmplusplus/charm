@@ -42,6 +42,7 @@ on:
       - 'src/ck-ldb/**'
       - 'src/ck-core/cklocation.*'
       - 'tests/charm*/load_balancing/**'
+      - 'tests/charm*/rescale/**'
       # ckrdma.C routes device (D2D) completions, and charmxi emits the device
       # calls on both sides (xi-Parameter.C, xi-Entry.C), so both can break the
       # device path on their own.
@@ -104,6 +105,7 @@ on:
       - 'src/ck-ldb/**'
       - 'src/ck-core/cklocation.*'
       - 'tests/charm*/load_balancing/**'
+      - 'tests/charm*/rescale/**'
       # ckrdma.C routes device (D2D) completions, and charmxi emits the device
       # calls on both sides (xi-Parameter.C, xi-Entry.C), so both can break the
       # device path on their own.
@@ -343,6 +345,11 @@ jobs:
         run: |
           make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/gputrace \
             CUDATOOLKIT_HOME=${{ matrix.cuda_home }} OPTS="-g"
+      - name: rescale test compiles
+        # The GPU part of shrink.C; running it needs a device. Not linked: this
+        # build has no CkIO or allGather library.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/rescale shrink.o OPTS="-g"
       - name: memcontract compiles
         # The memory contract's verifier and batch planner, which only a GPU
         # build compiles; running it needs a device.

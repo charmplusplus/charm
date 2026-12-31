@@ -29,6 +29,7 @@ on:
       - 'tests/charm*/cuda/**'
       - 'examples/charm*/cuda/**'
       - 'tests/charm*/load_balancing/**'
+      - 'tests/charm*/rescale/**'
       - 'tests/ampi/gpu_invoke_wr/**'
       - 'cmake/**'
       - 'CMakeLists.txt'
@@ -57,6 +58,7 @@ on:
       - 'tests/charm*/cuda/**'
       - 'examples/charm*/cuda/**'
       - 'tests/charm*/load_balancing/**'
+      - 'tests/charm*/rescale/**'
       - 'tests/ampi/gpu_invoke_wr/**'
       - 'cmake/**'
       - 'CMakeLists.txt'
@@ -206,6 +208,11 @@ jobs:
             echo "::error::libmoduleampi.a defines a cudaStream_t function on a HIP build"
             exit 1
           fi
+      - name: rescale test compiles
+        # The GPU part of shrink.C; running it needs a device. Not linked: this
+        # build has no CkIO or allGather library.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/charm++/rescale shrink.o OPTS="-g"
       - name: memcontract compiles
         # The memory contract's verifier and batch planner, which only a GPU
         # build compiles; running it needs a device.

@@ -2,6 +2,10 @@
 -include ../../../include/conv-mach-opt.mak
 CHARMC = ../../../bin/charmc $(OPTS)
 
+# In a GPU build a process of a rescalable run may see only one GPU.
+export CUDA_VISIBLE_DEVICES = 0
+export HIP_VISIBLE_DEVICES = 0
+
 .PHONY: all test smptest clean
 
 all: server client

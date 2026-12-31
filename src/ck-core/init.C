@@ -80,6 +80,7 @@ never be excluded...
 #include "converse.h"
 
 #if CMK_GPU
+#include "hapi.h"
 #include "hapi_impl.h"
 #include "ckrdmadevice.h"
 
@@ -281,6 +282,29 @@ static std::vector<envelope *> _heldExitMsgs;
 // never cleared, also not on a survivor pass; see doc/internals/rescale.md.
 CkpvStaticDeclare(bool, _inCkExit);
 bool _ckInCkExit() { return CkpvAccess(_inCkExit); }
+
+#if CMK_GPU
+// A run that can rescale: each process uses one GPU, the only one it sees,
+// without +gpushm or the vmm pool. See
+// doc/internals/rescale.md, "GPU builds".
+static void _checkRescalableGpu(char **argv) {
+  if (CmiGetArgFlag(argv, "+gpushm"))
+    CkAbort("+rescalable with +gpushm is not supported yet [combo P80]: start the program without "
+            "+gpushm\n");
+  for (int i = 1; argv[i] != nullptr && argv[i + 1] != nullptr; i++)  // hapiInit parses it
+    if (!strcmp(argv[i], "+gpupoolalloc") && !strcmp(argv[i + 1], "vmm"))
+      CkAbort("+rescalable with +gpupoolalloc vmm is not supported [combo P82]: that pool works "
+              "in a job of one process only, and processes can join this one; use the buddy pool "
+              "(the default)\n");
+  int devices = 0;
+  hapiCheck(hapiGetDeviceCount(&devices));
+  if (devices > 1)
+    CkAbort("+rescalable: process %d sees %d GPUs, and more than one is not supported yet "
+            "[combo P81]: show each process one GPU (srun --gpus-per-task=1, or "
+            "CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES set for each process)\n",
+            CkMyNode(), devices);
+}
+#endif
 
 // Asks PE 0 to start the exit sequence with the given exit code.
 static void _sendStartExit(int exitcode)
@@ -1891,6 +1915,7 @@ void _initCharm(int unused_argc, char **argv)
     }
 
 #if CMK_GPU
+  if (_ckRescalable) _checkRescalableGpu(argv);
   // Perform HAPI initialization for GPU support
   hapiInit(argv);
   //hapiStartMemoryDaemon();

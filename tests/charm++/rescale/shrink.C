@@ -181,6 +181,19 @@
  * renumbers the process (message mode checks a counter's calls against the PE
  * number it was made under): a Branch whose PE a rescale renumbered prints
  * that its callbacks ran.
+ *
+ * In a GPU build every Cell also has device memory that moves with it and is
+ * checked in every iteration and after every step.
+ *
+ * -channel (GPU build): before the first request and again after its rescale,
+ * every PE opens a device channel, the next PE puts twice into it, and the
+ * channels are destroyed. With -channel=late the first ones are destroyed only
+ * after the step that carries the request, which must be postponed.
+ *
+ * -pending: PE 0 adds a created message to the counts of quiescence detection at
+ * the end of the step that carries the first request, as a pending GPU callback
+ * does (hapiAddCallback), and a processed one in the next iteration. The rescale
+ * point must be postponed once.
  */
 #include "ckmulticast.h"
 #include "ckdyn.h"
@@ -195,6 +208,9 @@
 #include <set>
 #include <string>
 #include <vector>
+#if CMK_GPU
+#include "hapi.h"
+#endif
 
 /* readonly */ CProxy_Main mainProxy;
 /* readonly */ CProxy_Cell cells;
@@ -224,6 +240,14 @@ static const int DEMANDS = 24;
 static const int PROPS = 4;
 static const int KEPTS = 16;
 static const int REUSED = 8;   // -reuse
+// The runtime's counts for quiescence detection (-pending)
+void QdCreate(int n);
+void QdProcess(int n);
+#if CMK_GPU
+static const bool GPU_BUILD = true;
+#else
+static const bool GPU_BUILD = false;
+#endif
 static const int MORE_LATES = 3;
 static const int TWINS = 7;
 static const int HALF_IT = 1;  // the iteration of -half
@@ -359,6 +383,15 @@ public:
       }
       if (!strcmp(m->argv[i], "-early")) {
         early = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-pending")) {
+        pendingCount = true;
+        continue;
+      }
+      if (!strncmp(m->argv[i], "-channel", 8)) {
+        channel = 0;
+        channelLate = !strcmp(m->argv[i] + 8, "=late");
         continue;
       }
       if (!strcmp(m->argv[i], "-done")) {
@@ -552,6 +585,7 @@ public:
     propMap = CProxy_PropMap::ckNew();
     if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
     if (lateCharePe >= 0) branches[lateCharePe].makeLateChare();
+    if (pendingCount) branches[0].countPending();
     if (ckptLate) branches[0].checkpointLate();
     if (fixed) CProxy_Fixed::ckNew();
     keptMap = CProxy_KeptMap::ckNew();
@@ -634,6 +668,26 @@ public:
 
   void earlyArrived() { gotEarly = true; }
 
+  // -channel: 0 open and put, 1 check and destroy, 2 drop; after the rescale 3 to 5.
+  // Quiescence between any two.
+  int channel = -1, channelPuts = 0;
+  bool channelLate = false, pendingCount = false;
+  void channelPut() { channelPuts++; }
+  void channelStep() {
+    const int stage = channel++ % 3;
+    if (stage == 0) {
+      channelPuts = 0;
+      branches.openChannel();
+    } else if (stage == 1) {
+      if (channelPuts != 2 * CkNumPes())
+        CkAbort("shrink: %d puts arrived, expected %d\n", channelPuts, 2 * CkNumPes());
+      branches.destroyChannel();
+    } else {
+      branches.dropChannel();
+    }
+    CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
+  }
+
   // -reuse: 0 insert, 1 send, 2 check and destroy; after the rescale 3 insert, 4
   // send, 5 check. Quiescence between any two.
   int reuse = -1, reusedPings = 0;
@@ -697,6 +751,11 @@ public:
       for (int pe = 0; pe < CkNumPes(); pe++) latesOf[pe] += latesPerRound(pe);
       numExtras += EXTRAS * CkNumPes();
       CkStartQD(CkCallback(CkIndex_Main::inserted(), thisProxy));
+      return;
+    }
+    if (channel >= 0 && channel < (carried > 0 ? 6 : 3) &&
+        !(channelLate && channel == 1 && it < 1)) {
+      channelStep();
       return;
     }
     const bool donePending = doneCarried < (int)carried;
@@ -1033,7 +1092,9 @@ public:
       return;
     }
     if (r.outcome != CK_RESCALE_CARRIED_OUT) CkAbort("shrink: the request was not carried out\n");
-    if ((lateClient || half) && carried == 0 && r.postponements != 1)
+    // In a GPU build the acknowledgement of a Cell's device memory can postpone once more.
+    if ((lateClient || half || pendingCount || channelLate) && carried == 0 &&
+        (r.postponements < 1 || (r.postponements > 1 && !GPU_BUILD)))
       CkAbort("shrink: %d postponements, expected 1\n", r.postponements);
     if (CkNumPes() != expectPes || CkNumNodes() != expectPes)
       CkAbort("shrink: %d PEs, expected %d\n", CkNumPes(), expectPes);
@@ -1070,7 +1131,45 @@ static void sectionSumHere(void *m) {
   delete (CkReductionMsg *)m;
 }
 
+#if CMK_GPU
+// Device memory that moves with its Cell through the device pup.
+class DeviceCopy {
+  static const int N = 4096;
+  CmiInt8 *d = nullptr;
+  void alloc() { if (d == nullptr) hapiCheck(hapiMalloc((void **)&d, N * sizeof(CmiInt8))); }
+
+public:
+  ~DeviceCopy() { if (d != nullptr) hapiCheck(hapiFree(d)); }
+  void set(CmiInt8 v) {
+    alloc();
+    std::vector<CmiInt8> h(N);
+    for (int i = 0; i < N; i++) h[i] = v + i;
+    hapiCheck(hapiMemcpy(d, h.data(), N * sizeof(CmiInt8), hapiMemcpyHostToDevice));
+  }
+  void check(CmiInt8 v, int cell) const {
+    std::vector<CmiInt8> h(N);
+    hapiCheck(hapiMemcpy(h.data(), d, N * sizeof(CmiInt8), hapiMemcpyDeviceToHost));
+    for (int i = 0; i < N; i++)
+      if (h[i] != v + i)
+        CkAbort("shrink: Cell %d on PE %d: device element %d is %lld, expected %lld\n", cell,
+                CkMyPe(), i, (long long)h[i], (long long)(v + i));
+  }
+  void pup(PUP::er &p) {
+    alloc();
+    if (p.isUnpacking()) hapiCheck(hapiMemset(d, 0xA5, N * sizeof(CmiInt8)));
+    p(d, N, PUP::PUPMode::DEVICE);
+  }
+};
+#else
+struct DeviceCopy {
+  void set(CmiInt8) {}
+  void check(CmiInt8, int) const {}
+  void pup(PUP::er &) {}
+};
+#endif
+
 class Cell : public CBase_Cell {
+  DeviceCopy device;  // of v
   CmiInt8 v, got = 0;
   int it = -1, gotIt = -1;
   CkSectionInfo cookie;
@@ -1092,18 +1191,23 @@ class Cell : public CBase_Cell {
 
 public:
   Cell(bool twin_) : v(thisIndex + 1), twin(twin_) {
+    device.set(v);
     usesAtSync = !twin;
     usesAutoMeasure = false;
   }
   Cell(CkMigrateMessage *) { usesAutoMeasure = false; }
   void UserSetLBLoad() override { setObjTime(twin ? 0 : 1e-3); }
-  void pup(PUP::er &p) { p | v; p | got; p | it; p | gotIt; p | cookie; p | own; p | ownMade; p | twin; PUParray(p, ownCookies, 3); }
+  void pup(PUP::er &p) { p | v; p | got; p | it; p | gotIt; p | cookie; p | own; p | ownMade; p | twin; PUParray(p, ownCookies, 3); device.pup(p);
+    if (p.isUnpacking() && p.isCheckpoint()) device.set(v);  // a checkpoint has no device memory
+  }
 
   void step(int i, bool) {
     if (loops) checkLoops();
     if (i != it + 1) CkAbort("shrink: Cell %d: step %d after %d\n", thisIndex, i, it);
     it = i;
+    device.check(v, thisIndex);
     v = (3 * v + i + thisIndex) % 1000003;
+    device.set(v);
     thisProxy[(thisIndex + 1) % numCells].recv(i, v);
     done();
   }
@@ -1170,6 +1274,7 @@ public:
     if (twin || thisIndex % 2 == 0) reduce();
   }
   void ResumeFromSync() {
+    device.check(v, thisIndex);
     if (atResume && thisIndex % 2 == 0)
       CProxy_CkMulticastMgr(mcastId).ckLocalBranch()->contribute(
           sizeof(v), &v, CkReduction::sum_long_long, cookie);
@@ -1496,6 +1601,72 @@ public:
     made = true;
     CcdCallOnCondition(CcdSCHEDLOOP, [](void *) { CProxy_Worker::ckNew(CkMyPe()); }, nullptr);
   }
+  // -pending
+  static bool pending;
+  void countPending() {
+    LBManager::Object()->AddMigrationDoneFn([] {
+      static bool made = false;
+      if (made || LBManager::Object()->stepRescale() == 0) return;
+      made = pending = true;
+      QdCreate(1);
+    });
+  }
+  // -channel: PE p's channel, into which PE p + 1 puts
+#if CMK_GPU
+  CkChannel mine, peer;
+  CmiInt8 *in = nullptr, *out = nullptr;
+  static const int N = 1024;
+  static const size_t BYTES = N * sizeof(CmiInt8);
+  void openChannel() {
+    int dev;
+    hapiCheck(hapiGetDevice(&dev));
+    hapiCheck(hapiMalloc((void **)&in, BYTES));
+    mine = CkChannel(in, BYTES, CkMem::Device, dev,
+                     CkCallback(CkIndex_Branch::putArrived(nullptr), CkMyPe(), thisgroup));
+    PUP::sizer size;
+    size | mine;
+    std::vector<char> packed(size.size());
+    PUP::toMem p(packed.data());
+    p | mine;
+    thisProxy[(CkMyPe() + 1) % CkNumPes()].takeChannel(packed.size(), packed.data());
+  }
+  void takeChannel(int n, const char *packed) {
+    PUP::fromMem p(packed);
+    p | peer;
+    std::vector<CmiInt8> h(N);
+    for (int i = 0; i < N; i++) h[i] = 1000 * CkMyPe() + i;
+    hapiCheck(hapiMalloc((void **)&out, BYTES));
+    hapiCheck(hapiMemcpy(out, h.data(), BYTES, hapiMemcpyHostToDevice));
+    CkPut(peer, out, BYTES, CkPutOpts().tag(0));
+    CkPut(peer, out, BYTES, CkPutOpts().tag(1));  // waits for the first one's release
+  }
+  void putArrived(CkDataMsg *m) {
+    if (mine.event(m) != nullptr) {
+      const int from = (CkMyPe() + 1) % CkNumPes();
+      std::vector<CmiInt8> h(N);
+      hapiCheck(hapiMemcpy(h.data(), in, BYTES, hapiMemcpyDeviceToHost));
+      hapiCheck(hapiMemset(in, 0, BYTES));
+      for (int i = 0; i < N; i++)
+        if (h[i] != 1000 * from + i) CkAbort("shrink: PE %d: wrong put from PE %d\n", CkMyPe(), from);
+      mine.release();
+      mainProxy.channelPut();
+    }
+    delete m;
+  }
+  void destroyChannel() { mine.destroy(); }
+  void dropChannel() {
+    mine = CkChannel();
+    peer = CkChannel();
+    hapiCheck(hapiFree(in));
+    hapiCheck(hapiFree(out));
+  }
+#else
+  void openChannel() { CkAbort("shrink: -channel needs a GPU build\n"); }
+  void takeChannel(int, const char *) {}
+  void putArrived(CkDataMsg *m) { delete m; }
+  void destroyChannel() {}
+  void dropChannel() {}
+#endif
   void announced(CkDataMsg *m) {
     delete m;
     mainProxy.heard(CkMyPe(), (int)CkRescaleLeavingPes().size());
@@ -1592,6 +1763,8 @@ public:
     doneFinish();
   }
   void ping(int it) {
+    if (pending) QdProcess(1);
+    pending = false;
     const double t = CkWallTimer();
     while (startup && it == 0 && CkWallTimer() - t < 0.2) {}
     int one = 1;
@@ -1599,6 +1772,8 @@ public:
                CkCallback(CkReductionTarget(Main, branchCount), mainProxy));
   }
 };
+
+bool Branch::pending = false;
 
 class NodeBranch : public CBase_NodeBranch {
   int marked = -1;
