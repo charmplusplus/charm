@@ -103,6 +103,12 @@
  * -run: the iterations go on while the next request waits for processes to
  * join, with at most one line of output per second.
  *
+ * -stalemap, with a process that joins: CountMap does not compute the number of
+ * PEs again on the PEs that stay. The PE that joins must abort, for an index of
+ * an array of 400 without elements, whose first 80 homes are right.
+ *
+ * -resetgroup: CountMap creates a group in rescaleReset(), which must abort.
+ *
  * -early: Main sends a message to an Extra that it inserts only after the
  * second load balancing step. The first request must be postponed until then,
  * and the message must arrive.
@@ -148,6 +154,8 @@
 /* readonly */ int numCells;
 /* readonly */ bool startup;
 /* readonly */ bool loops;
+/* readonly */ bool staleMap;
+/* readonly */ bool resetGroup;
 /* readonly */ CkGroupID mcastId;
 /* readonly */ CProxySection_Cell sectionProxy;
 
@@ -159,7 +167,8 @@ static const int REUSED = 8;   // -reuse
 static const int MORE_LATES = 3;
 static const int TWINS = 7;
 static const int SLOTS = 40;  // indices of Slots
-static const int ROWS = 3, COLUMNS = 5;  // of the Grid
+static const int ROWS = 2, COLUMNS = 4;  // of the Grid
+static const int WIDE = 400;             // -stalemap: bounds of the array it is about
 static const int DONE_WORDS = 64;  // -done: the half of a Holder's region that one transfer covers
 
 static const char *stepDir = nullptr;  // PE 0: -ckptstep, -ckptlate
@@ -243,7 +252,7 @@ class Main : public CBase_Main {
   double printed = -1;     // when -run printed last
   int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1, lateCharePe = -1;
   CProxy_Worker worker;
-  CkGroupID keptMap;
+  CkGroupID keptMap, unusedMap, propMap;  // used only by the arrays made at the end
   bool quiet = false, chain = false, run = false, fixed = false, live = false, early = false, gotEarly = false, lateHandler = false;
   int kind = NO_SECTION, homePe = 0;
   int asyncCalls = 0;  // -wasasync: calls of CkLBSetAsync still to make
@@ -266,6 +275,14 @@ public:
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-latehandler")) {
         lateHandler = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-stalemap")) {
+        staleMap = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-resetgroup")) {
+        resetGroup = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-early")) {
@@ -383,9 +400,22 @@ public:
     opts.setBounds(SLOTS).setStart(CkArrayIndex1D(SLOTS)).setEnd(CkArrayIndex1D(SLOTS));  // none is created yet
     slots = CProxy_Slot::ckNew(opts);
     demands = CProxy_Demand::ckNew(DEMANDS);
+    // Arrays that stay empty, with no end, so that PE 0 asks for no home before a rescale.
+    CkArrayOptions noEnd;
+    noEnd.setBounds(ROWS, COLUMNS);
+    CProxy_Counted(CProxy_Counted::ckNew(noEnd)).doneInserting();
+    noEnd.setMap(CProxy_FastArrayMap::ckNew());
+    CProxy_Counted(CProxy_Counted::ckNew(noEnd)).doneInserting();
+    if (staleMap) {
+      CkArrayOptions wide;
+      wide.setBounds(WIDE).setMap(CProxy_CountMap::ckNew());
+      CProxy_Slot(CProxy_Slot::ckNew(wide)).doneInserting();
+    }
     CkArrayOptions counted(ROWS, COLUMNS);
     counted.setMap(CProxy_CountMap::ckNew());
     grid = CProxy_Grid::ckNew(counted);
+    unusedMap = CProxy_CountMap::ckNew();
+    propMap = CProxy_PropMap::ckNew();
     if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
     if (lateCharePe >= 0) branches[lateCharePe].makeLateChare();
     if (ckptLate) branches[0].checkpointLate();
@@ -405,7 +435,7 @@ public:
   // At -ckpt: no request is left, and no iteration is running.
   void pup(PUP::er &p) {
     p | lists; p | latesOf; p | lateNodes; p | fresh; p | requested; p | carried;
-    p | it; p | expectPes; p | made; p | numExtras; p | keptMap; p | numDemands; p | freshCounts;
+    p | it; p | expectPes; p | made; p | numExtras; p | keptMap; p | unusedMap; p | propMap; p | numDemands; p | freshCounts;
   }
 
   void writeCheckpoint() {
@@ -497,8 +527,8 @@ public:
       if (gridPings != ROWS * COLUMNS * CkNumPes())
         CkAbort("shrink: %d messages reached the Grid, expected %d\n", gridPings,
                 ROWS * COLUMNS * CkNumPes());
-      if (numProps != PROPS * CkNumPes())
-        CkAbort("shrink: %d Props, expected %d\n", numProps, PROPS * CkNumPes());
+      if (numProps != PROPS * CkNumPes() + 1)
+        CkAbort("shrink: %d Props, expected %d\n", numProps, PROPS * CkNumPes() + 1);
       passed();
       return;
     }
@@ -535,7 +565,7 @@ public:
         return;
       }
       quiet = true;
-      waiting = 4;
+      waiting = 5;
       slots.count();
       extras.count();
       grid.count();
@@ -544,13 +574,16 @@ public:
       branches.pingLate();
       branches.pingGrid();
       thisProxy.pingLateNodes();
-      // Created now, with PropMap: every PE has speed 1, so gets PROPS elements.
-      CkArrayOptions opts(PROPS * CkNumPes());
-      opts.setMap(CProxy_PropMap::ckNew());
+      // Every PE has speed 1, so gets PROPS elements, and one of them one more.
+      CkArrayOptions opts(PROPS * CkNumPes() + 1);
+      opts.setMap(propMap);
       CProxy_Prop::ckNew(opts);
       CkArrayOptions kept(KEPTS);
       kept.setMap(keptMap);
       CProxy_Kept::ckNew(kept);
+      CkArrayOptions counted(ROWS, COLUMNS);
+      counted.setMap(unusedMap);
+      CProxy_Counted::ckNew(counted);
       CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
       return;
     }
@@ -743,6 +776,11 @@ public:
     if (n != KEPTS) CkAbort("shrink: %d Kepts, expected %d\n", n, KEPTS);
     waiting--;
   }
+  void countedCount(int n, int *made) {
+    for (int i = 0; i < n; i++)
+      if (made[i] != 1) CkAbort("shrink: Counted %d was created %d times\n", i, made[i]);
+    waiting--;
+  }
   void workerAnswered(int pe) {
     if (pe != workerPe) CkAbort("shrink: the Worker is on PE %d, expected %d\n", pe, workerPe);
     part();
@@ -913,7 +951,7 @@ public:
   }
 };
 
-// Keeps the number of PEs in a member, and computes it again as the manual says.
+// Blocks. Keeps the number of PEs in a member, and computes it again as the manual says.
 class CountMap : public CBase_CountMap {
   int pes = CkNumPes();
 
@@ -921,9 +959,13 @@ public:
   CountMap() {}
   CountMap(CkMigrateMessage *m) : CBase_CountMap(m) {}
   int procNum(int, const CkArrayIndex &idx) override {
-    return (idx.data()[0] * COLUMNS + idx.data()[1]) % pes;
+    if (idx.dimension == 1) return idx.data()[0] * pes / WIDE;
+    return (idx.data()[0] * COLUMNS + idx.data()[1]) * pes / (ROWS * COLUMNS);
   }
-  void rescaleReset() override { pes = CkNumPes(); }
+  void rescaleReset() override {
+    if (!staleMap) pes = CkNumPes();
+    if (resetGroup) CProxy_KeptMap::ckNew();
+  }
   void pup(PUP::er &p) override {
     CBase_CountMap::pup(p);
     if (p.isUnpacking()) pes = CkNumPes();
@@ -959,6 +1001,17 @@ public:
                CkCallback(CkReductionTarget(Main, keptCount), mainProxy));
   }
   Kept(CkMigrateMessage *) {}
+};
+
+class Counted : public CBase_Counted {
+public:
+  Counted() {
+    int made[ROWS * COLUMNS] = {};
+    made[thisIndex.x * COLUMNS + thisIndex.y] = 1;
+    contribute(sizeof(made), made, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, countedCount), mainProxy));
+  }
+  Counted(CkMigrateMessage *) {}
 };
 
 class Mapped : public CBase_Mapped {
@@ -1002,7 +1055,8 @@ public:
 class Prop : public CBase_Prop {
 public:
   Prop() {
-    if (thisIndex / PROPS != CkMyPe())
+    const int at = thisIndex - PROPS * CkMyPe();
+    if (at < 0 || at > PROPS)
       CkAbort("shrink: Prop %d was created on PE %d\n", thisIndex, CkMyPe());
     mainProxy.propMade();
   }

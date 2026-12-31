@@ -6,6 +6,7 @@ mainmodule lbrescale {
   readonly int numCells;
   readonly int oneAtSync;
   readonly int asyncJoin;
+  readonly int fixedLoads;
   readonly std::vector<int> pinnedCells;
   readonly int readyLatePe;
   readonly int zcPup;

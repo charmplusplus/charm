@@ -3267,6 +3267,15 @@ infrastructure:
   options to point to the include and library directories used,
   respectively. (``+balancer ScotchLB``)
 
+  ScotchLB is unsupported in Charm++ 9.0. Charm++'s CI neither builds
+  nor tests it, and issue #3401 (floating-point exceptions with
+  ScotchLB) is open. ScotchLB also divides by the largest object load
+  without checking for zero, so a step in which no object has any
+  measured load gives SCOTCH undefined weights. The sources of
+  ScotchRefineLB and ScotchTopoLB are in the tree but have no build
+  target. For graph partitioning use MetisLB, which needs no external
+  library. Support for ScotchLB is planned for a later release.
+
 The following centralized greedy balancers use the CentralLB
 infrastructure as well. Each balances the load dimension that binds the
 step, as MetisLB does: host time across PEs, or, on a GPU build where
@@ -3714,12 +3723,11 @@ Metabalancer feature to automatically decide which load balancing
 strategy to invoke. A model trained on a generic representative load
 imbalance benchmark can be found in ``charm/src/ck-ldb/rf_model``.
 Metabalancer makes a decision on which load balancing strategy to
-invoke out of a subset of strategies, namely GreedyLB, RefineLB,
-HybridLB, DistributedLB, MetisLB and ScotchLB. For using the model
-based prediction in Metabalancer, Charm++ needs to be built with all
-the above load balancing strategies, including ScotchLB, which relies
-on the external graph partitioning library SCOTCH specified in Section
-:numref:`lbStrategy`.
+invoke out of a subset of strategies, namely GreedyLB, GreedyRefineLB,
+RefineLB, HybridLB, DistributedLB and MetisLB, all of which are built
+by default. ScotchLB is not among them. A choice of DistributedLB or
+MetisLB currently leaves the previous strategy in place: switching to
+them is not implemented.
 
 .. _lbarray:
 
@@ -7932,7 +7940,9 @@ procNum must return the same PE for an index on every PE. A map that calls
 PEs, needs nothing more when the program is rescaled (section
 :numref:`sec:shrinkexpand`). A map that keeps the number in a member, or a table
 computed from it, must compute it again in ``rescaleReset()``, which the
-runtime calls on every PE that stays, once for each array that uses the map:
+runtime calls on every PE that stays, also for a map that no array uses yet.
+``rescaleReset()`` computes only the map's own data; the job aborts if it
+creates a group or an array:
 
 .. code-block:: c++
 
@@ -7951,9 +7961,16 @@ runtime calls on every PE that stays, once for each array that uses the map:
       }
     };
 
-It is not called for a map that no array uses yet, so create such a map
-after the rescale. If the number of PEs changed in between, an array created
-with the old map gets some elements twice or not at all, without an error.
+Without it, the PEs disagree about where elements are after PEs were added.
+A PE that joins compares the answers of its maps with those of PE 0, for up
+to 64 indices spread over the bounds of each array (its size, or what
+``setBounds`` gives), and aborts when one differs. The message is in the output
+of that new process. The abort does not end the job, whose other processes then
+wait for the new one: stop the job by hand. So a map can be asked for
+any index within the bounds, also one whose element was never created. Not
+compared are a map that no array uses yet, and a map used only by arrays
+without bounds. Create such a map after the rescale if it has no
+``rescaleReset()``.
 
 Once you’ve instantiated a custom map object, you can use it to control
 the location of a new array’s elements using the setMap method of the
@@ -15605,7 +15622,12 @@ processes that wait. A request whose target is the number of PEs kept plus
   from it, overrides ``rescaleReset()`` to compute it again on the PEs that
   stay (section :numref:`array map`): its ``pup`` runs on the new PE only.
   Without the override the PEs can disagree about where elements are, and
-  messages are lost without an error.
+  messages are lost. A PE that joins compares some indices of each array
+  and aborts when it finds a difference.
+- An abort ends only the processes that were started together. When a process
+  that joined aborts, its message is in its own output, and the job, which
+  waits for it, must be stopped by hand; when the job aborts, the processes
+  that joined must be. A script that starts them can watch both.
 - It gets array elements at once: after the step that carries the request,
   when the new PEs are there, another balancing step runs before the
   elements receive ``ResumeFromSync``. It uses the loads measured before
