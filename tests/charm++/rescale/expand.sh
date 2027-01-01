@@ -5,7 +5,9 @@
 # set, the joining processes get it instead of <args>. A process that aborts ends the
 # whole job; a joining one that the job refuses is waited for in vain, so this script
 # ends the job then. With REFUSED=1 the job must end without
-# taking them in.
+# taking them in. FOREIGN is an assignment to the environment that makes a process
+# that of another program: one is started with it before the others, must be refused
+# for that with status 1, and the job goes on.
 procs=$1 joining=$2
 shift 2
 run=${TESTRUN:-../../../bin/testrun}
@@ -48,6 +50,13 @@ endsoon() {
 
 TESTRUN_PROCS=$procs $run "$@" +p$procs +rescalable $at &
 job=$!
+if [ -n "$FOREIGN" ]; then
+  env "$FOREIGN" TESTRUN_PROCS=1 $run $joinargs +p1 +rescalable $at +newcomer > "$dir/foreign" 2>&1
+  rc=$?
+  cat "$dir/foreign"
+  { [ $rc -eq 1 ] && grep -q "this process did not join: it has .program with" "$dir/foreign"; } ||
+    { echo "expand.sh: the process of another program was not refused (exit $rc)"; killtree $job; exit 1; }
+fi
 pids=
 i=0
 while [ $i -lt $joining ]; do
@@ -55,7 +64,7 @@ while [ $i -lt $joining ]; do
     TESTRUN_PROCS=1 $run $joinargs +p1 +rescalable $at +newcomer > "$dir/join$i" 2>&1
     rc=$?
     cat "$dir/join$i"
-    # a process that the job refuses exits with status 0
+    # a process that waits when the job ends exits with status 0
     if [ -n "$REFUSED" ]; then
       grep -q "this process did not join: the job has ended" "$dir/join$i" || rc=1
     else

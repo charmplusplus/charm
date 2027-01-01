@@ -34,6 +34,8 @@ Changes on the 'recharm' branch for the release after 9.0.
   arguments and options, which it gets from charm_coordinator, not with
   those of its own command line. Only +pe, +p, +ppn and +pemap are its
   own. In a run with +record or +replay a rescale request is refused.
+  A process of another program or Charm++ build is refused before it
+  joins, and the job goes on.
 
 - Singleton chares (chares created with ckNew) have permanent 64-bit ids, as
   array elements do. The id is in the CkChareID's objPtr and is never reused;
@@ -76,9 +78,8 @@ Since beta1:
   #4449).
 
 - Incompatible: a checkpoint restarts only with the same Charm++ commit,
-  build options and program that wrote it, and a process joins a rescale
-  only under the same condition; otherwise the restart or the process
-  aborts with a message that names the difference. Checkpoints written by
+  build options and program that wrote it; otherwise the restart aborts
+  with a message that names the difference. Checkpoints written by
   earlier 9.0 builds are refused the same way.
 
 - Incompatible: charmc compiles C++ as C++17, not C++11, and the Charm++

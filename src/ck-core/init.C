@@ -362,6 +362,7 @@ void _registerCommandLineOpt(const char* opt) {
 
 extern bool _roZcSizesLast;  // ckrdma.C
 extern bool _ckptTestOtherBuild;  // ckcheckpoint.C
+std::string _ckBuildIdentity();   // ckcheckpoint.C
 
 // +objid_expand, parsed by rank 0 and read by every PE after the node barrier
 static int _objidExpandFactor = 8;
@@ -1807,6 +1808,7 @@ void _initCharm(int unused_argc, char **argv)
 #endif
 	_registerDone();
 	CmiNodeAllBarrier();
+	if (_ckRescalable && CkMyRank() == 0) CmiRescaleSetIdentity(_ckBuildIdentity().c_str());
 
 	CkpvAccess(_myStats) = new Stats();
 

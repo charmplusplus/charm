@@ -582,6 +582,8 @@ endif
 	@rm -rf giveup.ckpt
 	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
+	@# a process of another program is refused, and the job goes on
+	$(call expands,2,1,:1 $(EXPAND_OPTS),3,FOREIGN=SHRINK_OTHER=1)
 	@# singleton chares: PEs join, one with the number of a PE that left; an
 	@# initproc routine that makes a chare aborts the job at startup (P86), so
 	@# no process joins (one started with it would wait for the job)
@@ -606,6 +608,7 @@ endif
 	$(call expands,2,1,-destroygroup 1:1 $(EXPAND_OPTS),2)
 	$(call expands,2,1,-livegroup :1 $(EXPAND_OPTS),2,REFUSED=1)
 	$(call expands,2,1,-latehandler :1 $(EXPAND_OPTS),2,REFUSED=1)
+	$(call expands,2,1,-mainreducer :1 $(EXPAND_OPTS),2,REFUSED=1)
 	$(call expandaborts,4,1,-stalemap :1 $(EXPAND_OPTS),^Reason: PE 4 aborted: .*array map CountMap gives index 83 .*\[combo P26\])
 	$(call expands,2,1,-early :1 $(EXPAND_OPTS),3)
 	$(call expands,2,1,-done :1 $(EXPAND_OPTS) +region_messages,3,,$(DONE_JOINED))
