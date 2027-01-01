@@ -160,14 +160,16 @@ public:
     static const char *phaseName[4] = {"when INLINE", "when LATE", "twin INLINE", "twin LATE"};
     // perRound: the phase's mean growth per round (printed only); minRound: that
     // of its cleaning period that grew least, which every check uses, because
-    // one-time growth lands in whichever phase runs first
+    // one-time growth lands in whichever phase runs first; a period that shrank
+    // (a structure freed) counts as 0
     double perRound[4], minRound[4];
     for (int p = 0; p < 4; p++) {
       perRound[p] = ((double)mark[p].back() - (double)mark[p].front()) / (leakRounds - kWarmRounds);
-      minRound[p] = perRound[p];
+      minRound[p] = std::max(0.0, perRound[p]);
       for (size_t k = 1; k < mark[p].size(); k++)
         minRound[p] = std::min(
-            minRound[p], ((double)mark[p][k] - (double)mark[p][k - 1]) / kCleaningPeriod);
+            minRound[p],
+            std::max(0.0, ((double)mark[p][k] - (double)mark[p][k - 1]) / kCleaningPeriod));
     }
     // Deliveries in this process per round.
     const int deliveries = kElemsPerPe * CkMyNodeSize();
