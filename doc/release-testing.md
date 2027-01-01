@@ -115,6 +115,44 @@ puts go through a staging buffer) 25 times in each of four layouts, with
 The `-N 1` keeps the first three layouts on one node when all four run in one
 two-node allocation; without it, Slurm places the two tasks on different nodes.
 
+Also in the one-process layout, run `chantest -a +pe 2 +randomized_msgq` 100
+times, each with its own `+randomized_seed <N>` (record the seeds): the random
+order reaches interleavings of migrations, closings and resolves that the
+plain order seldom does. Before the fix of a migrated sender's untaken direct
+put, 3 of 100 such runs failed with `wrong at index` (put 4's buffer holding a
+later put's data). In the first two layouts also run `chantest +pe 2` with
+`-H`, `-B`, `-Z`, `-Y` and `-K` three times each (in the first, also `-G`,
+which needs one process; `-G` has a staged put's DONE reach the sender
+before the previous put's credit, with a put queued in between that the credit
+must not issue), and in the last two `-Z` and
+`-Z -m 2` (a zero-byte put read by the receiver): these order every step and
+reach the untaken-put cases without the random order. In the first two
+layouts also run `chantest +pe 2 -W` (a sender replaces its idle copy with
+another channel and puts through it; it must pass) and `make test-abort` (on
+Delta with `TESTRUN_LAUNCHER="srun --mpi=pmix -N 1 --gres=gpu:2"`, and again
+with `TESTRUN_PROCS=2` added), whose `-R` (a channel
+sent again and assigned over a sender's copy that has put) and `-D` (a
+sender's copy assigned over with a put not done) must abort with the messages
+of `ABORT_R` and `ABORT_D` in chantest's Makefile; `-n` and `-o` are counted as
+skipped with two processes.
+
+Then `make` in `tests/charm++/cuda/chanattach` of the build directory and run
+`chanattach +pe 6` with `-variant 0` to `5` three times each in
+three processes on one node (`srun -N 1 -n 3 --gres=gpu:2`): a sender attaches
+while its request waits on a spinning PE and then calls `migrateMe`, and the
+migration must wait for the answer (cell M132 migrateMeCkChannel). Variant 2
+attaches from `ckJustMigrated`; in variant 3 the answer is the news of the
+receiver's destroy; in variants 4 and 5 the sender's copy is replaced, or its
+element deleted, in a staged put's done callback while the put's lookup is
+out. Every run must print `[chanattach] PASS`; a run that
+prints "did not reach the case" tested nothing: record it and run again.
+
+Then `make` in `tests/charm++/cuda/chanrestart` and, in the first two layouts,
+run `chanrestart +pe 2` and then `chanrestart +pe 2 +restart chanrestart.log`
+three times each: the second run constructs the channel again after the
+restart and the sender assigns it over its restored copy, as the manual says
+to do. The second run must print `[chanrestart] PASS`.
+
 Every run must print `[chantest] PASS`. Record how many runs read a staged put
 (the `staged put read` count of the `CHAN-STATS` lines); in the third layout
 the reads of staged puts are RDMA reads of a buffer registered on request. The

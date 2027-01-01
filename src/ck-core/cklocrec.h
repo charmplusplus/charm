@@ -23,7 +23,7 @@ struct CkHeldArrival {
 // The users of migration holds (CkLocRec::noteMigrationHold), named by the
 // warning about a migration that waits for them too long.
 enum class CkMigrationHoldKind : unsigned char {
-  DeviceChannel = 1,  // ckdevicechannel.C: puts, reads and closings in flight
+  DeviceChannel = 1,  // ckdevicechannel.C: puts, reads, closings and resolve requests in flight
   RegionWork = 2,     // ckpersistent.C: region and counter work at a step
   PostTransfer = 4,   // ckrdma.C: a zero-copy post message's transfer
 };
@@ -89,8 +89,9 @@ public:
 
   // Migration holds: work that keeps this element in place, such as a
   // CkChannel's puts whose sources the runtime has not finished reading,
-  // reads into its receive buffers, and closings of its channels that their
-  // senders have not acknowledged (ckdevicechannel.C). CkLocMgr::emigrate
+  // reads into its receive buffers, closings of its channels that their
+  // senders have not acknowledged, and a sender's resolve requests not yet
+  // answered (ckdevicechannel.C). CkLocMgr::emigrate
   // defers a migration while migrationHolds is nonzero (pendingMigrateTo),
   // and the migration is driven again when it returns to zero.
   // The one-byte fields are grouped after the ints, so they share one slot.

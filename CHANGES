@@ -344,6 +344,16 @@ Since beta1:
   Under +gpumap none, HAPI uses the device the program selected on each
   PE for completion flags, not device 0; a callback whose event cannot
   be recorded aborts instead of running before its work ends (#4559).
+  CkChannel no longer writes a put over one the receiver has not taken
+  yet, with no error reported: after the sending element migrates, or
+  when a release credit is handled after a later staged put's DONE. A
+  sender no longer waits forever after an untaken zero-byte put, or
+  after it migrates right after attach() or a staged put: a sending
+  element now stays in place until its lookups are answered, also when
+  it attaches or puts in ckJustMigrated. A channel sent again to a
+  sender that has put through it or is still looking the receiver up,
+  and a sender's copy assigned over or destroyed before its puts are
+  done, now abort with a message instead (#4726).
   Under +gpumap block, a process with two or more devices drives that
   many distinct devices (with 2 processes on a host with 4 GPUs, each
   drove one), and each device of a process has one representative PE

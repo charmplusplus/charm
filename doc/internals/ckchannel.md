@@ -144,8 +144,10 @@ The receiver passes the message to `event()`, which records the put (`last`,
 `have_last`, `busy`, `taken_seq`) and returns it. `release()` credits the
 current sender, if one is resolved: a `DeviceChannelCredit` message carrying
 the put's seq and the epoch of the resolution, or an increment of a
-shared-memory credit slot. The copy's `onCredit` adds the credit and issues a
-put queued behind it. A put made with no credit is queued in `pending`, one
+shared-memory credit slot. The copy's `onCredit` adds the credit and, if the
+count is then positive, issues a put queued behind it: the count can be -1 for
+a while, when a staged put's DONE is handled before the previous put's credit
+(the two messages are not ordered), and the buffer then still holds that put. A put made with no credit is queued in `pending`, one
 deep; a second one aborts (`a put is already queued behind the credit`).
 
 ### Shared memory between processes on one host
@@ -221,8 +223,8 @@ owner's credits, DONEs and resolutions reach the copy in any order.
 
 `DeviceChannelResolved` carries `free` (the buffer is not busy) and
 `taken_seq`: the last of this sender's puts in the buffer at the reply (taken
-by `event()`, or read and not yet taken, or landed before the pack, from the
-closing ack). In `onResolved` the copy computes, with `acct_seq = taken_seq`:
+by `event()`, or holding the buffer untaken: read by `onPulled` or named by a
+closing ack, `landed_seq`, zero-byte puts included). In `onResolved` the copy computes, with `acct_seq = taken_seq`:
 
 - 1 if `free`, else 0, and `occupant_credit_due = !free` (the first credit of
   this resolution frees the put held at the reply);
@@ -263,6 +265,28 @@ RESOLVE event to `control`. When `control` is the element's
 delivers it wherever the owning element lives. The
 event names the sending element (location manager and id, recorded by
 `noteHolder` at the first put or attach) for the one-sender check.
+
+Every request holds the sending element in place until its answer.
+`requestResolve` takes a migration hold (`CkMigrationHoldKind::DeviceChannel`,
+`request_held`; the record is found by the holder's id, `holderRecord`, since a
+request from a staged put or a credit is sent from a Converse handler) before
+it sends the request, if the copy holds none yet, and `noteAnswered` releases
+it when every request of the copy has an answer (`unanswered` reaches 0): a
+resolution in `onResolved`, used or stale, or the destroy news of a NOACK
+closing. The copy's requests are then all handled before it can leave. A
+put's own hold does not cover its request: a staged put's ends at the
+receiver's DONE, which can come before the answer (the announce can reach the
+receiver's new PE while the request waits at its old one). Without the hold,
+an element that attached, or whose staged put was read, and that then
+migrated made a second request from its new PE; if the receiver handled the
+first one last, `replyResolve` made the copy that had left the current
+sender, so credits and closings went to a token nobody held. A copy assigned
+over or destroyed with a lookup unanswered releases the hold in `retire()`,
+and the late answer finds no copy ("Copies and `takeOver`"); a copy unpacked
+from a pup starts with no request and no hold. A request to a receiving element that
+was deleted is buffered by the location manager and never answered, so the
+sender keeps the hold (the manual's rule against messages to a deleted element
+covers it).
 
 `ckDeviceChannelControl` is `[expedited]`, and the resolve and the announce
 (`requestResolve`, `deviceChannelAnnounceReadyFn`) are sent with
@@ -332,12 +356,10 @@ The reader's DONE reaches `device_channel_done_bridge`, which finds the
 registered), frees the buffer with `CkDeviceFree`, lets the sending element
 migrate again (`noteMigrationRelease` on its record, found by location manager
 and id, so this works even if the copy is gone), and calls `onStagedDone` on
-the copy if it is still here. `issueStaged` has a branch for a staging buffer
-it cannot get (the put would wait in `pending` and be issued directly once
-resolved and credited, behind the staged ones), but `CkDeviceMalloc` never
-returns null: when no arena has room it makes a new one, and the buddy
-allocator aborts (`Failed to allocate GPU memory`) if `hapiMalloc` fails. So a
-staged put with no device memory left aborts the run.
+the copy if it is still here. `issueStaged` takes its staging buffer from
+`CkDeviceMalloc`, which never returns null: when no arena has room it makes a
+new one, and the buddy allocator aborts (`Failed to allocate GPU memory`) if
+`hapiMalloc` fails. So a staged put with no device memory left aborts the run.
 
 ## Migration
 
@@ -474,8 +496,9 @@ stops being the owner. The application's pup then carries the object.
 `CkChannel::pup` carries the endpoint, callbacks, id, generation, epoch, the
 current sender's identity, `destroyed`, the taken event (`last`, `have_last`,
 so a release after the migration finds it), the sequence numbers,
-`landed_unseen`, the announces not yet read (`pulls`) and the resolves not yet
-answered (`waiting`). On unpack the object is neither owner nor resolved and
+`landed_unseen`, the direct puts not yet credited (`direct_issued`), the
+announces not yet read (`pulls`) and the resolves not yet answered
+(`waiting`). On unpack the object is neither owner nor resolved and
 holds no token, slot, view or staged put.
 
 At the new home:
@@ -502,10 +525,28 @@ At the new home:
 (`noteMigrationHold` on `sender_rec`) for every put, released when the
 put's source is done: `onSrcDone` for a direct or pulled put, the DONE of a
 staged put. So a sending element does not migrate with a put in flight or
-unread. Its copy travels by pup and arrives unresolved with no token; the next
-put or `attach` resolves. Credits and closings still addressed to the old
-token find nobody on the old PE: a credit is dropped and counted, a closing is
-acknowledged by the handler.
+unread. A resolve request holds it too, until its answer (Resolution, above).
+The sending element is the running object, or the element the runtime is
+calling under a `CkPersistentScope` (`chanActiveRec`, through
+`CkPostCurrentObject`): `callMethodWhileHere` opens one for `ckJustMigrated`
+(and the listeners' and missed broadcasts' calls), `ckResumeFromSync` for
+`ResumeFromSync`, `callMethod` for `ckAboutToMigrate`, `ckJustRestored` and
+`ckDestroy`, and the scope is also open in the element's pup at a migration and
+in its deletion by `ckDestroyLater` or an array's destroy. `ckAboutToMigrate`
+runs after `emigrate` has checked the migration holds, so a hold taken there
+holds nothing (the manual says to make no channel call there). `put()` records
+the put's communication edge (`deviceChannelRecordSend`), but `LBDatabase::Send`
+takes the source from the running object, so a put in `ckJustMigrated` or
+`ResumeFromSync` records the edge from the PE. The sending element's copy
+travels by pup and arrives unresolved with no token; the next
+put or `attach` resolves. The copy keeps `direct_issued`: a direct put's source
+is done once its bytes are in the receiver's buffer, so the element may migrate
+before the receiver takes the put, and the reply's `taken_seq` (as of the
+receiver's last take) does not count that put. `onResolved` counts it against
+the credit (the list above); without it the copy would be granted the buffer
+and its next put written over the one not yet taken. Credits and closings
+still addressed to the old token find nobody on the old PE: a credit is
+dropped and counted, a closing is acknowledged by the handler.
 
 ### Copies and `takeOver`
 
@@ -518,6 +559,35 @@ the queries aborts (`checkLive`); its pup writes `moved_from` only. This is
 what makes `peer = param;` in an entry method work, after which the parameter
 is destroyed. Assignment first `retire()`s what the target held; for an owner
 that was not destroyed that is not a teardown (see Teardown).
+
+Two rules for a sender's copy are checked here. `operator=` aborts when the
+same channel is assigned again over a copy that has put and the source is
+behind it (`o.send_seq < send_seq`), or over a copy with a lookup out
+(`unanswered`): the copy's numbering would restart at 1 while the receiver
+counts on from its last take (a put written over one not taken, or a staged
+put never read), and the receiver could handle the old lookup after the new
+copy's and take the gone copy for its current sender. `retire()`, which
+assignment and the destructor share, aborts for a sender's copy with a put not
+done, outside the exit sequence: a direct or pulled put not done (`in_flight`)
+or a queued put (`pending`). Such a put's migration hold is released through
+the copy's token, which `retire()` erases, so the element would never migrate
+again and the put's done callback never run. A staged put does not count: its
+done callback runs when its staging copy completes, and its hold and staging
+buffer are found by element id and `(token, seq)` in `device_channel_staged`,
+not through the copy. A lookup still out does not count either: `retire()`
+releases its request hold (`releaseRequestHold`, the record found by the
+holder's id). From the destructor of an element being deleted the record is
+still in the location manager's table (it leaves in `~CkMigratable`, after the
+members), and a deferred migration that the last release lets go is posted as
+a message (`noteMigrationRelease`), which finds no record of that life once
+the element is gone. The late answer finds no copy for the token and is dropped
+(`device_channel_resolved_bridge`), as are credits to it, and a closing to it
+is acknowledged by the handler: the receiver holds the gone token as its
+sender, as after an idle resolved copy is discarded, until a copy resolves
+again. The same channel received again after the copy was cleared (`peer =
+CkChannel(); peer = ch;`) is not detected; it breaks the rule, and with the
+old lookup out the receiver could take the gone token for its sender. A copy
+moved from by `takeOver` holds nothing and passes.
 
 ## Teardown: `destroy(cb)`
 
@@ -680,7 +750,12 @@ needs no synchronize.
 - A channel is not restored from a checkpoint. The run token in an endpoint id
   (16 bits, from the time and the process id) almost always differs between a
   run and its restart, so an endpoint restored from a checkpoint is unlikely
-  to name a buffer of the new run.
+  to name a buffer of the new run. A copy unpacked from a checkpoint
+  (`p.isCheckpoint()`: a disk restart or an in-memory rollback) starts with
+  `send_seq` 0, because the channel id can repeat: the per-PE counter starts
+  at 0 in every run, so the receiver's channel constructed again after the
+  restart can get the restored copy's id, and `operator=` would take the
+  assignment over the restored copy for the same channel sent again.
 - `device_channel_destroyed` grows by one entry per owner (and per informed
   copy) deleted on the PE after a destroy, for the life of the run, and does
   not migrate with the element: a late attach that reaches an element whose
@@ -695,8 +770,12 @@ No CI job runs a channel. `.github/workflows/reconverse-cuda.yaml` builds
 `gpudirect/jacobi3d`) and `benchmarks/charm++/cuda` (`gpudirect/channel`); it
 runs nothing, its path filter includes `src/ck-core/ckdevicechannel.*` and the
 core files with CUDA-only channel code, and it is advisory, not a required
-check. `reconverse-ci.yaml` builds without CUDA, where `ckdevicechannel.C`
-compiles to nothing. No CI job builds HIP. The `gpudirect` examples are left
+check. It also compiles `tests/charm++/cuda/chanattach` and
+`tests/charm++/cuda/chanrestart`. `reconverse-hip.yaml`,
+its HIP counterpart (also advisory), builds with `amd`, so it compiles
+`ckdevicechannel.C` as a HIP build, and compiles both tests as well.
+`reconverse-ci.yaml` builds without CUDA, where `ckdevicechannel.C` compiles to
+nothing. The `gpudirect` examples are left
 out of `make test` on purpose and carry `test` rules for running by hand.
 
 `examples/charm++/cuda/gpudirect/chantest` is the channel test. Two array
@@ -715,23 +794,84 @@ stream, from a source a 10 ms kernel on another stream writes, so every copy
 must wait for that kernel; with `-S` the puts name that stream instead; `make
 test-batch`, part of `make test`, runs both and checks every PE's `CHAN-STATS`
 line: no batched copy without a stream, and, built with CUDA 12.8 or later,
-batched copies with `-S`; one host only), and five
-expected aborts: `-x` (a second sender), `-e` (a put after the destroy), `-c`
-(a put through the original of a copied channel), `-n` (a nodegroup puts from
-PE 0, then from PE 1) and `-o` (a nodegroup puts from PE 0, then PE 1 assigns
-over its copy); `-n` and `-o` need one process with `+p2`. `make test-abort`
-(part of `make test`) runs the five and checks each abort's message; under
-`TESTRUN_PROCS=2` it counts `-n` and `-o` as skipped. `jacobi3d -k` uses one
+batched copies with `-S`; one host only), six scripted modes in which
+element 0 keeps a put's note without taking it, as a receiver whose SDAG waits
+for the tag does, and every step waits for a reply or for quiescence (a
+quiescence before a step's reply aborts, naming the phase and the reply it
+waited for): `-H` (the
+sender migrates, `-m N` times, with direct put 2 untaken; put 3 must wait for
+put 2's release), `-B` (as `-H`, then the receiver migrates and its closing is
+acknowledged blind, which the receiver's `unseenBytes()` must report as
+`SIZE_MAX`), `-Z` (put 2 has zero bytes and the receiver migrates before
+taking it; puts 3 and 4 must complete), `-Y` (`-Z`, then the sender
+migrates) and `-K` (the receiver migrates and the sender's live copy
+acknowledges with put 2's size; the sender migrates; the sender attaches and
+migrates at once, and the migration waits for the attach's answer, so the
+receiver has answered a copy that then leaves its PE, and a pack of the sender
+before the answer fails the run; the receiver migrates again and its closing
+is acknowledged blind on the PE the sender left; put 3's resolve must name put 2, the put holding the buffer, as
+`replyResolve` takes it from `landed_seq`) and `-G` (one process only: the
+receiver migrates away and back with put 2 untaken, so put 3, of zero bytes,
+is staged; the release of put 2 reads it at once and sends its DONE before put
+2's credit, and the receiver's inline arrival callback has the sender make put
+4 between the two; that credit must not issue put 4 while put 3 is in the
+buffer, the count check in `onCredit`), `-W` (element 0 replaces its idle
+copy with a second channel and puts through it), and seven expected aborts:
+`-x` (a second sender), `-e` (a put after the destroy), `-c` (a put through the
+original of a copied channel), `-n` (a nodegroup puts from PE 0, then from PE
+1), `-o` (a nodegroup puts from PE 0, then PE 1 assigns over its copy), `-R`
+(the receiver sends its channel again and the sender assigns it over its copy)
+and `-D` (the sender puts and assigns over its copy in the same entry method);
+`-n` and `-o` need one process with `+p2`. `make test-abort` (part of `make
+test`) runs the seven and checks each abort's message; under `TESTRUN_PROCS=2`
+it counts `-n` and `-o` as skipped. `jacobi3d -k` uses one
 channel per neighbour and iteration parity;
 `benchmarks/charm++/cuda/gpudirect/channel` measures latency and rate against
 `nocopydevice` sends.
+
+`tests/charm++/cuda/chanattach` checks the request hold (cell M132
+migrateMeCkChannel), in three processes of two PEs (`+pe 6`). The receiver
+migrates, PE 2 (its old PE) spins on a flag, and the sender attaches, so its
+request waits on PE 2; it then calls `migrateMe` and sends itself a message,
+queued behind the migration. With the hold the message runs on the old PE with
+the migration deferred (`pendingMigrateTo`), and the main chare ends the spin;
+the answer releases the hold, the sender migrates, and puts 2 to 4 must
+complete with their data checked. Without the hold the message runs on the new
+PE and the run fails, naming the cell (`-variant 2` at its check of the
+element's holds); a run whose request did not wait on PE 2 aborts with "did
+not reach the case" instead. `-variant 1`: the receiver
+migrates once more before put 3. `-variant 2`: the sender attaches in its
+`ckJustMigrated`, which must raise its migration holds. `-variant 3`: the
+receiver destroys its channel after migrating, so the answer is the NOACK
+closing, which must release the hold; the sender lands with `isDestroyed()`.
+`-variant 4`: the sender's put 2 is staged (its copy was closed) while its
+lookup waits on PE 2, and in the put's done callback the sender assigns an
+empty `CkChannel()` over its copy, which must not abort and must release the
+lookup's hold: the receiver reads put 2, its answer is dropped, and the sender
+must then migrate. `-variant 5`: the same, but in the done callback the sender
+calls `migrateMe`, which waits for the hold, and a message queued behind it
+deletes the element; put 2 must still be read and verified. `chantest -G` reports whether put 4 was queued, and
+says it did not reach the case when put 3's DONE was handled after put 4 was
+made (possible under `+randomized_msgq`).
+
+`tests/charm++/cuda/chanrestart` follows the manual's instruction for a
+restart: run 1 exchanges a channel between two elements on two PEs, makes two
+puts and writes a disk checkpoint; run 2 restarts on the same PEs, and the
+receiver constructs its channel again, which gets the restored copy's id (the
+first channel made on PE 1 in each run); the sender assigns it over its
+restored copy and makes two more puts, all with their data checked. The test
+prints the ids and fails with "did not reach the case" if they differ. Without
+the reset of `send_seq` at a checkpoint's unpack, run 2 aborts in `operator=`.
 
 `doc/release-testing.md`, run 6, is where these run before a release:
 `chantest -a +pe 2`, 25 times per layout with `CHARM_CHANNEL_STATS=1`, in one
 process (tier 0), two processes on one host seeing both GPUs (tier 1), two
 processes on one host each seeing only its own GPU (tier 2, with staged puts
 read through the registration request), and two hosts with one process each
-(tier 2 between hosts).
+(tier 2 between hosts). Run 6 also runs `chanattach` with `-variant 0` to `5`
+three times each, in three processes on one node; `chantest -W` and `make
+test-abort` (`-R` and `-D` among its expected aborts) in one process and in two;
+and `chanrestart`'s two runs in one process and in two.
 
 ## Where in the source
 

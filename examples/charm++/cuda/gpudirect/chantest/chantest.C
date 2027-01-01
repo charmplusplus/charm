@@ -33,6 +33,18 @@
 // puts through the copy; at the end it puts through the original, which must
 // abort: the copy took the channel over.
 //
+// -R, -D and -W replace element 0's copy of element 1's channel after two
+// iterations, in which every put names a done callback. -W: once every done
+// callback has run, element 1 makes a second channel on a second buffer and
+// sends it; element 0 assigns it over its idle copy, and two more iterations
+// put through it. -R: element 1 sends its first channel again instead, and the
+// assignment over a copy that has put must abort (a channel is sent to its
+// sender once). -D: element 0 puts once more and, in the same entry method,
+// assigns an empty CkChannel() over its copy, which must abort: the put is not
+// done (issued and in flight, queued for a credit, or announced and not yet
+// read). If it does not abort, element 0 asks to migrate and the run fails at
+// quiescence, saying whether the element moved.
+//
 // With -d N each PE also hosts N filler elements that keep its scheduler queue
 // deep (each message spins -u microseconds, 1000 by default, and sends the
 // next): the channel protocol's messages wait behind them, as they would
@@ -59,12 +71,65 @@
 // separated by quiescence, so every credit has arrived and every put goes into
 // its step's batch. -b runs alone, on one host.
 //
+// -H and -Z are scripted: element 1 sends, element 0 receives, and the main
+// chare orders every step by a reply or by quiescence, so each run takes the
+// same path. Element 0 keeps put 2's note without taking it (event() not
+// called), as a receiver whose SDAG waits for the note's tag does. With -H the
+// sender then migrates (-m N: N times) and puts 3: put 3 must wait for put 2's
+// release, so at quiescence its source must not be done, and element 0 must
+// find put 2's bytes when it takes it. With -Z put 2 has zero bytes and the
+// receiver migrates instead (-m N times) before taking it; put 3 goes staged.
+// -Y is -Z with the sender migrating once more after the receiver. -B is -H
+// with the receiver migrating after the sender: its closing reaches the PE the
+// sender left and is acknowledged there for it (a blind acknowledgement, which
+// the receiver's unseenBytes() reports as SIZE_MAX at its new home), and put 3
+// must still wait for put 2's release.
+//
+// -K reaches a reply sent after a blind acknowledgement that followed one
+// from the sender's copy. The receiver migrates, and the sender's live copy
+// acknowledges with put 2's size (the receiver's buffer is held untaken by
+// put 2); the sender migrates; the sender attaches and migrates at once: the
+// migration waits for the attach's answer (attach() holds the element), so
+// the receiver has answered a copy that then leaves its PE; after quiescence
+// the receiver migrates again, and its closing goes to that PE and is
+// acknowledged blind. Put 3's resolve must then name put 2 as the put holding
+// the buffer, or the sender ends a credit short. A pack of the sender before
+// the answer fails the run.
+//
+// -G (one process, +p2) has a staged put's DONE reach the sender before the
+// credit of the put ahead of it, with a put made in between. Element 0's
+// arrival callback is inline. The receiver keeps put 2 untaken and migrates
+// twice, back to its PE, so the sender's copy is closed and put 3, of zero
+// bytes, is staged; the reply to its resolve names put 2 as holding the
+// buffer (count 0). Element 1 then spins, and element 0 takes and releases put
+// 2: the release reads put 3 at once (no bytes), sends its DONE and delivers
+// its note inline, and only then sends put 2's credit. Element 0 keeps that
+// note, asks element 1 for put 4, ends element 1's spin and spins itself
+// until put 4 is made. Element 1's PE handles the DONE first, an urgent
+// message queued before the request (count -1), so put 4 is queued; put 2's
+// credit then raises the count to 0 and must not issue put 4 over put 3: put
+// 4's note reaching element 0 while it keeps put 3 fails, and so does put 4's
+// source being done at the next quiescence. Put 4 must complete after put 3's
+// release, and put 5 after put 4's. Element 1 reports whether put 4 was
+// queued, which it is only if put 3's DONE was handled first; if it was not
+// (the order +randomized_msgq may draw), put 4 went out staged behind put 3,
+// and the run fails with "-G did not reach the case" without a verdict on the
+// credit.
+//
+// In every other mode put 3 must be complete at the quiescence after put 2's
+// release, and put 4 at the next: the buffer is free. Each phase also ends at
+// quiescence if its event is lost, with an abort naming the phase and the
+// event it waited for (not during -G's spins, whose PEs take no part
+// in the detection). No timer decides anything.
+//
 // Run with 2 PEs: +p2 in one process (copies on the device), or two processes
 // on one host (copies through the IPC mapping), or two hosts (the receiver
 // reads with RDMA).
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <vector>
+#include "pup_stl.h"
 #include "chantest.decl.h"
 #include "hapi.h"
 
@@ -91,6 +156,21 @@
 /* readonly */ CProxy_Kick kick_proxy;
 /* readonly */ int batch_puts;
 /* readonly */ bool batch_on_stream;
+/* readonly */ int script_mode;
+/* readonly */ int script_moves;
+/* readonly */ int swap_mode;
+
+// -H, -Z, -Y, -B, -K, -G: what each element reports to the main chare.
+// EV_MIGRATED carries the element's own channel's unseenBytes() at its new home
+// (-1 for SIZE_MAX).
+// -G: EV_PUT4 carries putQueued() right after put 4 is made.
+enum ScriptEvent { EV_SENT = 1, EV_TAKEN = 2, EV_HELD = 3, EV_MIGRATED = 4, EV_SPINNING = 5, EV_PUT4 = 6 };
+static const int kHeldTag = 2;     // the put element 0 keeps without taking it
+static const int kStagedTag = 3;   // -G: the staged put read at put 2's release, kept too
+
+// -G: set by element 0 once it keeps put 3's note (element 1 spins on it), and
+// by element 1 once put 4 is made (element 0 spins on it).
+static std::atomic<int> g_staged_kept{0}, g_put4_made{0};
 
 // -d: the fillers of this process stop resending once told.
 static std::atomic<int> fill_stop{0};
@@ -156,6 +236,14 @@ class Main : public CBase_Main {
   bool lb_test;
   double start_time;
   char pass_line[256];
+  // -H, -Z, -Y, -B, -K, -G: the script's phase and what the elements reported; -K's
+  // step within phase 3; the unseenBytes() code of the last migration to land;
+  // whether a quiescence detection is outstanding (one at a time).
+  int s_phase = 0, s_sent = 0, s_taken = 0, s_held = 0, s_moves = 0, s_moves_started = 0;
+  int s_kstep = 0, s_unseen = 0;
+  int s_put4_queued = -1;   // -G: whether put 4 was queued when made (-1: no report)
+  bool s_spinning = false, s_qd_out = false;
+  bool swap_asked = false;  // -R, -D, -W: element 0 was told to replace its copy
 
 public:
   Main(CkArgMsg* m) {
@@ -177,8 +265,11 @@ public:
     ng_assign = false;
     batch_puts = 0;
     batch_on_stream = false;
+    script_mode = 0;
+    script_moves = 1;
+    swap_mode = 0;
     int c;
-    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:nob:S")) != -1) {
+    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:nob:SHZYBKGm:RDW")) != -1) {
       switch (c) {
         case 's': block_size = atoi(optarg); break;
         case 'i': n_iters = atoi(optarg); break;
@@ -197,8 +288,19 @@ public:
         case 'o': ng_sender = true; ng_assign = true; break;
         case 'b': batch_puts = atoi(optarg); break;
         case 'S': batch_on_stream = true; break;
+        case 'H': script_mode = 'H'; break;
+        case 'Z': script_mode = 'Z'; break;
+        case 'Y': script_mode = 'Y'; break;
+        case 'B': script_mode = 'B'; break;
+        case 'K': script_mode = 'K'; break;
+        case 'G': script_mode = 'G'; break;
+        case 'm': script_moves = atoi(optarg); break;
+        case 'R': swap_mode = 'R'; break;
+        case 'D': swap_mode = 'D'; break;
+        case 'W': swap_mode = 'W'; break;
         default: CkAbort("usage: chantest [-s block] [-i iters] [-l] [-p lb_period] [-a] [-q] [-w secs] [-x] [-r] [-e] [-c] "
-                         "[-d fillers] [-u us] [-n] [-o] [-b puts [-S]]");
+                         "[-d fillers] [-u us] [-n] [-o] [-b puts [-S]] [-H | -Z | -Y | -B | -K | -G [-m moves]] "
+                         "[-R | -D | -W]");
       }
     }
     delete m;
@@ -211,6 +313,46 @@ public:
       CkAbort("chantest: -n and -o run alone");
     if (ng_sender && CkNumNodes() != 1) CkAbort("chantest: -n and -o need both PEs in one process (+p2)");
     if (batch_on_stream && batch_puts == 0) CkAbort("chantest: -S goes with -b");
+    if (swap_mode != 0) {
+      if (lb_test || qd_steps || hold_secs > 0 || two_senders || attach_first || put_after_destroy || copy_sender ||
+          fillers > 0 || ng_sender || batch_puts != 0 || script_mode != 0)
+        CkAbort("chantest: -R, -D and -W run alone (with -s)");
+      n_iters = (swap_mode == 'W') ? 4 : 2;
+      if (swap_mode == 'W')
+        CkPrintf("[chantest] -W: after 2 iterations element 0 replaces its idle copy of element 1's channel with a "
+                 "second channel element 1 makes, and puts through it for 2 more\n");
+      else if (swap_mode == 'R')
+        CkPrintf("[chantest] -R: after 2 iterations element 1 sends its channel again and element 0 assigns it over its "
+                 "idle copy; expect the abort saying the channel was assigned again\n");
+      else
+        CkPrintf("[chantest] -D: after 2 iterations element 0 puts and assigns an empty channel over its copy in the "
+                 "same entry method; expect the abort saying a put is not done\n");
+    }
+    if (script_mode != 0) {
+      if (lb_test || qd_steps || hold_secs > 0 || two_senders || attach_first || put_after_destroy || copy_sender ||
+          fillers > 0 || ng_sender || batch_puts != 0)
+        CkAbort("chantest: -H, -Z, -Y, -B, -K and -G run alone (with -s and -m)");
+      if (script_moves < 1) CkAbort("chantest: -m takes 1 or more migrations");
+      if (script_mode == 'G' && CkNumNodes() != 1)
+        CkAbort("chantest: -G needs both PEs in one process (+p2): each element spins on a flag the other sets in "
+                "this process's memory, and between processes a release credits through shared memory, not by the "
+                "credit message -G orders, so it refuses to run with %d processes\n", CkNumNodes());
+      if (script_mode == 'B' || script_mode == 'K') script_moves = 1;
+      if (script_mode == 'G') script_moves = 2;   // the receiver migrates away and back
+      if (script_mode == 'K')
+        CkPrintf("[chantest] -K: element 0 keeps put %d's note untaken; the receiver migrates, then the sender; the "
+                 "sender attaches and migrates, after the answer; the receiver migrates again, acknowledged blind\n",
+                 kHeldTag);
+      else if (script_mode == 'G')
+        CkPrintf("[chantest] -G: element 0 keeps put %d's note untaken while the receiver migrates twice; put %d "
+                 "(zero bytes) is staged and read at put %d's release, and put 4 is made after put %d's DONE and before "
+                 "put %d's credit\n", kHeldTag, kStagedTag, kHeldTag, kStagedTag, kHeldTag);
+      else
+        CkPrintf("[chantest] -%c: element 0 keeps put %d's note untaken while the %s migrates %d time(s)%s\n",
+                 script_mode, kHeldTag,
+                 (script_mode == 'H' || script_mode == 'B') ? "sender (element 1)" : "receiver (element 0)",
+                 script_moves, script_mode == 'Y' ? ", then the sender once" : script_mode == 'B' ? ", then the receiver once" : "");
+    }
     if (batch_puts != 0) {
       if (batch_puts < 2) CkAbort("chantest: -b takes 2 or more puts per step");
       if (lb_test || qd_steps || hold_secs > 0 || two_senders || put_after_destroy || copy_sender || fillers > 0 ||
@@ -257,6 +399,7 @@ public:
   }
 
   void ready() {
+    if (script_mode) { scriptAdvance(); return; }
     if (async_moves) elem_proxy.runAsync();
     else if (batch_puts) CkStartQD(CkCallback(CkIndex_Main::quietThenStep(), thisProxy));   // attaches answered
     else startStep();
@@ -287,7 +430,9 @@ public:
   void detached(int sum) {
     const int told = sum % 100, held = sum / 100;
     if (held != 0) CkAbort("[chantest] FAIL: after both destroys, %d sender copies still hold a resolution\n", held);
-    if (!async_moves && told != 2) CkAbort("[chantest] FAIL: after both destroys, %d of 2 senders were told\n", told);
+    // -H, -Z, -Y: element 0 never puts, so its copy of element 1's channel was never attached.
+    if (!async_moves && !script_mode && told != 2)
+      CkAbort("[chantest] FAIL: after both destroys, %d of 2 senders were told\n", told);
     CkPrintf("[chantest] both channels destroyed; no sender holds a resolution; %d of 2 senders told\n", told);
     if (put_after_destroy) { elem_proxy[0].putAfterDestroy(); return; }
     if (copy_sender) { elem_proxy[0].putOnOriginal(); return; }
@@ -308,6 +453,12 @@ public:
   void iterDone(int migrated) {
     migrations += migrated;
     iter++;
+    // -R, -D, -W: after two iterations element 0's copy is replaced.
+    if (swap_mode && iter == 2 && !swap_asked) {
+      swap_asked = true;
+      elem_proxy[0].swapCopy();
+      return;
+    }
     if (iter >= n_iters) {
       if (lb_test && migrations == 0) CkAbort("[chantest] FAIL: -l given, but no element migrated");
       snprintf(pass_line, sizeof(pass_line), "[chantest] PASS: %d iterations verified%s, %d element migrations, %.3f s",
@@ -324,9 +475,260 @@ public:
     else startStep();
   }
 
+  // -W: element 0 now puts through the second channel.
+  void swapped() { startStep(); }
+  // -D: the assignment did not abort; element 0 asked to migrate.
+  void dropNotRefused(int pe) {
+    CkPrintf("[chantest] -D: the assignment over element 0's copy with a put not done did not abort; element 0 on PE "
+             "%d asked to migrate\n", pe);
+    CkStartQD(CkCallback(CkIndex_Main::dropQuiet(), thisProxy));
+  }
+  void dropQuiet();   // after Elem
+
   void lbDone(int migrated) {
     migrations += migrated;
     startStep();
+  }
+
+  // -H, -Z, -Y, -B, -K, -G. Phases: 1 put 1 (taken and released); 2 put 2
+  // (element 0 keeps its note); 3 the migrations (-K: the steps of
+  // scriptAdvanceK); 4 put 3, then quiescence; 5 element 0 takes put 2, then
+  // quiescence; 6 put 4, then quiescence. -G from phase 5 on: scriptQuietG. One
+  // quiescence detection is outstanding from phase 1 on: in phases 1-3
+  // quiescence means the awaited event was lost (scriptQuiet).
+  void scriptEvent(int kind, int value) {
+    // Reports may arrive out of order (+randomized_msgq): keep the highest.
+    if (kind == EV_SENT) s_sent = std::max(s_sent, value);
+    else if (kind == EV_TAKEN) s_taken = std::max(s_taken, value);
+    else if (kind == EV_HELD) s_held = value;
+    else if (kind == EV_MIGRATED) { s_moves++; s_unseen = value; }
+    else if (kind == EV_SPINNING) s_spinning = true;
+    else if (kind == EV_PUT4) s_put4_queued = value;
+    scriptAdvance();
+  }
+  // Started only if none is outstanding: two would fire at the same quiescence,
+  // and the second would be taken for the next phase's.
+  void scriptWatch() {
+    if (s_qd_out) return;
+    s_qd_out = true;
+    CkStartQD(CkCallback(CkIndex_Main::scriptQuiet(), thisProxy));
+  }
+  // The element making migration i (1-based): -H the sender; -Z the receiver;
+  // -Y the receiver script_moves times, then the sender; -B the sender, then the receiver.
+  int scriptMovesWanted() const { return script_moves + ((script_mode == 'Y' || script_mode == 'B') ? 1 : 0); }
+  CProxyElement_Elem scriptMover(int i) {
+    if (script_mode == 'H') return elem_proxy[1];
+    if (script_mode == 'B') return elem_proxy[i == 1 ? 1 : 0];
+    return elem_proxy[i > script_moves ? 1 : 0];
+  }
+  void scriptAdvance() {
+    const int full = (int)(sizeof(double) * block_size);
+    switch (s_phase) {
+      case 0:
+        s_phase = 1;
+        elem_proxy[1].scriptPut(1, full);
+        scriptWatch();
+        return;
+      case 1:
+        if (s_sent < 1 || s_taken < 1) return;
+        s_phase = 2;
+        elem_proxy[1].scriptPut(kHeldTag, (script_mode == 'Z' || script_mode == 'Y') ? 0 : full);   // -Z, -Y: zero bytes
+        scriptWatch();
+        return;
+      case 2:
+        if (s_sent < 2 || s_held != kHeldTag) return;
+        s_phase = 3;
+        scriptWatch();
+        if (script_mode == 'K') { s_kstep = 1; elem_proxy[0].scriptMigrate(); return; }
+        s_moves_started = 1;
+        scriptMover(1).scriptMigrate();
+        return;
+      case 3:
+        if (script_mode == 'K') { scriptAdvanceK(); return; }
+        if (s_moves < s_moves_started) return;   // the last migration has not landed
+        // -B: the receiver's closing went to the PE the sender left.
+        if (script_mode == 'B' && s_moves_started == 2 && s_unseen != -1)
+          CkAbort("[chantest] FAIL: -B: the receiver arrived with unseenBytes() %d, not SIZE_MAX: its closing was not "
+                  "acknowledged blind, so the run did not reach the case -B is for\n", s_unseen);
+        if (s_moves_started < scriptMovesWanted()) {
+          s_moves_started++;
+          scriptMover(s_moves_started).scriptMigrate();
+          return;
+        }
+        // -G: the reply to put 3's resolve must find the buffer held by put 2.
+        if (script_mode == 'G' && s_unseen != full)
+          CkAbort("[chantest] FAIL: -G: the receiver arrived with unseenBytes() %d, not put 2's %d bytes: the "
+                  "sender's copy did not name put 2 in its closing ack\n", s_unseen, full);
+        scriptPhase4();
+        return;
+      case 5:
+        // -G: element 1 spins, so element 0's release of put 2 queues put 3's
+        // DONE and the request for put 4 on its PE before that PE takes either.
+        if (script_mode != 'G' || !s_spinning) return;
+        s_spinning = false;
+        elem_proxy[0].scriptTakeHeld();
+        return;
+      default:
+        return;
+    }
+  }
+  void scriptPhase4() {
+    s_phase = 4;
+    elem_proxy[1].scriptPut(3, script_mode == 'G' ? 0 : (int)(sizeof(double) * block_size));   // -G: zero bytes
+    scriptWatch();
+  }
+  // -G, phases 5-7, at quiescence. 5: element 1 spun, element 0 took put 2 and
+  // keeps put 3, and put 4 was made between put 3's DONE and put 2's credit.
+  // 6: element 0 takes put 3. 7: put 5.
+  void scriptQuietG() {
+    const int full = (int)(sizeof(double) * block_size);
+    if (s_phase == 4) {
+      s_phase = 5;
+      elem_proxy[1].scriptSpin();
+      scriptWatch();
+      return;
+    }
+    if (s_phase == 5) {
+      // Put 4 waits queued only if put 3's DONE came first: the case -G is for.
+      if (s_put4_queued == 0)
+        CkAbort("[chantest] FAIL: -G did not reach the case: put 3's DONE was handled after put 4 was made, so put 4 "
+                "went out staged behind put 3 instead of waiting queued for a credit (an order +randomized_msgq may "
+                "draw); no verdict on the credit\n");
+      if (s_taken < kHeldTag || s_held != kStagedTag)
+        CkAbort("[chantest] FAIL: -G: quiescence in phase 5 with put %d taken %s and put %d %s: an event was lost\n",
+                kHeldTag, s_taken >= kHeldTag ? "yes" : "no", kStagedTag, s_held == kStagedTag ? "kept" : "not kept");
+      if (s_sent >= 4)
+        CkAbort("[chantest] FAIL: -G: put 4's source is done while put %d is in element 0's buffer, not taken: put "
+                "%d's credit, which came after put %d's DONE, issued it\n", kStagedTag, kHeldTag, kStagedTag);
+      s_phase = 6;
+      elem_proxy[0].scriptTakeHeld();
+      scriptWatch();
+      return;
+    }
+    if (s_phase == 6) {
+      if (s_sent < 4 || s_taken < 4)
+        CkAbort("[chantest] FAIL: -G: quiescence with put 4 not complete after put %d's release (source-dones %d, "
+                "taken %d): the sender waits for a credit while the receiver's buffer is free\n", kStagedTag, s_sent,
+                s_taken);
+      s_phase = 7;
+      elem_proxy[1].scriptPut(5, full);
+      scriptWatch();
+      return;
+    }
+    if (s_sent < 5 || s_taken < 5)
+      CkAbort("[chantest] FAIL: -G: quiescence with put 5 not complete (source-dones %d, taken %d): the sender waits "
+              "for a credit while the receiver's buffer is free\n", s_sent, s_taken);
+    snprintf(pass_line, sizeof(pass_line),
+             "[chantest] PASS: -G: put %d's DONE handled before put %d's credit with put 4 queued between them; put 4 "
+             "waited for put %d's release; puts 1-5 verified, %.3f s", kStagedTag, kHeldTag, kStagedTag,
+             CkWallTimer() - start_time);
+    finish();
+  }
+  // -K, phase 3. 1: the receiver (element 0) migrates; the sender's live copy
+  // acknowledges its closing with put 2's size, so the buffer is held untaken by
+  // put 2. 2: the sender (element 1) migrates. 3: the sender attaches and
+  // migrates; the migration waits for the answer, so the receiver has answered
+  // a copy that leaves its PE. 4: quiescence (scriptQuiet). 5: the receiver
+  // migrates again; its closing goes to the PE the sender left and is
+  // acknowledged blind.
+  void scriptAdvanceK() {
+    const int full = (int)(sizeof(double) * block_size);
+    switch (s_kstep) {
+      case 1:
+        if (s_moves < 1) return;
+        if (s_unseen != full)
+          CkAbort("[chantest] FAIL: -K: the receiver arrived with unseenBytes() %d, not put 2's %d bytes: the sender's "
+                  "copy did not name put 2 in its closing ack\n", s_unseen, full);
+        s_kstep = 2;
+        elem_proxy[1].scriptMigrate();
+        return;
+      case 2:
+        if (s_moves < 2) return;
+        s_kstep = 3;
+        elem_proxy[1].scriptAttachMigrate();
+        return;
+      case 3:
+        if (s_moves < 3) return;
+        s_kstep = 4;
+        scriptWatch();
+        return;
+      case 5:
+        if (s_moves < 4) return;
+        if (s_unseen != -1)
+          CkAbort("[chantest] FAIL: -K: the receiver arrived with unseenBytes() %d, not SIZE_MAX: its second closing "
+                  "was not acknowledged blind, so the run did not reach the case -K is for\n", s_unseen);
+        scriptPhase4();
+        return;
+      default:
+        return;
+    }
+  }
+  // What phases 1-3 wait for, for the abort when quiescence comes first.
+  void scriptAwaited(char* buf, size_t n) const {
+    static const char* const k_steps[] = {
+      "", "the receiver's first migration to land", "the sender's migration to land",
+      "the sender's migration after its attach to land", "", "the receiver's second migration to land"};
+    if (s_phase == 1) snprintf(buf, n, "put 1's source-done and element 0's take of it");
+    else if (s_phase == 2) snprintf(buf, n, "put 2's source-done and element 0's report that it keeps the note");
+    else if (s_phase == 3 && script_mode == 'K' && s_kstep >= 1 && s_kstep <= 5) snprintf(buf, n, "%s", k_steps[s_kstep]);
+    else if (s_phase == 3) snprintf(buf, n, "migration %d of %d to land", s_moves_started, scriptMovesWanted());
+    else snprintf(buf, n, "nothing (phase %d)", s_phase);
+  }
+  void scriptQuiet() {
+    s_qd_out = false;
+    if (s_phase == 3 && script_mode == 'K' && s_kstep == 4) {
+      s_kstep = 5;
+      elem_proxy[0].scriptMigrate();
+      scriptWatch();
+      return;
+    }
+    if (script_mode == 'G' && s_phase >= 4) { scriptQuietG(); return; }
+    if (s_phase == 4) {
+      // Nothing is in flight. -H, -B, -K, -Y: put 3 waits for put 2's credit, so
+      // its source is not done (-H, -B and -K check it; put 2 has bytes there).
+      // -Z: put 3 went staged (the receiver's closing closed the sender) and
+      // waits for the buffer.
+      if ((script_mode == 'H' || script_mode == 'B' || script_mode == 'K') && s_sent >= 3)
+        CkAbort("[chantest] FAIL: -%c: put 3's source is done while put 2 is in element 0's buffer, not taken: the "
+                "migrated sender was credited for an occupied buffer\n", script_mode);
+      s_phase = 5;
+      elem_proxy[0].scriptTakeHeld();
+      scriptWatch();
+      return;
+    }
+    if (s_phase == 5) {
+      if (s_sent < 3 || s_taken < 3)
+        CkAbort("[chantest] FAIL: -%c: quiescence with put 3 not complete after put 2's release (source-dones %d, "
+                "taken %d): the sender waits for a credit while the receiver's buffer is free\n", script_mode, s_sent,
+                s_taken);
+      s_phase = 6;
+      elem_proxy[1].scriptPut(4, (int)(sizeof(double) * block_size));
+      scriptWatch();
+      return;
+    }
+    if (s_phase == 6) {
+      if (s_sent < 4 || s_taken < 4)
+        CkAbort("[chantest] FAIL: -%c: quiescence with put 4 not complete (source-dones %d, taken %d): the sender "
+                "waits for a credit while the receiver's buffer is free\n", script_mode, s_sent, s_taken);
+      if (script_mode == 'K')
+        snprintf(pass_line, sizeof(pass_line),
+                 "[chantest] PASS: -K: put %d kept untaken across 2 migrations of the receiver (the second acknowledged "
+                 "blind) and 2 of the sender; puts 1-4 verified, %.3f s", kHeldTag, CkWallTimer() - start_time);
+      else
+        snprintf(pass_line, sizeof(pass_line),
+                 "[chantest] PASS: -%c: put %d kept untaken across %d migration(s) of the %s%s; puts 1-4 verified, %.3f s",
+                 script_mode, kHeldTag, script_moves, (script_mode == 'H' || script_mode == 'B') ? "sender" : "receiver",
+                 script_mode == 'Y' ? " and 1 of the sender" : script_mode == 'B' ? " and 1 of the receiver" : "",
+                 CkWallTimer() - start_time);
+      finish();
+      return;
+    }
+    // Phases 1-3 end at an element's report, and at quiescence none is coming.
+    char awaited[128];
+    scriptAwaited(awaited, sizeof(awaited));
+    CkAbort("[chantest] FAIL: -%c: quiescence in phase %d while waiting for %s (source-dones %d, taken %d, held %d, "
+            "migrations %d): the event was lost\n",
+            script_mode, s_phase, awaited, s_sent, s_taken, s_held, s_moves);
   }
 };
 
@@ -344,12 +746,27 @@ class Elem : public CBase_Elem {
   std::vector<double*> b_bufs;
   std::vector<CkChannel> b_my, b_peer;
   int b_recv = 0, b_steps = 0, b_destroyed = 0;
+  // -R, -D, -W (no migration, so not pupped): puts made and their done
+  // callbacks run; element 0 waits to be idle before asking for the channel;
+  // element 1's second buffer and channel (-W); destroys completed.
+  int w_put = 0, w_done = 0, w_destroyed = 0;
+  bool w_idle_wanted = false;
+  double* second_buf = nullptr;
+  CkChannel second_ch;
   int peer;
   int home_pe;   // the PE this element was on at the last step: counts migrations
   // -a: puts issued, source-dones seen, puts received, moves made
   int n_put = 0, n_done = 0, n_recv = 0, moves = 0;
   bool finished = false;
   int owed_to = -1;    // -a: the PE the last migrateMe named, until the element lands there
+  // -H, -Z, -Y, -B, -K, -G: the bytes of the note kept untaken (travels with
+  // element 0), whether one is kept and put 2's was taken already, and the
+  // kept put's tag and size.
+  std::vector<char> held_note;
+  bool holding = false, held_taken = false;
+  int held_tag = 0, held_bytes = 0;
+  bool k_leaving = false;   // -K, element 1: its next pack must find its attach answered (not pupped)
+  bool g_releasing = false; // -G, element 0: inside the release of put 2 (not pupped)
 
 public:
   Elem() {
@@ -361,9 +778,15 @@ public:
   Elem(CkMigrateMessage* m) {}
 
   void pup(PUP::er& p) {
+    // -K: attach() holds the element until the answer, so the pack finds this
+    // copy resolved.
+    if (p.isPacking() && k_leaving && !peer_ch.isAttached())
+      CkAbort("[chantest] FAIL: -K: element 1 left PE %d before its attach was answered: attach() must hold the "
+              "element until then (cell M132 migrateMeCkChannel)\n", CkMyPe());
     p|peer;
     p|home_pe;
     p|n_put; p|n_done; p|n_recv; p|moves; p|finished; p|owed_to;
+    p|held_note; p|holding; p|held_taken; p|held_tag; p|held_bytes;
     p|container;   // allocates the buffers on unpack
     p|my_ch;
     p|peer_ch;
@@ -376,8 +799,10 @@ public:
     int dev = 0;
     hapiCheck(hapiGetDevice(&dev));
     if (batch_puts) { setupBatch(dev); return; }
+    // -G: element 0's arrival callback is inline, so a note delivered on its PE
+    // runs inside the call that delivers it (put 3's, inside release()).
     my_ch = CkChannel(container.d_remote_data, sizeof(double) * block_size, CkMem::Device, dev,
-                      CkCallback(CkIndex_Elem::arrived(NULL), thisProxy[thisIndex]));
+                      CkCallback(CkIndex_Elem::arrived(NULL), thisProxy[thisIndex], script_mode == 'G' && thisIndex == 0));
     if (ng_sender) { ng_proxy.take(my_ch); return; }
     thisProxy[peer].takeChannel(my_ch);
     if (two_senders && thisIndex == 0) thisProxy[thisIndex].takeOwnCopy(my_ch);
@@ -435,8 +860,12 @@ public:
     container.fill(valueOf(iter, thisIndex));
     // The iteration travels as the put's tag: the peer's arrival can run before
     // its own step(iter) message, so its counter is not what to verify against.
-    CkPut(sendCh(), container.d_local_data, sizeof(double) * block_size,
-          CkPutOpts().stream(container.stream).tag(iter));
+    CkPutOpts opts = CkPutOpts().stream(container.stream).tag(iter);
+    if (swap_mode) {   // -R, -D, -W: element 0 replaces its copy only when idle
+      opts.done(CkCallback(CkIndex_Elem::stepSent(), thisProxy[thisIndex]));
+      w_put++;
+    }
+    CkPut(sendCh(), container.d_local_data, sizeof(double) * block_size, opts);
     if (second_sender)
       CkPut(own_ch, container.d_local_data, sizeof(double) * block_size,
             CkPutOpts().stream(container.stream).tag(iter));
@@ -449,12 +878,18 @@ public:
       return;
     }
     my_ch.destroy(CkCallback(CkIndex_Elem::destroyed(), thisProxy[thisIndex]));
+    if (second_buf) second_ch.destroy(CkCallback(CkIndex_Elem::destroyed(), thisProxy[thisIndex]));   // -W
   }
   void destroyed() {
     if (batch_puts) {
       if (++b_destroyed < batch_puts) return;
       for (double* d : b_bufs) hapiCheck(hapiFree(d));
       b_bufs.clear();
+    }
+    if (second_buf) {   // -W, element 1: both channels
+      if (++w_destroyed < 2) return;
+      hapiCheck(hapiFree(second_buf));
+      second_buf = nullptr;
     }
     contribute(CkCallback(CkReductionTarget(Main, tornDown), main_proxy));
   }
@@ -480,6 +915,59 @@ public:
     CkAbort("[chantest] FAIL: a put on a copied channel's original did not abort\n");
   }
 
+  // -R, -D, -W, element 0, after two iterations.
+  void swapCopy() {
+    if (swap_mode == 'D') { putThenDrop(); return; }
+    w_idle_wanted = true;
+    swapIfIdle();
+  }
+  void stepSent() {
+    w_done++;
+    swapIfIdle();
+  }
+  // -R, -W: every put's done callback has run, so the copy is idle.
+  void swapIfIdle() {
+    if (!w_idle_wanted || w_done < w_put) return;
+    w_idle_wanted = false;
+    thisProxy[peer].sendChannel();
+  }
+  // Element 1: -R its first channel again, -W a second channel on a second buffer.
+  void sendChannel() {
+    if (swap_mode == 'R') {
+      thisProxy[peer].takeReplacement(my_ch);
+      return;
+    }
+    int dev = 0;
+    hapiCheck(hapiGetDevice(&dev));
+    hapiCheck(hapiMalloc((void**)&second_buf, sizeof(double) * block_size));
+    second_ch = CkChannel(second_buf, sizeof(double) * block_size, CkMem::Device, dev,
+                          CkCallback(CkIndex_Elem::arrived(NULL), thisProxy[thisIndex]));
+    thisProxy[peer].takeReplacement(second_ch);
+  }
+  // Element 0, idle: -R must abort here (the same channel again over a copy
+  // that has put); -W goes on through the second channel.
+  void takeReplacement(CkChannel ch) {
+    peer_ch = ch;
+    if (swap_mode == 'R')
+      CkAbort("[chantest] FAIL: -R: element 1's channel assigned again over element 0's copy, which made %d put(s), did "
+              "not abort\n", w_put);
+    main_proxy.swapped();
+  }
+  // -D, element 0: a put with bytes, then the copy replaced before its done
+  // callback. Issued, the put is in flight until its source is done (or, read
+  // by the receiver, until its DONE); without a credit it is queued.
+  void putThenDrop() {
+    container.fill(valueOf(n_iters, thisIndex));
+    CkPut(peer_ch, container.d_local_data, sizeof(double) * block_size,
+          CkPutOpts().stream(container.stream).tag(n_iters).done(CkCallback(CkIndex_Elem::stepSent(), thisProxy[thisIndex])));
+    w_put++;
+    peer_ch = CkChannel();   // must abort
+    migrateMe(1 - CkMyPe());
+    main_proxy.dropNotRefused(CkMyPe());
+  }
+  int holdCount() const { return getCkLocRec()->migrationHolds; }
+  int pendingTo() const { return getCkLocRec()->pendingMigrateTo; }
+
   // -q: quiescence after step(iter): the put of iteration iter must have been taken.
   void checkStep(int iter) {
     if (n_recv != iter + 1)
@@ -498,7 +986,16 @@ public:
   }
 
   void arrived(CkDataMsg* m) {
-    const CkChannelEvent* e = my_ch.event(m);
+    if (script_mode) { scriptArrived(m); return; }
+    // -W, element 1: the second channel's events come here too.
+    bool second = false;
+    if (second_buf && m->getLength() >= (int)sizeof(CkChannelEvent)) {
+      CkChannelEvent raw;
+      memcpy(&raw, m->getData(), sizeof(raw));
+      second = (raw.channel == second_ch.id());
+    }
+    CkChannel& rc = second ? second_ch : my_ch;
+    const CkChannelEvent* e = rc.event(m);
     delete m;
     if (e == NULL) return;   // an attach or an announce, handled by the runtime
     int bad = -1; double got = 0.0;
@@ -506,7 +1003,7 @@ public:
     const double want = valueOf(iter, peer);
     // -x: both senders write this buffer, so its contents say nothing; the
     // runtime must abort at the second sender's resolve.
-    if (!two_senders && !container.verify(want, bad, got)) {
+    if (!two_senders && !(second ? container.verifyAt(second_buf, want, bad, got) : container.verify(want, bad, got))) {
       CkAbort("[chantest] element %d on PE %d: iteration %d put %llu (%zu bytes) wrong at index %d: expected %.1f, got %.1f\n",
               thisIndex, CkMyPe(), iter, (unsigned long long)e->seq, e->bytes, bad, want, got);
     }
@@ -514,7 +1011,7 @@ public:
     if (hold_secs > 0 && thisIndex == 0 && n_recv == 0 && !async_moves)
       CcdCallFnAfter(releaseLater, (void*)(intptr_t)thisIndex, 1000.0 * hold_secs);
     else
-      my_ch.release();
+      rc.release();
     if (async_moves) {
       n_recv++;
       if (n_recv == n_iters) { checkDone(); return; }
@@ -562,6 +1059,116 @@ public:
                CkCallback(CkReductionTarget(Main, iterDone), main_proxy));
   }
 
+  // -H, -Z, -Y, -B, -K, -G: element 1's puts.
+  void scriptPut(int tag, int bytes) {
+    container.fill(valueOf(tag, thisIndex));
+    CkPut(peer_ch, container.d_local_data, (size_t)bytes,
+          CkPutOpts().stream(container.stream).done(CkCallback(CkIndex_Elem::sent(), thisProxy[thisIndex])).tag(tag));
+    if (script_mode == 'G' && tag == 4) {
+      main_proxy.scriptEvent(EV_PUT4, peer_ch.putQueued() ? 1 : 0);
+      g_put4_made.store(1, std::memory_order_release);   // ends element 0's spin
+    }
+  }
+  void scriptMigrate() { migrateMe(1 - CkMyPe()); }
+  // -G, element 1: report, then spin until element 0, on the other PE of the
+  // process, keeps put 3's note; put 3's DONE and the request for put 4 are
+  // then both queued here.
+  void scriptSpin() {
+    if (script_mode == 'G' && thisProxy[peer].ckLocal() != NULL)
+      CkAbort("[chantest] FAIL: -G: element 0 is on PE %d with element 1, whose PE must handle put %d's DONE while "
+              "element 0 waits\n", CkMyPe(), kStagedTag);
+    main_proxy.scriptEvent(EV_SPINNING, 0);
+    while (!g_staged_kept.load(std::memory_order_acquire)) {}
+  }
+  // -K, element 1: the resolve goes to element 0; the migration waits for the
+  // answer (attach() holds the element).
+  void scriptAttachMigrate() {
+    peer_ch.attach();
+    k_leaving = true;
+    migrateMe(1 - CkMyPe());
+  }
+  // The unseenBytes() code that EV_MIGRATED carries.
+  int scriptUnseen() const {
+    const size_t u = my_ch.unseenBytes();
+    return u == SIZE_MAX ? -1 : (int)u;
+  }
+  // Element 0's notes. Put kHeldTag's is kept, not taken (with -G, put
+  // kStagedTag's too); any other note is taken, checked and released. A note
+  // arriving while one is kept means its put was written into the buffer
+  // before the kept one was released.
+  void scriptArrived(CkDataMsg* m) {
+    CkChannelEvent raw;
+    memset(&raw, 0, sizeof(raw));
+    if (m->getLength() >= (int)sizeof(raw)) memcpy(&raw, m->getData(), sizeof(raw));
+    if (raw.kind != CkChannelEvent::DATA) {   // an attach or an announce, handled by the runtime
+      my_ch.event(m);
+      delete m;
+      return;
+    }
+    if (holding) {
+      int bad = -1; double got = 0.0;
+      if (held_bytes == 0) {
+        const bool landed = container.verify(valueOf((int)raw.tag, peer), bad, got);
+        CkAbort("[chantest] FAIL: -%c: element 0 received put %llu's note while put %d, not taken, was in its buffer "
+                "(put %d has no bytes; the buffer %s put %llu's)\n", script_mode, (unsigned long long)raw.seq,
+                held_tag, held_tag, landed ? "now holds" : "does not hold", (unsigned long long)raw.seq);
+      }
+      const bool intact = container.verify(valueOf(held_tag, peer), bad, got);
+      CkAbort("[chantest] FAIL: -%c: element 0 received put %llu's note while put %d, not taken, was in its buffer "
+              "(the buffer now %s: index %d holds %.1f, put %d wrote %.1f)\n", script_mode,
+              (unsigned long long)raw.seq, held_tag, intact ? "still holds it" : "was written over", bad, got,
+              held_tag, valueOf(held_tag, peer));
+    }
+    const int tag = (int)raw.tag;
+    if ((tag == kHeldTag && !held_taken) || (script_mode == 'G' && tag == kStagedTag)) {
+      held_note.assign((const char*)m->getData(), (const char*)m->getData() + m->getLength());
+      holding = true;
+      held_tag = tag;
+      held_bytes = (int)raw.bytes;
+      delete m;
+      main_proxy.scriptEvent(EV_HELD, tag);
+      if (script_mode == 'G' && tag == kStagedTag) scriptStagedKept();
+      return;
+    }
+    scriptTake(m);
+  }
+  // -G, element 0, inside the release of put 2 (the note came inline): put 3's
+  // DONE is queued on element 1's PE, put 2's credit is not sent yet. The
+  // request for put 4 is queued there behind the DONE; element 1's spin ends;
+  // this waits until put 4 is made, and the release then sends the credit.
+  void scriptStagedKept() {
+    if (!g_releasing)
+      CkAbort("[chantest] FAIL: -G: put %d's note reached element 0 outside the release of put %d: put %d was not "
+              "read at that release, so the run did not reach the case -G is for\n", kStagedTag, kHeldTag, kStagedTag);
+    thisProxy[peer].scriptPut(4, (int)(sizeof(double) * block_size));
+    g_staged_kept.store(1, std::memory_order_release);
+    while (!g_put4_made.load(std::memory_order_acquire)) {}
+  }
+  void scriptTakeHeld() {
+    if (!holding) CkAbort("[chantest] FAIL: -%c: element 0 holds no note to take\n", script_mode);
+    CkDataMsg* m = CkDataMsg::buildNew((int)held_note.size(), held_note.data());
+    held_note.clear();
+    holding = false;
+    held_taken = true;
+    scriptTake(m);
+  }
+  void scriptTake(CkDataMsg* m) {
+    const CkChannelEvent* e = my_ch.event(m);
+    delete m;
+    if (e == NULL) CkAbort("[chantest] FAIL: -%c: a data note gave no event\n", script_mode);
+    const int tag = (int)e->tag;
+    if (e->bytes > 0) {
+      int bad = -1; double got = 0.0;
+      if (!container.verify(valueOf(tag, peer), bad, got))
+        CkAbort("[chantest] FAIL: -%c: element 0 on PE %d: put %d (%zu bytes) wrong at index %d: expected %.1f, got %.1f\n",
+                script_mode, CkMyPe(), tag, e->bytes, bad, valueOf(tag, peer), got);
+    }
+    g_releasing = (script_mode == 'G' && tag == kHeldTag);
+    my_ch.release();
+    g_releasing = false;
+    main_proxy.scriptEvent(EV_TAKEN, tag);
+  }
+
   // Swap with the peer's PE. Nothing after the call: the element may already be
   // packed when it returns, or the move is deferred until its channels' senders
   // have acknowledged the closing.
@@ -577,6 +1184,7 @@ public:
   // The source of the previous put is done: the next put may refill it.
   void sent() {
     n_done++;
+    if (script_mode) { main_proxy.scriptEvent(EV_SENT, n_done); return; }
     if (n_put < n_iters) putNext();
     else checkDone();
   }
@@ -591,6 +1199,7 @@ public:
     ArrayElement::ckJustMigrated();
     int migrated = (home_pe != CkMyPe()) ? 1 : 0;
     home_pe = CkMyPe();
+    if (script_mode) { main_proxy.scriptEvent(EV_MIGRATED, scriptUnseen()); return; }
     if (async_moves) {
       moves += migrated;
       if (CkMyPe() == owed_to) owed_to = -1;
@@ -601,6 +1210,18 @@ public:
                CkCallback(CkReductionTarget(Main, lbDone), main_proxy));
   }
 };
+
+// -D: quiescence after the assignment that did not abort and element 0's
+// migrateMe: where element 0 is.
+void Main::dropQuiet() {
+  Elem* e = elem_proxy[0].ckLocal();
+  if (e)
+    CkAbort("[chantest] FAIL: -D: the assignment over a sender's copy with a put not done did not abort, and at "
+            "quiescence element 0 is still on PE %d with %d migration hold(s) and its move to PE %d waiting\n",
+            CkMyPe(), e->holdCount(), e->pendingTo());
+  CkAbort("[chantest] FAIL: -D: the assignment over a sender's copy with a put not done did not abort; element 0 "
+          "migrated\n");
+}
 
 // -d: keeps its PE's scheduler queue deep. One message per filler is in the
 // queue at any time, each spinning fill_us microseconds.
