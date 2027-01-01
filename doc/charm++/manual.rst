@@ -15671,9 +15671,10 @@ processes that wait. A request whose target is the number of PEs kept plus
   too) and, with charm4py or Charm.jl, the Python or Julia source, since the
   executable is ``python`` or ``julia``; these must be the same too.
 - A process that joins must use the job's libfabric provider and have its
-  ``LCI_ATTR_PACKET_SIZE``. Set ``FI_PROVIDER`` for it to the job's provider if
-  the hosts differ: a job can have fallen back to ``tcp`` because one of its
-  hosts may lock little memory, and a new process does not know that.
+  ``LCI_ATTR_PACKET_SIZE``. If the hosts differ, set ``LCI_ATTR_BACKEND=ofi``
+  and ``FI_PROVIDER`` to the job's provider for it: a job can have fallen back
+  to ``tcp`` because one of its hosts may lock little memory, and a new process
+  does not know that.
 - A process that differs in one of these does not join: it prints the
   difference and exits with status 1, and the job goes on. A request that adds
   PEs is refused after a CkDyn late registration, or if the program called
