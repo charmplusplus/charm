@@ -61,9 +61,11 @@ public:
 private:
   bool on = false;
   bool isRank0pe = CkMyRank() == 0;
-  bool receivedFromLeft = false;
-  bool receivedFromRight = false;
+  // Rank 0: the neighbours in the process spanning tree this process heard a
+  // kick from this epoch; bit 0 the parent, bit k+1 child k.
+  unsigned heardFromTree = 0;
   bool receivedFromRank0 = false;
+  int kickHops = 0;  // process-to-process hops of the kick that fired this PE
   bool startedAtSync = false;
 
   void init()
@@ -104,7 +106,7 @@ public:
   }
 
   void checkBarrier();
-  void kick(int kickEpoch, int sourceNode, int sourcePe);
+  void kick(int kickEpoch, int sourceNode, int sourcePe, int hops);
 
   LDBarrierClient addClient(Chare* chare, std::function<void()> fn, int epoch = -1);
   template <typename T>

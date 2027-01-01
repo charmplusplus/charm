@@ -342,6 +342,27 @@ the destination check is what tests a balancer's arrival counts (DiffusionLB's
 it starts its own quiescence detection inside the step, and one detection
 runs every pending callback.
 
+The kick travels between processes over the process spanning tree that
+reconverse's node broadcasts and reductions use (`CmiNodeSpanTreeParent`,
+children `4n+1` to `4n+4`, `CMK_SPANTREE_MAXSPAN`), computed from
+`CkNumNodes()` at each forward so that it follows a rescale's renumbering. It
+has no fixed root: it starts on every PE whose barrier fires, and rank 0 of a
+process forwards it, once per epoch, to each tree neighbour (its parent and its
+children) it has not heard a kick from (`heardFromTree`), so from a process in
+the middle of the tree it goes both up and down. Inside a process rank 0 kicks
+its other ranks as before. A process with clients forwards only when its own
+barrier fires. Each tree edge carries at most two kicks per epoch, one each way
+when both ends fired on their own. The longest path is twice the tree's depth,
+2 ceil(log4 P) process hops, and the depth from process 0, where SpECTRE's
+trigger sits; the chain to the left and right neighbours that it replaced took
+P - 1.
+Nothing waits for the kick to finish: every balancer's first reduction of the
+step (CentralLB's counts, TreeLB's `ProcessAtSync`, DistBaseLB's
+`barrierDone`) needs every PE, and a PE joins it only after its barrier fired.
+The kick carries its process-to-process hop count; under `+LBDebug 3` each PE
+prints it when its barrier fires, and lbsweep's `-trigger` rows check it
+(`kickhops.awk`).
+
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the
 memory contract cannot stage all its moves at once (`LBBatchPlanner`), and
