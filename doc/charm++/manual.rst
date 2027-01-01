@@ -4031,6 +4031,15 @@ The detailed APIs of these two methods are described as follows:
    before ``ResumeFromSync()``, so they can make some assumptions
    about state).
 
+   A ``[threaded]`` entry method that has suspended (waiting for a
+   ``[sync]`` method's reply or for a future, for example) is still
+   executing, but the runtime system does not track it: migrating its
+   element then is not supported, and it is not checked. Call
+   ``ReadyMigrate(false)`` before the call that suspends and
+   ``ReadyMigrate(true)`` after it returns, so that a move the balancer
+   orders in between waits until an entry method of the element next
+   returns; or replace the suspending call with a callback.
+
    .. note:: Dynamic insertion works with periodic load balancing with
 	     no issues. However, dynamic deletion does not, since
 	     deletion may occur while the load balancing strategy is
