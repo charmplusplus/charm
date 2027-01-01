@@ -145,20 +145,15 @@ void CkSyncBarrier::kickUp(int kickEpoch, int hops)
     if (_lb_args.debug() >= 3)
       CkPrintf("[CkSyncBarrier] epoch %d: broadcast after %d hop(s) up\n", kickEpoch, hops);
 #endif
-    thisProxy.kick(kickEpoch);
+    thisProxy.kick(kickEpoch);  // to every PE, this one included
   }
-  if (clients.empty()) checkBarrier();  // this epoch has started somewhere
 }
 
+// checkBarrier ignores a kick for an epoch this PE has completed, or one that
+// arrives during its step (the resume checks again).
 void CkSyncBarrier::kick(int kickEpoch)
 {
   curKickEpoch = std::max(kickEpoch, curKickEpoch);
-
-  // Ignore the kick if it's for an epoch we've already completed or we're currently
-  // triggered
-  if (kickEpoch <= curEpoch || startedAtSync)
-    return;
-
   if (clients.empty())
     checkBarrier();  // Empty PE invokes barrier on self on receiving a kick
 }

@@ -37,6 +37,7 @@ mainmodule lbsweep {
     entry [reductiontarget] void availSet();
     entry [reductiontarget] void elemsReady();
     entry void quiet();
+    entry void lateQuiet();
     entry void lbDone();
   };
 

@@ -3,7 +3,7 @@
 // registration with the PE's load-balancing database (which keeps the PE's
 // AtSync barrier off).
 //
-//   ./array_destroy instep|inserting|held +pN +balancer <balancer>   (N >= 2)
+//   ./array_destroy instep|inserting|held|heldlast +pN +balancer <balancer>   (N >= 2)
 //
 // instep needs RotateLB; the others run under any balancer.
 //
@@ -41,14 +41,16 @@
 //      PE 0's barrier on, and the barrier fires from the scheduler (E waits at
 //      it). PE 0 is on process 0, which broadcasts the kick to every PE; the
 //      PEs whose barriers X still holds off record it. E is not resumed.
-//   4. X destroyed on every other PE (one message each): on a PE that
-//      recorded the kick, the release lets the barrier fire from the
-//      scheduler with no client there; the others fire on a kick, before or
-//      after. E is resumed.
+//   4. X destroyed on every other PE (one message each): every PE recorded
+//      the kick, so each release lets its barrier fire from the scheduler
+//      with no client there. E is resumed.
 //   A Probe group's begin receiver aborts if X's array is still in its PE's
 //   group table when the barrier fires there: each fire of phases 3 and 4
 //   follows a release of X's registration, and it must run from the
 //   scheduler, not inside X's destruction (~CkLocMgr).
+// heldlast: as held, with E on the last PE and X destroyed there first, so
+//   the kick goes up to process 0 through rank 0s whose barriers X holds off,
+//   which must pass it on (CkSyncBarrier::kickUp).
 //
 // Checked: the last step resumes E (on the PE RotateLB moved it to) before
 // quiescence, which comes once the step is over. If the destruction left a
@@ -66,9 +68,12 @@
 /*readonly*/ int scenario;
 /*readonly*/ CkGroupID xId;  // held: X's array
 
-enum { kInStep = 0, kInserting = 1, kHeld = 2 };
-static const int kScenarios = 3;
-static const char* names[] = {"instep", "inserting", "held"};
+enum { kInStep = 0, kInserting = 1, kHeld = 2, kHeldLast = 3 };
+static const int kScenarios = 4;
+static const char* names[] = {"instep", "inserting", "held", "heldlast"};
+static bool isHeld() { return scenario == kHeld || scenario == kHeldLast; }
+// heldlast: E starts on the last PE, whose kick goes up through PEs X holds off
+static int ePe() { return scenario == kHeldLast ? CkNumPes() - 1 : 0; }
 
 class PeMap : public CkArrayMap {
   int pe;
@@ -113,13 +118,13 @@ class Main : public CBase_Main {
     for (int s = 0; m->argc >= 2 && s < kScenarios; s++)
       if (!strcmp(m->argv[1], names[s])) scenario = s;
     if (scenario < 0)
-      CkAbort("usage: array_destroy instep|inserting|held +pN +balancer <balancer>");
+      CkAbort("usage: array_destroy instep|inserting|held|heldlast +pN +balancer <balancer>");
     delete m;
     if (CkNumPes() < 2) CkAbort("array_destroy: needs 2 or more PEs");
     if (LBManager::Object()->getNLoadBalancers() == 0)
       CkAbort("array_destroy: needs a balancer (+balancer RotateLB)");
     mainProxy = thisProxy;
-    e = CProxy_Elem::ckNew(onPe(1, 0));
+    e = CProxy_Elem::ckNew(onPe(1, ePe()));
     if (scenario == kInStep) {
       h = CProxy_Holder::ckNew(onPe(1, 0));
       w = CProxy_Victim::ckNew(onPe(1, 1));
@@ -143,7 +148,7 @@ class Main : public CBase_Main {
       step = 1;
       e[0].step();
       CkStartQD(CkCallback(CkIndex_Main::step1Quiet(), thisProxy));
-    } else if (scenario == kHeld) {
+    } else if (isHeld()) {
       step = 1;
       e[0].step();  // E reports joined() once its AtSync() has returned
     } else {
@@ -173,7 +178,7 @@ class Main : public CBase_Main {
 
   void heldQuiet() {
     static const char* after[] = {"W1 (X still registering)", "W2 (held no registration)",
-                                  "X on PE 0 only (the other PEs hold the step)"};
+                                  "X on E's PE only (the other PEs hold the step)"};
     if (heldPhase < 3) {
       if (resumedLast)
         CkAbort("array_destroy held: E resumed after destroying %s: a PE's barrier came on "
@@ -187,9 +192,10 @@ class Main : public CBase_Main {
     if (heldPhase == 1)
       CProxy_CkArray(w2.ckGetArrayID()).ckDestroy();
     else if (heldPhase == 2)
-      destroyOn(x, 0);
+      destroyOn(x, ePe());
     else
-      for (int pe = 1; pe < CkNumPes(); pe++) destroyOn(x, pe);
+      for (int pe = 0; pe < CkNumPes(); pe++)
+        if (pe != ePe()) destroyOn(x, pe);
     CkStartQD(CkCallback(CkIndex_Main::heldQuiet(), thisProxy));
   }
 
@@ -263,7 +269,7 @@ class Elem : public CBase_Elem {
   Elem(CkMigrateMessage* m) : CBase_Elem(m) {}
   void step() {
     AtSync();
-    if (scenario == kHeld) mainProxy.joined();
+    if (isHeld()) mainProxy.joined();
   }
   void ResumeFromSync() override {
     steps++;

@@ -615,20 +615,20 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS3) $(call run, ./sync_resume_check +p6 -mode 6 -steps 4 -expectsync 4 +balancer GreedyCentralLB)
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect rotate -trigger 1 -steps 4 +balancer RotateLB)
 	# The barrier's kick goes up the process spanning tree to process 0, which
-	# broadcasts it (kickup.awk): in every step process 0 broadcasts once, after
-	# as many hops up as the trigger's process is deep, and every PE fires. The
-	# one trigger on PE 0 (-trigger 1), on the last PE, a leaf (-trigger 2), on
-	# rank 1 of the last of 3 processes of 2 PEs, and moved one PE on at every
-	# step (-trigger 3), which a process that kept last step's state would get
-	# wrong.
-	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -expect rotate -trigger 1 -steps 4 +balancer RotateLB +LBDebug 3) > kick.out 2>&1 || { cat kick.out; exit 1; }
-	awk -v pes=8 -v ppn=1 -v src=0 -v steps=4 -f kickup.awk kick.out
-	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -expect rotate -trigger 2 -steps 4 +balancer RotateLB +LBDebug 3) > kick.out 2>&1 || { cat kick.out; exit 1; }
-	awk -v pes=8 -v ppn=1 -v src=7 -v steps=4 -f kickup.awk kick.out
-	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect rotate -trigger 2 -steps 4 +balancer RotateLB +LBDebug 3) > kick.out 2>&1 || { cat kick.out; exit 1; }
-	awk -v pes=6 -v ppn=2 -v src=2 -v steps=4 -f kickup.awk kick.out
-	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -expect rotate -trigger 3 -steps 6 +balancer RotateLB +LBDebug 3) > kick.out 2>&1 || { cat kick.out; exit 1; }
-	awk -v pes=8 -v ppn=1 -v rotate=1 -v srcpe=0 -v steps=6 -f kickup.awk kick.out
+	# broadcasts it (kickup.awk). The one trigger moves one PE on at every step
+	# (-trigger 2), so the kick starts on process 0, in the middle of the tree,
+	# on leaves, and on each rank of a process: in every step process 0
+	# broadcasts once, after as many hops up as the trigger's process is deep,
+	# and every PE fires.
+	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -expect rotate -trigger 2 -steps 8 +balancer RotateLB +LBDebug 3) > kick.out 2>&1 || { cat kick.out; exit 1; }
+	awk -v pes=8 -v ppn=1 -v steps=8 -f kickup.awk kick.out
+	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect rotate -trigger 2 -steps 6 +balancer RotateLB +LBDebug 3) > kick.out 2>&1 || { cat kick.out; exit 1; }
+	awk -v pes=6 -v ppn=2 -v steps=6 -f kickup.awk kick.out
+	# The kick passes a process whose client has not called AtSync (-trigger 3:
+	# the trigger on process 7, a second client on process 1, released only
+	# after PE 0's barrier has fired).
+	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -expect rotate -trigger 3 -steps 4 +balancer RotateLB +LBDebug 3) > kick.out 2>&1 || { cat kick.out; exit 1; }
+	awk -v pes=8 -v ppn=1 -v steps=4 -v src=7 -f kickup.awk kick.out
 	rm -f kick.out
 	# The 4-level tree with three process groups (3 processes of 2 PEs): at
 	# speed 500 group 0 sends two moves that each fit an int but whose sum,

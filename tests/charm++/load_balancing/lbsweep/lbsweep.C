@@ -164,10 +164,12 @@
 // odd ones; each element answers with its report, so the count checks that
 // every element got it. Synchronized resume is the default, so the trigger is
 // resumed only after every PE has made its moves. With -trigger 2 the Trigger
-// is on the last PE instead, a leaf of the process spanning tree, so the
-// barrier's kick goes up to process 0 and down the other branches. With
-// -trigger 3 it starts on PE 0 and is migratable, so RotateLB moves it one PE
-// on at every step and the kick starts from a different process each time.
+// starts on PE 0 and is migratable, so RotateLB moves it one PE on at every
+// step and the barrier's kick starts from a different PE each time. With
+// -trigger 3 the Trigger is on the last PE, and a second one sits on the first
+// rank 0 the kick passes on its way up to process 0; it calls AtSync only after
+// Main has seen PE 0's barrier fire, so the kick must pass a process whose
+// client is still running.
 //
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
@@ -179,6 +181,8 @@
 //       [-speedcheck 1] [-trigger 1|2|3]
 //       +balancer GreedyLB
 #include "lbsweep.decl.h"
+
+#include "cksyncbarrier.h"
 
 #include "DiffusionGraph.h"
 #include "DiffusionWithin.h"
@@ -755,6 +759,15 @@ class Elem : public CBase_Elem
   }
 };
 
+// -trigger 3: the first rank 0 the kick passes on its way up from the last PE
+// (CkSyncBarrier::kickUp), other than the last PE itself.
+static int latePe()
+{
+  const int src = CkNumPes() - 1, node = CkNodeOf(src);
+  return src != CkNodeFirst(node) ? CkNodeFirst(node)
+                                  : CkNodeFirst(CmiNodeSpanTreeParent(node));
+}
+
 // -trigger: the job's one AtSync client, as SpECTRE's AtSyncIndicator.
 class Trigger : public CBase_Trigger
 {
@@ -764,7 +777,7 @@ class Trigger : public CBase_Trigger
   {
     usesAtSync = true;
     usesAutoMeasure = false;
-    setMigratable(triggerMode == 3);
+    setMigratable(triggerMode == 2);
   }
   Trigger(CkMigrateMessage* m) : CBase_Trigger(m) {}
   void pup(PUP::er& p) override
@@ -776,9 +789,15 @@ class Trigger : public CBase_Trigger
   void go() { AtSync(); }
   void ResumeFromSync() override
   {
+    if (thisIndex == 1)  // -trigger 3: the late client
+    {
+      if (CkMyPe() != latePe())
+        CkAbort("lbsweep: the late client is on PE %d, not on PE %d\n", CkMyPe(), latePe());
+      return;
+    }
     resumes++;
-    const int pe = triggerMode == 2   ? CkNumPes() - 1
-                   : triggerMode == 3 ? resumes % CkNumPes()
+    const int pe = triggerMode == 2   ? resumes % CkNumPes()
+                   : triggerMode == 3 ? CkNumPes() - 1
                                       : 0;
     if (CkMyPe() != pe) CkAbort("lbsweep: the trigger is on PE %d, not on PE %d\n", CkMyPe(), pe);
     mainProxy.lbDone();
@@ -1076,7 +1095,14 @@ class Main : public CBase_Main
     if (triggerMode)
     {
       trigger = CProxy_Trigger::ckNew();
-      trigger[0].insert(triggerMode == 2 ? CkNumPes() - 1 : 0);
+      trigger[0].insert(triggerMode == 3 ? CkNumPes() - 1 : 0);
+      if (triggerMode == 3)
+      {
+        if (latePe() == 0)
+          CkAbort("lbsweep: -trigger 3 needs a rank 0 other than PE 0 on the kick's path "
+                  "(2 processes of 2 PEs, or 3 or more processes)\n");
+        trigger[1].insert(latePe());
+      }
       trigger.doneInserting();
     }
     if (deviceMode)
@@ -1130,6 +1156,18 @@ class Main : public CBase_Main
   {
     triggerSteps++;
     trigger[0].go();
+    if (triggerMode == 3) CkStartQD(CkCallback(CkIndex_Main::lateQuiet(), thisProxy));
+  }
+  // -trigger 3: the step waits for the late client, which has not called AtSync;
+  // the kick went up through its PE anyway, so PE 0's barrier has fired.
+  void lateQuiet()
+  {
+    CkSyncBarrier* b = CkSyncBarrier::object();
+    if (b->epoch() != triggerSteps || !b->stepInFlight())
+      CkAbort("lbsweep: -trigger 3: PE 0's barrier is at epoch %d (in a step: %d), expected %d "
+              "in a step: the kick waited at PE %d, whose client has not called AtSync\n",
+              b->epoch(), (int)b->stepInFlight(), triggerSteps, latePe());
+    trigger[1].go();
   }
 
   // -trigger: the step has resumed the trigger. One message to every element,

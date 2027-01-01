@@ -1,15 +1,18 @@
-# Checks the barrier's kick (cksyncbarrier.C) from the +LBDebug 3 lines, for a
-# run with one AtSync client (lbsweep -trigger): in each of the epochs 1 to
-# steps, process 0 broadcasts once, after as many hops up as the trigger's
-# process is deep in the process spanning tree (parent of n is (n-1)/4), and
-# every PE fires once. With -v rotate=1 the trigger moves one PE on at each
-# step (-trigger 3 under RotateLB): the source of epoch e is PE
-# (srcpe + e - 1) mod pes.
-#   awk -v pes=8 -v ppn=1 -v src=0 -v steps=4 -f kickup.awk out
+# Checks the barrier's kick (cksyncbarrier.C) from the +LBDebug 3 lines of
+# lbsweep -trigger 2 under RotateLB: the job's one AtSync client starts on PE 0
+# and moves one PE on at every step, so epoch e starts on PE (e - 1) mod pes.
+# In each of the epochs 1 to steps process 0 broadcasts once, after as many
+# hops up as that PE's process is deep in the process spanning tree (parent of
+# n is (n-1)/4), and every PE fires once. It assumes every step involves every
+# PE (not a TreeLB step that stops below the root, where a later epoch's
+# broadcast can overtake an earlier one). With -v src=n every epoch starts on
+# process n instead (lbsweep -trigger 3).
+#   awk -v pes=8 -v ppn=1 -v steps=8 -f kickup.awk out
+#   awk -v pes=8 -v ppn=1 -v steps=4 -v src=7 -f kickup.awk out
 function depth(n,   d) { d = 0; while (n > 0) { n = int((n - 1) / 4); d++ } return d }
 /^\[CkSyncBarrier\] epoch [0-9]+: broadcast after / {
   ep = $3 + 0; hops = $(NF - 2) + 0
-  s = rotate ? int(((srcpe + ep - 1) % pes) / ppn) : src
+  s = src != "" ? src + 0 : int(((ep - 1) % pes) / ppn)
   if (bcast[ep]++) { printf "kickup: epoch %d broadcast twice\n", ep; bad = 1 }
   if (hops != depth(s)) { printf "kickup: epoch %d: %d hop(s) up, expected %d from process %d\n", ep, hops, depth(s), s; bad = 1 }
   if (hops > maxh) maxh = hops

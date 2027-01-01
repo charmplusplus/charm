@@ -37,11 +37,13 @@ test: array_destroy
 	$(call run, ./array_destroy held +p2 +balancer RotateLB)
 	$(call run, ./array_destroy held +p4 +balancer RotateLB +randomized_msgq)
 	$(call run, ./array_destroy held +p3 +balancer GreedyCentralLB)
+	$(call run, ./array_destroy heldlast +p4 +balancer RotateLB +randomized_msgq)
 ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./array_destroy instep +p3 +balancer RotateLB)
 	$(RUN_PROCS) $(call run, ./array_destroy inserting +p3 +balancer RotateLB)
 	$(RUN_PROCS) $(call run, ./array_destroy held +p3 +balancer RotateLB)
+	$(RUN_PROCS) $(call run, ./array_destroy heldlast +p3 +balancer RotateLB)
 endif
 endif
 
