@@ -158,12 +158,19 @@ if [[ "$reconverse" = "1" ]]; then
   # Drop charmrun options (++name): there is no charmrun to take them, and
   # the program would see them as arguments. ++quiet is passed to the
   # program, which takes it as the classic machine layers do; ++local
-  # describes what this launch does anyway; others get a warning.
+  # describes what this launch does anyway; others get a warning. The
+  # options that take a separate value drop that value too, so that it
+  # does not reach the program as an argument.
   args=()
+  skip_value=0
   for a in "${cmd[@]}"; do
+    if [[ $skip_value -eq 1 ]]; then skip_value=0; continue; fi
     case "$a" in
       ++quiet) args+=("$a") ;;
       ++local) ;;
+      ++ppn|++p|++n|++np|++numHosts|++nodelist|++nodegroup|++runscript|++remote-shell|++processPerHost|++processPerSocket|++processPerCore|++processPerPU)
+        echo "$progname warning: charmrun option $a ignored on reconverse" 1>&2
+        skip_value=1 ;;
       ++*) echo "$progname warning: charmrun option $a ignored on reconverse" 1>&2 ;;
       *) args+=("$a") ;;
     esac

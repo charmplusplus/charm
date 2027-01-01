@@ -428,7 +428,14 @@ Runtime (reconverse):
   <build>/bin, next to charmc, and testrun and ampirun look for it
   there (#4169). There is no communication thread, so every core can
   run a worker PE. The manual's Running chapter has the options
-  (#4043).
+  (#4043). +p N means N PEs per process, as +ppn does; when it sizes
+  a run of several processes, process 0 prints one line giving the
+  total and pointing to +pe. ++ppn N is accepted as +ppn N. The
+  classic layout options and charmrun's sizes are now errors instead
+  of reaching the program unnoticed: +oneWthPerHost/Socket/Core/PU,
+  +auto-provision (+autoProvision), +processPerHost/Socket/Core/PU,
+  +numHosts, each also with ++, and ++p, ++n, ++np, +n, +np; the
+  error names what to give instead (reconverse #450).
 
 - Machines with no batch system: <build>/bin/sshrun starts one ssh per
   process with the variables of LCI's TCP bootstrap, places processes
