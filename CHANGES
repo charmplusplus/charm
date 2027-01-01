@@ -20,6 +20,12 @@ Since beta1:
   restarted; the restart stops with a message that says why (#4336,
   #4449).
 
+- Incompatible: a checkpoint restarts only with the same Charm++ commit,
+  build options and program that wrote it, and a process joins a rescale
+  only under the same condition; otherwise the restart or the process
+  aborts with a message that names the difference. Checkpoints written by
+  earlier 9.0 builds are refused the same way.
+
 - Incompatible: charmc compiles C++ as C++17, not C++11, and the Charm++
   sources are built as C++17 (#4306). Code that uses library features
   removed in C++17, such as std::random_shuffle, must change. The
@@ -64,6 +70,13 @@ Since beta1:
   elements of the same array insert new elements, and a new element
   joins its creator's sequence of reductions, broadcasts and AtSync
   steps. The manual no longer says any PE may insert at any time.
+
+- Rule (#4758): an initnode or initproc routine that creates a chare,
+  group, nodegroup or chare array aborts with a message. The manual
+  always said not to: a creation without constructor arguments
+  crashed, and a group or array with arguments aborted with an
+  unrelated message. A chare or an array map with arguments was
+  created, though. Create it in the mainchare.
 
 - New: regions, counters and targets (CkRegion, CkCounter, CkTarget,
   CkPut, CkGet, CkSignal), for repeated transfers into memory an object
@@ -117,7 +130,9 @@ Since beta1:
   host:port; reconverse #368, #370). Not in a program that has made
   sections (CkMulticast, CkDyn). In every build the runtime now takes the
   options +coordinator and +newcomer: a program that uses one of these
-  names for an option of its own stops at startup.
+  names for an option of its own stops at startup. While
+  charm_coordinator runs, an abort or a crash of any process ends the whole
+  job, also the processes started later.
   Builds with --enable-shrinkexpand fetch LCI from charmplusplus/lci, a
   fork with functions that LCI's own repository does not have yet and
   that LCI's maintainers have not reviewed; every other build keeps
@@ -395,6 +410,11 @@ Since beta1:
   cxi (Slingshot) is closed too. Such small puts' acknowledgements now
   wait about one network round trip (reconverse #438).
 
+- Fixed, AMPI on Linux arm64 (#4764): a rank that had moved to another PE
+  could go on using the thread-local data of the PE it left. A restart
+  from a checkpoint on fewer PEs segfaulted, and a rank that had moved
+  cleared another PE's message pool when it ended.
+
 - Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
   MPI interop TCP rendezvous port race (#4371); CkIO reads above offset
   0 and in the last reader's extra bytes (#4495, fixes #4494); Collide
@@ -418,7 +438,14 @@ Runtime (reconverse):
   <build>/bin, next to charmc, and testrun and ampirun look for it
   there (#4169). There is no communication thread, so every core can
   run a worker PE. The manual's Running chapter has the options
-  (#4043).
+  (#4043). +p N means N PEs per process, as +ppn does; when it sizes
+  a run of several processes, process 0 prints one line giving the
+  total and pointing to +pe. ++ppn N is accepted as +ppn N. The
+  classic layout options and charmrun's sizes are now errors instead
+  of reaching the program unnoticed: +oneWthPerHost/Socket/Core/PU,
+  +auto-provision (+autoProvision), +processPerHost/Socket/Core/PU,
+  +numHosts, each also with ++, and ++p, ++n, ++np, +n, +np; the
+  error names what to give instead (reconverse #450).
 
 - Machines with no batch system: <build>/bin/sshrun starts one ssh per
   process with the variables of LCI's TCP bootstrap, places processes
@@ -444,8 +471,14 @@ Runtime (reconverse):
   and receivers do not wait on each other's locks (reconverse #246,
   #319). Off by default.
 
-- Memory: +glibc_tuned_malloc, opt-in glibc malloc tuning, Linux
-  only (reconverse #275); opt-in jemalloc, CMake option
+- Memory: glibc malloc tuning, on by default in processes of 8 or
+  more PEs on Linux: mmap threshold, trim threshold and top pad of
+  32 MB, so that large blocks are reused rather than mapped and freed
+  every step; settings from MALLOC_*_ or GLIBC_TUNABLES are kept, and
+  +noglibc_tuned_malloc turns it off; +glibc_tuned_malloc turns it on
+  in smaller processes; programs linked with -memory isomalloc (every
+  AMPI program) print the line, but glibc keeps its defaults there
+  (reconverse #275, #445); opt-in jemalloc, CMake option
   RECONVERSE_USE_JEMALLOC (reconverse #272); a PE frees another PE's
   pool blocks without that PE's lock, off with
   +nomempool_remote_free (reconverse #307); the CmiMemoryUsage family

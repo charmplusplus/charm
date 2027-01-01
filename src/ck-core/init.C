@@ -364,6 +364,7 @@ void _registerCommandLineOpt(const char* opt) {
 }
 
 extern bool _roZcSizesLast;  // ckrdma.C
+extern bool _ckptTestOtherBuild;  // ckcheckpoint.C
 
 // +objid_expand, parsed by rank 0 and read by every PE after the node barrier
 static int _objidExpandFactor = 8;
@@ -419,6 +420,8 @@ static inline void _parseCommandLineOpts(char **argv)
   }
   _roZcSizesLast = CmiGetArgFlagDesc(argv, "+roZcSizesLast",
                         "Handle the readonly sizes message after the descriptors (for testing)");
+  _ckptTestOtherBuild = CmiGetArgFlagDesc(argv, "+checkpoint_test_other_build",
+                        "Testing: a disk or in-memory restart, or a process joining a rescale, sees the checkpoint or the job as another program");
   ck::objid::_objidDiag = CmiGetArgFlagDesc(argv, "+objid_diag",
                         "Count location-table events and print them per process at exit");
   _ckCoroFakeMigratePup = CmiGetArgFlagDesc(argv, "+ck_fakemigrate_pup",
@@ -1298,6 +1301,7 @@ void _registerInitCall(CkInitCallFn fn, int isNodeCall)
 void InitCallTable::enumerateInitCalls()
 {
   int i;
+  CkPupScope scope(CK_PUP_INIT_CALL);  // creating an object aborts
   if(CkMyRank()==0) 
   {
     for (i=0; i<initNodeCalls.length(); i++) initNodeCalls[i]();
@@ -1792,6 +1796,9 @@ void _initCharm(int unused_argc, char **argv)
 	
 	CmiNodeAllBarrier();
 
+	// Before the initcalls: a creation without arguments allocates its message
+	// first, and must reach the check that aborts it.
+	CkpvAccess(_msgPool) = new MsgPool();
 	// Execute the initcalls registered in modules
 	_initCallTable.enumerateInitCalls();
 
@@ -1802,7 +1809,6 @@ void _initCharm(int unused_argc, char **argv)
 	CmiNodeAllBarrier();
 
 	CkpvAccess(_myStats) = new Stats();
-	CkpvAccess(_msgPool) = new MsgPool();
 
 	CmiNodeAllBarrier();
 

@@ -4809,8 +4809,9 @@ arrays and groups.
 
 Note that these routines should only implement registration and startup
 functionality, and not parallel computation, since the Charm++ run time
-system will not have started up fully when they are invoked. In order to
-begin the parallel computation, you should use a mainchare instead,
+system will not have started up fully when they are invoked. Creating a
+chare, group, nodegroup or chare array in one of them aborts the program. In
+order to begin the parallel computation, you should use a mainchare instead,
 which gets executed on only PE 0.
 
 Event Sequence During Charm++ Startup
@@ -7884,9 +7885,7 @@ creates a group or an array:
 Without it, the PEs disagree about where elements are after PEs were added.
 A PE that joins compares the answers of its maps with those of PE 0, for up
 to 64 indices spread over the bounds of each array (its size, or what
-``setBounds`` gives), and aborts when one differs. The message is in the output
-of that new process. The abort does not end the job, whose other processes then
-wait for the new one: stop the job by hand. So a map can be asked for
+``setBounds`` gives), and aborts the job when one differs. So a map can be asked for
 any index within the bounds, also one whose element was never created. Not
 compared are a map that no array uses yet, and a map used only by arrays
 without bounds. Create such a map after the rescale if it has no
@@ -10274,6 +10273,22 @@ restarting the old checkpoint on a different number of physical
 processors. This provides the flexibility to expand or shrink your
 application when the availability of computing resources changes.
 
+A checkpoint restarts only with the program and the Charm++ build that
+wrote it. The checkpoint starts with the Charm++ commit, the build
+options that change its layout (error checking, for example) and a hash
+of what the program registered (entry methods; chares with their sizes,
+kinds and array dimensions; messages with their sizes; readonlies and
+reducers). A restart that differs in any of them aborts before it reads
+anything else, with a message that names the difference; restart with
+the program and Charm++ build that wrote the checkpoint. A program
+relinked with another set of ``-module`` or ``-tracemode`` options is a
+different program. Not compared, and so not refused: a ``pup`` method
+that changes what it packs without changing the size of its class, and
+the code of an AMPI program, which registers nothing of its own. The
+commit is the one recorded when the Charm++ build was last configured,
+which a ``make`` in the build directory does not always repeat: after
+pulling new commits, build again with ``./build ... --force``.
+
 Migratable threads (AMPI ranks, TCharm threads and threaded entry
 methods whose stacks Isomalloc manages) are restored at the addresses
 they had when the checkpoint was written, and the restart checks that
@@ -10679,6 +10694,7 @@ want to fire tasks each responsible for range A[x:y] and each subdividing that r
 until some minimal tasks size is reached, when the handler will just do the work instead of firing subtasks.
 This method is preferred to firing many
 small subtasks at once, because it minimizes the number of steals, and therefore associated synchronization overheads.
+It also keeps the queue short: at most 1024 tasks can wait in one PE's queue.
 
 
 CkLoop library
@@ -10786,8 +10802,16 @@ well as persistence of allocations across outer iterations), and after
 finishing that, steals work from other PE's task queues.
 
 CkLoopHybrid support requires the SMP mode of Charm++ and the additional
-flags ``-enable-drone-mode`` and ``-enable-task-queue`` to be passed as build
-options when Charm++ is built.
+flags ``--enable-drone-mode`` and ``--enable-task-queue`` to be passed as build
+options when Charm++ is built. In a build without ``--enable-task-queue``,
+``CkLoop_ParallelizeHybrid`` runs as an ordinary ``CkLoop_Parallelize`` and
+ignores ``staticFraction``.
+
+With ``--enable-task-queue``, ``CkLoop_ParallelizeHybrid`` must be called from
+rank 0 of a process, and differs from ``CkLoop_Parallelize`` in two ways:
+``upperRange`` and the last index passed to ``func`` are exclusive, so ``func``
+loops over ``first <= i < last``; and ``func`` stores its result as a
+``double`` for every reduction type.
 
 The changes to the CkLoop API call are the following:
 
@@ -15424,11 +15448,21 @@ processes that wait. A request whose target is the number of PEs kept plus
   stay (section :numref:`array map`): its ``pup`` runs on the new PE only.
   Without the override the PEs can disagree about where elements are, and
   messages are lost. A PE that joins compares some indices of each array
-  and aborts when it finds a difference.
-- An abort ends only the processes that were started together. When a process
-  that joined aborts, its message is in its own output, and the job, which
-  waits for it, must be stopped by hand; when the job aborts, the processes
-  that joined must be. A script that starts them can watch both.
+  and aborts the job when it finds a difference.
+- A process that joins must be built from the same Charm++ commit, with the
+  same build options, as the same program: one that differs aborts when it
+  receives the readonlies, with a message that names the difference, and
+  that abort ends the whole job (next item). A
+  request that adds PEs after a CkDyn late registration is refused.
+- When a process aborts, is killed or crashes, the whole job ends: the processes
+  that were started with it as in any job, and all others through the
+  coordinator. The message of an abort in process 0 or in a process that joined is
+  also in the output of the others; of an abort elsewhere, only in the output
+  of the processes started together. If the coordinator has ended, only the
+  processes that were started together end, and the others must be stopped by
+  hand. If the host of a process loses its power or its network, the
+  coordinator does not notice, and the processes of the other launches must be
+  stopped by hand too.
 - It gets array elements at once: after the step that carries the request,
   when the new PEs are there, another balancing step runs before the
   elements receive ``ResumeFromSync``. It uses the loads measured before
@@ -15454,8 +15488,7 @@ processes that wait. A request whose target is the number of PEs kept plus
   environment. Do not put it on a command line, which other users can see.
 - The processes that a request takes in must be waiting when it is made.
   If one has gone when the rescale point is reached, the request is
-  postponed. If one ends after that, while the PEs change, the job aborts
-  or hangs.
+  postponed. If one ends after that, while the PEs change, the job aborts.
 
 Requesting a rescale from a CCS client. A program started with
 ``++server`` (or ``++server-port N``) takes rescale requests from a

@@ -2,7 +2,6 @@
 # conv-core
 set(conv-core-h-sources
     src/util/cmitls.h
-    src/conv-core/cmipool.h
     src/libs/ck-libs/tcharm/reconverse-compat/conv-config.h
     src/libs/ck-libs/tcharm/reconverse-compat/reconverse-compat.h
     src/conv-core/conv-header.h
@@ -47,6 +46,7 @@ find_program(GIT git)
 
 if(GIT AND EXISTS ${CMAKE_SOURCE_DIR}/.git)
   execute_process(COMMAND git describe --exact-match
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
              OUTPUT_VARIABLE CHARM_VERSION_GIT
              RESULT_VARIABLE git_result
              OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -54,6 +54,7 @@ if(GIT AND EXISTS ${CMAKE_SOURCE_DIR}/.git)
              )
   if(NOT ${git_result} EQUAL 0)
     execute_process(COMMAND git describe --long --always
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
              OUTPUT_VARIABLE CHARM_VERSION_GIT
              OUTPUT_STRIP_TRAILING_WHITESPACE
              )
