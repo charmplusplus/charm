@@ -10811,11 +10811,10 @@ source code. The interface functions of this library are as follows:
 -  void **CkLoop_SetSchedPolicy**\ (CkLoop_sched
    schedPolicy=CKLOOP_NODE_QUEUE) : This function sets the scheduling
    policy of CkLoop work, three options available: ``CKLOOP_NODE_QUEUE``,
-   ``CKLOOP_TREE`` and ``CKLOOP_LIST``. The default policy, ``CKLOOP_NODE_QUEUE`` on
-   supported environments is to use node_queue message so that master or
+   ``CKLOOP_TREE`` and ``CKLOOP_LIST``. The default policy, ``CKLOOP_NODE_QUEUE``,
+   is to use node_queue message so that master or
    another idle PE delievers the CkLoop work to all other PEs.
-   ``CKLOOP_TREE`` policy is set by default for builds not supporting a node
-   queue. This policy delivers CkLoop messages on the implicit tree.
+   ``CKLOOP_TREE`` delivers CkLoop messages on the implicit tree.
    ``CKLOOP_LIST`` uses list to deliver the messages.
 
 -  void **CkLoop_Exit**\ (CProxy_FuncCkLoop ckLoop): This function is
