@@ -1000,8 +1000,9 @@ jobs:
           submodules: true
       - name: install dependencies
         run: .github/ci/apt-install.sh cmake libfabric-dev
-      - name: build (error checking on)
-        run: ./build charm++ reconverse-linux-x86_64 -j4 -g --enable-error-checking
+      # --enable-task-queue: no other job builds with it; the ckloop step uses it.
+      - name: build (error checking and the task queue on)
+        run: ./build charm++ reconverse-linux-x86_64 -j4 -g --enable-error-checking --enable-task-queue
       - name: build stress tests
         run: |
           set -e
@@ -1009,6 +1010,9 @@ jobs:
           make -C tests/charm++/anytime_bcastred CHARMC=$B/bin/charmc
           make -C tests/charm++/qd CHARMC=$B/bin/charmc
           make -C tests/charm++/megatest CHARMC=$B/bin/charmc
+          make -C tests/charm++/ckloop CHARMC=$B/bin/charmc
+      - name: ckloop with the task queue
+        run: timeout 300 tests/charm++/ckloop/ckloop_test +pe 4
       # Heavy migration config (-m 1 -c 8): every step migrates 8 of the 8
       # elements; -u repeats it on an unbounded array (hashed element ids,
       # whose home is rank 0 of a process chosen by the index hash). Exercises the #3939 class (obligation-free PEs vs reduction

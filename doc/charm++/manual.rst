@@ -10801,8 +10801,16 @@ well as persistence of allocations across outer iterations), and after
 finishing that, steals work from other PE's task queues.
 
 CkLoopHybrid support requires the SMP mode of Charm++ and the additional
-flags ``-enable-drone-mode`` and ``-enable-task-queue`` to be passed as build
-options when Charm++ is built.
+flags ``--enable-drone-mode`` and ``--enable-task-queue`` to be passed as build
+options when Charm++ is built. In a build without ``--enable-task-queue``,
+``CkLoop_ParallelizeHybrid`` runs as an ordinary ``CkLoop_Parallelize`` and
+ignores ``staticFraction``.
+
+With ``--enable-task-queue``, ``CkLoop_ParallelizeHybrid`` must be called from
+rank 0 of a process, and differs from ``CkLoop_Parallelize`` in two ways:
+``upperRange`` and the last index passed to ``func`` are exclusive, so ``func``
+loops over ``first <= i < last``; and ``func`` stores its result as a
+``double`` for every reduction type.
 
 The changes to the CkLoop API call are the following:
 
