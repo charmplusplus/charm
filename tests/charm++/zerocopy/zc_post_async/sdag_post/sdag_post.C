@@ -40,10 +40,10 @@
 // checks are made only under +bcastEpochBits (the Makefile passes 8), which
 // runs the pass every 32 broadcasts; a measured period of kCleaningPeriod
 // rounds holds two passes, and each measured window is a whole number of
-// periods. Usage is recorded at the end of each period, and the bound on a
-// phase's own growth applies to the period of the phase that grew least. A
-// leak grows every period by about the same amount; the process's own
-// structures grow in steps that land in one period or a few. For example, the
+// periods. Usage is recorded at the end of each period, and every check uses
+// each phase's period that grew least. A leak grows every period by about the
+// same amount; the process's own structures grow in steps that land in one
+// period or a few, of whichever phase runs first. For example, the
 // zero-priority level of each PE's scheduler queue is a std::deque, which
 // takes a second 4096-byte block once that PE has queued about 512 messages,
 // in whichever phase that happens. Elements never leave the SDAG loop in
@@ -158,21 +158,24 @@ public:
     // _ckBcastEpochSpareBits is nonzero under +bcastEpochBits.
     bool check = precise && _ckBcastEpochSpareBits != 0;
     static const char *phaseName[4] = {"when INLINE", "when LATE", "twin INLINE", "twin LATE"};
-    // perRound: the phase's mean growth per round; minRound: that of its
-    // cleaning period that grew least
+    // perRound: the phase's mean growth per round (printed only); minRound: that
+    // of its cleaning period that grew least, which every check uses, because
+    // one-time growth lands in whichever phase runs first; a period that shrank
+    // (a structure freed) counts as 0
     double perRound[4], minRound[4];
     for (int p = 0; p < 4; p++) {
       perRound[p] = ((double)mark[p].back() - (double)mark[p].front()) / (leakRounds - kWarmRounds);
-      minRound[p] = perRound[p];
+      minRound[p] = std::max(0.0, perRound[p]);
       for (size_t k = 1; k < mark[p].size(); k++)
         minRound[p] = std::min(
-            minRound[p], ((double)mark[p][k] - (double)mark[p][k - 1]) / kCleaningPeriod);
+            minRound[p],
+            std::max(0.0, ((double)mark[p][k] - (double)mark[p][k - 1]) / kCleaningPeriod));
     }
     // Deliveries in this process per round.
     const int deliveries = kElemsPerPe * CkMyNodeSize();
-    const double lateVsInline = (perRound[1] - perRound[0]) / deliveries;
-    const double whenVsTwin[2] = {(perRound[0] - perRound[2]) / deliveries,
-                                  (perRound[1] - perRound[3]) / deliveries};
+    const double lateVsInline = (minRound[1] - minRound[0]) / deliveries;
+    const double whenVsTwin[2] = {(minRound[0] - minRound[2]) / deliveries,
+                                  (minRound[1] - minRound[3]) / deliveries};
     CkPrintf("sdag_post: bytes per round: when INLINE %.1f, when LATE %.1f, twin INLINE "
              "%.1f, twin LATE %.1f (%s%s)\n",
              perRound[0], perRound[1], perRound[2], perRound[3], probe,
