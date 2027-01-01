@@ -99,6 +99,16 @@ else()
   set(RECONVERSE_ERROR_CHECKING OFF CACHE STRING "set from Charm++'s error checking" FORCE)
 endif()
 
+# The task queue (--enable-task-queue, or the OpenMP integration) must be on in
+# both or in neither: Charm++ and CkLoop use the queues that reconverse creates.
+# A plain variable does not reach reconverse, whose option() drops it on the
+# first configure (CMake policy CMP0077).
+if(CMK_TASKQUEUE)
+  set(CMK_TASKQUEUE ON CACHE BOOL "set from Charm++'s --enable-task-queue" FORCE)
+else()
+  set(CMK_TASKQUEUE OFF CACHE BOOL "set from Charm++'s --enable-task-queue" FORCE)
+endif()
+
 # Reconverse's build directory lives under charm's, not in the source tree, so
 # an out-of-tree reconverse (and the submodule itself) stays clean.
 add_subdirectory(${_reconverse_src} ${CMAKE_BINARY_DIR}/reconverse)
