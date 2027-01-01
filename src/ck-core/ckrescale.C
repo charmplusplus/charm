@@ -53,7 +53,6 @@ struct RescaleStateMsg {
   int lbIndex;                // LBManager's current balancer
   int centralPe;              // +LBCentPE's, in the present numbering
   int syncResume;             // _lb_args': CkLBSetAsync(true) leaves it set
-  int regionMessages;         // +region_messages
   size_t size;
 };
 
@@ -317,7 +316,6 @@ static void sendState() {
     m->lbIndex = LBManager::Object() != nullptr ? LBManager::Object()->currentLB() : 0;
     m->centralPe = _lb_args.central_pe();
     m->syncResume = _lb_args.syncResume();
-    m->regionMessages = CkPersistentMessageMode();
     m->size = s.size();
     PUP::toMem p(m + 1, PUP::er::IS_CHECKPOINT);
     pupState(p, homes);
@@ -385,7 +383,6 @@ void _ckRescaleStateHandler(void *msg) {
   g_startCount = m->startCount;
   _lb_args.central_pe() = m->centralPe;
   _lb_args.syncResume() = m->syncResume != 0;
-  CkPersistentSetMessageMode(m->regionMessages != 0);
   _inrestart = g_joining = true;
   PUP::fromMem p(m + 1, PUP::er::IS_CHECKPOINT);
   std::vector<int> homes;

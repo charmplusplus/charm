@@ -88,8 +88,8 @@ int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply
                      double giveUpAfter = 0);
 
 // On PE 0: the number of processes that wait to join this job. They were
-// started with the same program and options plus +newcomer, and both they and
-// the job with +coordinator <host>:<port>. A process that joins gets the readonlies
+// started with the same program and +newcomer, run with the job's options, and
+// both they and the job have +coordinator <host>:<port>. A process that joins gets the readonlies
 // and PE 0's copy of every group and nodegroup, as a restart on more PEs does,
 // so these need migration constructors and pup routines. Array
 // elements come to it in the load balancing step that takes it in.
