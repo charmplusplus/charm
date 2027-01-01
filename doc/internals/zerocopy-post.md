@@ -28,7 +28,9 @@ time on the sender rather than by omitting these forms, as charmxi does for
 and the alternatives instead of being a C++ "no member" error (issue
 charm#4484 proposes omitting them). A constructor with `nocopypost`
 parameters, and a group, nodegroup or array constructor with `nocopy`
-parameters, is a charmxi error (`Entry::check`). So the only post message is `CMK_ZC_P2P_RECV_MSG`, and every `NcpyEmInfo` of the post API has
+parameters, is a charmxi error (`Entry::check`), and so is an `[inline]` or
+`[local]` entry method with zero-copy parameters, whose direct call would make
+no transfer (P88 inlineLocalNocopy). So the only post message is `CMK_ZC_P2P_RECV_MSG`, and every `NcpyEmInfo` of the post API has
 mode `P2P_RECV`.
 
 ## Tables keyed by object

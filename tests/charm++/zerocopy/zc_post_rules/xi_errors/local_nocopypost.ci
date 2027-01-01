@@ -1,0 +1,7 @@
+// error: the 'local' entry method A::f cannot take nocopy, nocopypost or nocopydevice parameters
+module xe_local_nocopypost {
+  array [1D] A {
+    entry A();
+    entry [local] void f(int n, nocopypost double data[n]);
+  };
+};

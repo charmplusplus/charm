@@ -159,6 +159,19 @@ void Entry::check() {
                      "sends [combo P61]",
                      first_line_);
 
+  // The direct call of an [inline] or [local] entry method would pass the
+  // buffer descriptor itself: no transfer, post entry method or source
+  // callback runs on that path.
+  if ((isInline() || isLocal()) && param && param->hasRdma()) {
+    XStr msg;
+    msg << "the " << (isInline() ? "'inline'" : "'local'") << " entry method "
+        << container->baseName(0) << "::" << name
+        << " cannot take nocopy, nocopypost or nocopydevice parameters: its direct "
+           "call makes no zero-copy transfer; use plain parameters, or drop the "
+        << (isInline() ? "'inline'" : "'local'") << " attribute [combo P88]";
+    XLAT_ERROR_NOCOL(msg.get_string(), first_line_);
+  }
+
   // ckNew marks a collection's creation message CMK_ZC_BCAST_SEND_MSG, but the
   // creation paths never call CkRdmaPrepareZCMsg. A chare constructor is a
   // point-to-point send and is not affected.

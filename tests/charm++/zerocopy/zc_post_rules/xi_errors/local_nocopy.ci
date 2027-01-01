@@ -1,0 +1,7 @@
+// error: the 'local' entry method G::f cannot take nocopy, nocopypost or nocopydevice parameters: its direct call makes no zero-copy transfer; use plain parameters, or drop the 'local' attribute [combo P88]
+module xe_local_nocopy {
+  group G {
+    entry G();
+    entry [local] void f(int n, nocopy double data[n]);
+  };
+};

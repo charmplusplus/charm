@@ -5732,7 +5732,8 @@ inline
    compatibility with existing code. If the recipient resides on a
    different PE, a regular message is sent with the message arguments
    packed up using PUP, and inline has no effect. An example “inlineem”
-   can be found in ``tests/charm++/megatest``.
+   can be found in ``tests/charm++/megatest``. Inline entry methods cannot
+   take nocopy, nocopypost or nocopydevice parameters.
 
 local
    entry methods are equivalent to normal function calls: the entry
@@ -5747,7 +5748,8 @@ local
    of perfect forwarding for inline entry methods also applies to local
    entry methods. Furthermore, input parameters are not required to be
    PUPable. Considering that these entry methods always execute
-   immediately, they are allowed to have a non-void return value. An
+   immediately, they are allowed to have a non-void return value. They
+   cannot take nocopy, nocopypost or nocopydevice parameters. An
    example can be found in ``examples/charm++/hello/local``.
 
 whenidle

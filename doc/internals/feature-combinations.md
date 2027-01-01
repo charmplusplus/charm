@@ -309,6 +309,7 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | an SDAG `when`-buffered `[reductiontarget]` call with array parameters (one array, alone or with one other parameter; or any other list of plain parameters, whose reduced data is in the marshalled layout) x migration, every P and R row | supported P60 | the arrays point into the `CkReductionMsg`, not into a marshalled message; the closure owns that message (`_impl_redn`, `Entry::closureOwnsRednMsg`, `xi-Entry.C`), pups it and frees it. Without an array parameter the values are copied and the reduction wrapper frees the message. A disk checkpoint packs the closure with the same pup; a restart was run by hand and has no CI test (#4635) | `sdag`: sdag_tests `+p4` (results of reductions to each form, and one to a `CkReductionMsg*` target, buffered across a migration started at quiescence; the memory test checks that the messages are freed; 1 process, and 2 in CI's lcrun step) | yes |
 | CkDyn late registration (`CkDynRegisterClassLate`), or a reducer registered after start-up, x a rescale that adds PEs | refused P84 rescaleLateClasses | PE 0 refuses the request (`LBManager::rescaleRefusal`, `_registeredLate()`, register.C; `CkReduction::addReducer` counts too): a process that joins registers at start-up only, so it lacks the late ones. Remedy: register every class at start-up (`CkDynRegisterClass`) and every reducer in an initnode routine; CkDyn manual, "Late registration" | `rescale` `shrink -mainreducer` (the reducer; no test registers a class late) | shrinkexpand |
 | `[reductiontarget]` x `nocopy`, `nocopypost` or `nocopydevice` parameters | refused P61 | charmxi (`Entry::check`, `xi-Entry.C`) rejects the `.ci` file: the reduction wrapper would read the buffer descriptors out of the reduced data, where no reducer puts them. Remedy: a plain parameter, and another entry method for zero-copy sends | `sdag`: xi-errors (`xi_errors/nocopy_reductiontarget.ci`; greps the message and `[combo P61]`) | yes |
+| `[inline]` or `[local]` entry method x `nocopy`, `nocopypost` or `nocopydevice` parameters | refused P88 inlineLocalNocopy | charmxi (`Entry::check`, `xi-Entry.C`) rejects the `.ci` file, naming the entry method: the direct call would pass the buffer descriptor itself, with no transfer, post entry method or source callback (the generated code did not compile). Remedy: plain parameters, or drop the attribute. No application or library declares such an entry method | `zerocopy/zc_post_rules`: xi-errors (`xi_errors/*.ci`: `[inline]` and `[local]` with each kind of parameter, on an array, a group and a nodegroup; greps the message and `[combo P88]`) | yes |
 
 Left out on purpose: balancing through an application's own object manager (NAMD; former row "LB by object manager", M46-M48). It is NAMD's own older abstraction, and charm needs no tests for it (Kale, 2026-12-11).
 
@@ -502,6 +503,7 @@ One name per id (section 3), sorted by id. M46-M48 are the ids of the row left o
 | P85 | rescaleRecordReplay |
 | P86 | createInInitCall |
 | P87 | chareDepDestroyed |
+| P88 | inlineLocalNocopy |
 
 ## 5. Planned (not merged; not in the cells)
 
