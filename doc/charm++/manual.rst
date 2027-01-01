@@ -15522,9 +15522,12 @@ run of one process, refuses the request.
   number. The request is refused at the step (``[combo P73]``) while one is on
   a PE that it removes or whose number it changes, or was created from there
   with an id (``CProxy_X::ckNew`` that returns a proxy). Chares on PE 0, and on
-  PEs below the first one that is removed, are not affected. CkLoop makes no
-  such chares in a rescalable run: its loops run on the calling PE, which
-  calls the loop's function once, with the whole range.
+  PEs below the first one that is removed, are not affected. A chare that was
+  deleted shortly before the step may still count, because the PE that created
+  it has not yet been told of the deletion: the reply then gives the same
+  reason, and the program can make the request again at a later step. CkLoop
+  makes no such chares in a rescalable run: its loops run on the calling PE,
+  which calls the loop's function once, with the whole range.
 - Sections. An array section, also one over several arrays, is kept, with
   its reduction client, wherever it was created: its proxies stay valid, and
   the runtime builds its multicast tree again before the program goes on. A
