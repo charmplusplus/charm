@@ -10694,6 +10694,7 @@ want to fire tasks each responsible for range A[x:y] and each subdividing that r
 until some minimal tasks size is reached, when the handler will just do the work instead of firing subtasks.
 This method is preferred to firing many
 small subtasks at once, because it minimizes the number of steals, and therefore associated synchronization overheads.
+It also keeps the queue short: at most 1024 tasks can wait in one PE's queue.
 
 
 CkLoop library
