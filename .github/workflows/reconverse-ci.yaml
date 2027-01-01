@@ -1012,7 +1012,7 @@ jobs:
           make -C tests/charm++/megatest CHARMC=$B/bin/charmc
           make -C tests/charm++/ckloop CHARMC=$B/bin/charmc
       - name: ckloop with the task queue
-        run: timeout 300 tests/charm++/ckloop/ckloop_test +pe 4
+        run: timeout 300 tests/charm++/ckloop/ckloop_test -taskqueue +pe 4
       # Heavy migration config (-m 1 -c 8): every step migrates 8 of the 8
       # elements; -u repeats it on an unbounded array (hashed element ids,
       # whose home is rank 0 of a process chosen by the index hash). Exercises the #3939 class (obligation-free PEs vs reduction

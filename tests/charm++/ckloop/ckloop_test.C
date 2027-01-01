@@ -6,7 +6,8 @@
 //
 // CkLoop_ParallelizeHybrid runs too, from rank 0.  In a build with
 // --enable-task-queue it puts chunks in the PEs' task queues, where idle PEs
-// steal them; in other builds it is an ordinary CkLoop.
+// steal them; in other builds it is an ordinary CkLoop.  With -taskqueue the
+// test aborts unless Charm++ and reconverse were both built with the option.
 //
 // CkLoop uses the PEs of a process as helpers only in SMP and multicore
 // builds; other builds skip the test.
@@ -16,6 +17,7 @@
 // reliably fail without that lock.
 
 #include <atomic>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -89,7 +91,16 @@ static void hybridBody(int first, int last, void* result, int paramNum, void* pa
 class Caller : public CBase_Caller
 {
 public:
-  Caller() {}
+  Caller(int needTaskQueue)
+  {
+    if (!needTaskQueue) return;
+#if CMK_TASKQUEUE
+    if (!CpvInitialized(CsdTaskQueue) || CpvAccess(CsdTaskQueue) == NULL)
+      CkAbort("ckloop: PE %d has no task queue: reconverse was built without it\n", CkMyPe());
+#else
+    CkAbort("ckloop: -taskqueue needs a build with --enable-task-queue\n");
+#endif
+  }
 
   void setPolicy(int sched)
   {
@@ -158,6 +169,7 @@ class Main : public CBase_Main
 public:
   Main(CkArgMsg* m) : current(0), policy(0)
   {
+    const int needTaskQueue = m->argc > 1 && strcmp(m->argv[1], "-taskqueue") == 0;
     delete m;
 #if !CMK_SMP
     CkPrintf("ckloop: skipped, needs an SMP or multicore build\n");
@@ -177,7 +189,7 @@ public:
       for (int reduction : {CKLOOP_NONE, CKLOOP_INT_SUM, CKLOOP_FLOAT_SUM, CKLOOP_DOUBLE_SUM})
         cases.push_back({chunks, reduction, 1, 0, 1});
     CkLoop_Init();
-    callers = CProxy_Caller::ckNew();
+    callers = CProxy_Caller::ckNew(needTaskQueue);
     CkStartQD(CkCallback(CkIndex_Main::start(), thisProxy));
 #endif
   }
