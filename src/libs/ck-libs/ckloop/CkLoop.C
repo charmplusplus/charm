@@ -509,16 +509,10 @@ CkPrintf("ptr %d\n", (long) notifyMsg->ptr);
 
 void FuncCkLoop::destroyHelpers() {
   if (helperPtr == NULL) return;
-  int pe = CmiMyRank()+1;
-  for (int i = 0; i < numHelpers; i++) {
-    if (pe >= CmiMyNodeSize()) pe -= CmiMyNodeSize();
-    DestroyNotifyMsg *tmp = new DestroyNotifyMsg;
-    envelope *env = UsrToEnv(tmp);
-    env->setMsgtype(ForChareMsg);
-    env->setEpIdx(CkIndex_FuncSingleHelper::destroyMyself());
-    env->setSrcPe(CkMyPe());
-    CmiSetHandler(env, _charmHandlerIdx);
-    CmiPushPE(pe, (void *)(env));
+  for (int rank = 0; rank < numHelpers; rank++) {
+    if (helperPtr[rank] == nullptr) continue;
+    CProxy_FuncSingleHelper(helperPtr[rank]->ckGetChareID()).destroyMyself();
+    helperPtr[rank] = nullptr;  // from here on the caller runs every chunk
   }
 }
 

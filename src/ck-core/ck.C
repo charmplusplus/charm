@@ -1191,7 +1191,8 @@ static inline void _processForPlainChareMsg(CkCoreState *ck,envelope *env,void *
  is freed, counted as processed (for a reduction manager's message, also as
  handled: CkReductionNoteDropped), and NULL is returned; this includes any message
  whose group dependency was destroyed. So every message passed in must have
- been counted with _qd->create(). A zero-copy receive message is counted but
+ been counted with _qd->create(). The creation message of a chare that its creator
+ has a handle to aborts instead (P87). A zero-copy receive message is counted but
  not freed, as in delivery to a nokeep entry; this includes one for an entry
  that is not nokeep (a [threaded] one), which delivery would hand over to the
  entry. See doc/internals/array-send-order.md.
@@ -1206,6 +1207,12 @@ static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelop
 		entry.enqMsg(env);
 	CmiImmediateUnlock(CkpvAccess(_groupTableImmLock));
 	if (destroyed) {
+		// The creator waits for the location of a chare that it has a handle to.
+		if (env->getMsgtype() == NewChareMsg && env->getVidPtr() != NULL)
+			CkAbort("A chare %s cannot be created on PE %d: the group or array %d that its creation "
+			        "depends on (CkEntryOptions::setGroupDepID) was destroyed [combo P87]. Destroy it "
+			        "after the chare has been created, for example at quiescence.\n",
+			        _chareTable[_entryTable[env->getEpIdx()]->chareIdx]->name, CkMyPe(), groupID.idx);
 		ck->process(); // matches the count made when the message was sent
 		CkReductionNoteDropped(env->getEpIdx());  // and the reduction manager's count
 		if (!_isZcRecvMsg(env))
@@ -1849,7 +1856,9 @@ void CkSendMsg(int entryIdx, void *msg,const CkChareID *pCid, int opts)
   int destPE=_prepareMsg(entryIdx,msg,pCid);
   _TRACE_CREATION_1(env);
   CpvAccess(_qd)->create();
-  if (opts & CK_MSG_SKIP_OR_IMM)
+  if (destPE == CkMyPe() && CkSingletonHold(env)) {
+    // sent when the location of the chare is known
+  } else if (opts & CK_MSG_SKIP_OR_IMM)
     _noCldEnqueue(destPE, env);
   else
     _CldEnqueue(destPE, env, _infoIdx);

@@ -28,10 +28,16 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(call aborts,+p2 -badhandle -1,$(NO_ID))
 	$(call aborts,+p2 -badhandle -2,$(NO_ID))
 	$(call aborts,+p2 -badhandle 2,$(NO_ID))
+	$(call aborts,+p2 -badhandle 1,$(NO_ID_THERE))
+	$(call aborts,+p1 -deadheld,$(GONE))
+	$(call aborts,+p1 -depgone,$(DEP_GONE))
+	$(call aborts,+p2 -depgone,$(DEP_GONE))
 endif
 
 GONE = no longer exists: it was deleted
 NO_ID = through a handle that holds no chare.s id and names PE
+DEP_GONE = A chare Target cannot be created .*\[combo P87\]
+NO_ID_THERE = through a handle that holds no chare.s id (0x3)
 
 # $(1): arguments of a run that must abort; $(2): text it must print. A message
 # to a deleted chare, or through a handle that a checkpoint of an older version

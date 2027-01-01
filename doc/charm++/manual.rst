@@ -925,6 +925,14 @@ takes two arguments, an ``int`` and a ``double``.
 
          CProxy_C chareProxy = CProxy_C::ckNew(1, 10.0, destPE);
 
+#. This will do the same without a proxy. The creating PE then gets no messages
+   about the chare, which saves two for each chare placed on another PE. Use it
+   for chares to which their creator sends nothing:
+
+   .. code-block:: c++
+
+         CProxy_C::ckNew(1, 10.0, (CkChareID *)nullptr, destPE);
+
 For an example of chare creation in a full application, see
 ``examples/charm++/fib`` in the Charm++ software distribution, which
 calculates Fibonacci numbers in parallel.
@@ -4640,6 +4648,9 @@ right after ``ckNew`` returns.
 
    // The last argument to `ckNew' is the `CkEntryOptions' object from above
    CkGroupID groupBID = CProxy_GroupB::ckNew(parameters2, opts);
+
+A chare can be created with such a dependence too. If the group is destroyed
+before the chare has been created, the program aborts.
 
 Note that there can be several instances of each group type. In such a
 case, each instance has a unique group identifier, and its own set of
@@ -15511,9 +15522,12 @@ run of one process, refuses the request.
   number. The request is refused at the step (``[combo P73]``) while one is on
   a PE that it removes or whose number it changes, or was created from there
   with an id (``CProxy_X::ckNew`` that returns a proxy). Chares on PE 0, and on
-  PEs below the first one that is removed, are not affected. CkLoop makes no
-  such chares in a rescalable run: its loops run on the calling PE, which
-  calls the loop's function once, with the whole range.
+  PEs below the first one that is removed, are not affected. A chare that was
+  deleted shortly before the step may still count, because the PE that created
+  it has not yet been told of the deletion: the reply then gives the same
+  reason, and the program can make the request again at a later step. CkLoop
+  makes no such chares in a rescalable run: its loops run on the calling PE,
+  which calls the loop's function once, with the whole range.
 - Sections. An array section, also one over several arrays, is kept, with
   its reduction client, wherever it was created: its proxies stay valid, and
   the runtime builds its multicast tree again before the program goes on. A

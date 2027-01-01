@@ -85,6 +85,7 @@ struct PeState {
   std::vector<CacheSlot> cache;  // allocated at the first question
   Constructing constructing;
   // Counted for tests:
+  CmiUInt8 holds = 0;         // messages this PE held as a home
   CmiUInt8 homeForwards = 0;  // messages this PE forwarded as a home
   CmiUInt8 deathsFirst = 0;   // death notices ahead of the location notice
   CmiUInt8 repairs = 0;       // location notices this PE got as a sender
@@ -130,7 +131,17 @@ inline Chare* CkSingletonLocal(CmiUInt8 id)
 /// The PE to send a message for the chare id to; hint: the handle's onPE. Sets
 /// *ask if the message should ask the home for a location notice (null: a
 /// preview, which must not ask).
-int CkSingletonDest(CmiUInt8 id, int hint, bool* ask);
+int CkSingletonRoute(CmiUInt8 id, int hint, bool* ask);
+inline int CkSingletonDest(CmiUInt8 id, int hint, bool* ask)
+{
+  // A chare stays where it was constructed, so a handle that names its PE is
+  // right. When chares can move, the table and the cache must come first.
+  return hint >= 0 && hint < CkNumPes() ? hint : CkSingletonRoute(id, hint, ask);
+}
+/// Holds env, a message from this PE, if it is for a chare that this PE created
+/// and that is not placed yet. It must be held at once: in this PE's queue it
+/// could be overtaken by the location notice and the next message to the chare.
+bool CkSingletonHold(envelope* env);
 /// env reached this PE, and the chare id is not here: as its home, pass env on or
 /// hold it. Aborts if the chare does not exist.
 void CkSingletonForward(CmiUInt8 id, envelope* env);
