@@ -7,7 +7,7 @@ ifeq ($(CMK_TRACE_ENABLED),1)
 TRACED = shrink_traced
 endif
 
-all: rescale lbrescale shrink giveup badmap $(TRACED)
+all: rescale lbrescale shrink shrink_other giveup badmap $(TRACED)
 
 rescale: rescale.o
 	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
@@ -23,6 +23,12 @@ lbrescale.o: lbrescale.C lbrescale.decl.h
 
 shrink: shrink.o
 	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast -module CkLoop -module allGather -module CkIO
+
+shrink_other: shrink.o shrink_other.o
+	$(CHARMC) -language charm++ -o $@ $^ -module CommonLBs -module CkMulticast -module CkLoop -module allGather -module CkIO
+
+shrink_other.o: shrink_other.C
+	$(CHARMC) -c $<
 
 shrink_traced: shrink.o
 	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast -module CkLoop -module allGather -module CkIO -tracemode projections
@@ -355,7 +361,7 @@ DONE_POSTPONED = $(POSTPONE_WARNING): held array messages
 DONE_JOINED = shrink: -done round 1: a CkPut and a CkGet with .done on each of 3 PEs, 1 rescales carried out
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
-test: rescale lbrescale shrink giveup badmap $(TRACED)
+test: rescale lbrescale shrink shrink_other giveup badmap $(TRACED)
 	$(call badmap_aborts)
 	$(call passes,1,-raw,rescale: 3 rescales carried out)
 	$(call passes,1,-exit,Reconverse> Rescale 1: continuing)
@@ -584,6 +590,8 @@ endif
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
 	@# a process of another program is refused, and the job goes on
 	$(call expands,2,1,:1 $(EXPAND_OPTS),3,FOREIGN=SHRINK_OTHER=1)
+	@# also one that differs in its code only
+	$(call expands,2,1,:1 $(EXPAND_OPTS),3,FOREIGN_PROG=./shrink_other)
 	@# singleton chares: PEs join, one with the number of a PE that left; an
 	@# initproc routine that makes a chare aborts the job at startup (P86), so
 	@# no process joins (one started with it would wait for the job)
@@ -680,6 +688,6 @@ clean:
 	rm -rf shrinkckreplay_* rescale.topo.0 rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
 	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out \
 	  shrink shrink.o shrink.decl.h shrink.def.h shrink.out shrink.ckpt \
-	  shrink_traced shrink_traced.* \
+	  shrink_other shrink_other.o shrink_traced shrink_traced.* \
 	  badmap badmap.o badmap.decl.h badmap.def.h badmap.out \
 	  giveup giveup.o giveup.decl.h giveup.def.h giveup.out giveup.ckpt

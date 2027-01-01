@@ -15663,9 +15663,19 @@ processes that wait. A request whose target is the number of PEs kept plus
   Without the override the PEs can disagree about where elements are, and
   messages are lost. A PE that joins compares some indices of each array
   and aborts the job when it finds a difference.
-- A process that joins must be built from the same Charm++ commit, with the
-  same build options, as the same program, and must have the job's
-  ``LCI_ATTR_PACKET_SIZE``. One that differs does not join: it prints the
+- A process that joins must be started from the job's executable or a copy of
+  it: the build ids that the linker gives are compared. Do not build or link
+  the program again for it, on its host or during the job. Even from unchanged
+  sources that can give another build id, and the process is then refused.
+  Not compared are the code in other shared libraries (LCI's and libfabric's
+  too) and, with charm4py or Charm.jl, the Python or Julia source, since the
+  executable is ``python`` or ``julia``; these must be the same too.
+- A process that joins must use the job's libfabric provider and have its
+  ``LCI_ATTR_PACKET_SIZE``. If the hosts differ, set ``LCI_ATTR_BACKEND=ofi``
+  and ``FI_PROVIDER`` to the job's provider for it: a job can have fallen back
+  to ``tcp`` because one of its hosts may lock little memory, and a new process
+  does not know that.
+- A process that differs in one of these does not join: it prints the
   difference and exits with status 1, and the job goes on. A request that adds
   PEs is refused after a CkDyn late registration, or if the program called
   ``CkReduction::addReducer`` outside an ``initnode`` routine.
