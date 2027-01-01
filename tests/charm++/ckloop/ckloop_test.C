@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "CkLoopAPI.h"
+#include "cklocrec.h"
 
 struct LoopCase
 {
@@ -64,6 +65,8 @@ static void body(int first, int last, void* result, int paramNum, void* param)
   data->done.fetch_add(last - first + 1, std::memory_order_release);
 }
 
+static std::atomic<bool> busy(false);
+
 class Caller : public CBase_Caller
 {
 public:
@@ -73,6 +76,31 @@ public:
   {
     if (CkMyRank() == 0) CkLoop_SetSchedPolicy((CkLoop_sched)sched);
     contribute(CkCallback(CkReductionTarget(Main, next), mainProxy));
+  }
+
+  // Rank 1 is busy until the helper of rank 0 is gone, so the notice of rank 0's
+  // last loop is still in its queue then.
+  void destroyHelpers()
+  {
+    if (CkMyRank() == 1)
+    {
+      busy = true;
+      while (busy) std::this_thread::yield();
+    }
+    if (CkMyRank() != 0) return;
+    while (CkMyNodeSize() > 1 && !busy) std::this_thread::yield();
+    CkLoop_SetSchedPolicy(CKLOOP_LIST);  // a notice to every rank
+    LoopData data(CkMyNodeSize() * INDICES_PER_CHUNK);
+    CkLoop_Parallelize(body, CKLOOP_NONE, &data, CkMyNodeSize(), 0,
+                       (int)data.visits.size() - 1, 1);
+    CkLoop_DestroyHelpers();
+    thisProxy[CkMyPe()].helperGone();
+  }
+  void helperGone() { busy = false; }
+  void checkDestroyed()
+  {
+    if (CkLocalSingletons() != 0) CkAbort("ckloop: a helper was not destroyed\n");
+    contribute(CkCallback(CkReductionTarget(Main, withoutHelpers), mainProxy));
   }
 
   void run(LoopCase c)
@@ -127,6 +155,7 @@ class Main : public CBase_Main
   std::vector<LoopCase> cases;
   int current;
   int policy;
+  bool helpers = true;
 
 public:
   Main(CkArgMsg* m) : current(0), policy(0)
@@ -165,6 +194,12 @@ public:
   void finished(int errors)
   {
     if (errors) CkAbort("ckloop: test failed\n");
+    if (!helpers)
+    {
+      CkPrintf("ckloop: all tests passed\n");
+      CkExit();
+      return;
+    }
     if (++current < (int)cases.size())
     {
       next();
@@ -175,9 +210,16 @@ public:
     }
     else
     {
-      CkPrintf("ckloop: all tests passed\n");
-      CkExit();
+      callers.destroyHelpers();
+      CkStartQD(CkCallback(CkIndex_Main::destroyed(), thisProxy));
     }
+  }
+  void destroyed() { callers.checkDestroyed(); }
+  // The callers run the chunks themselves.
+  void withoutHelpers()
+  {
+    helpers = false;
+    callers.run(cases.back());
   }
 };
 

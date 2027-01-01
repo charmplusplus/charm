@@ -5,6 +5,10 @@ CHARMC=../../../bin/charmc $(OPTS)
 # case-insensitive file systems.
 all: ckloop_test
 
+# Freed memory is overwritten (macOS, glibc), so that a use of it is noticed.
+export MallocScribble = 1
+export MALLOC_PERTURB_ = 85
+
 ckloop_test: ckloop_test.decl.h ckloop_test.def.h ckloop_test.C
 	$(CHARMC) -language charm++ ckloop_test.C -o ckloop_test -module CkLoop
 

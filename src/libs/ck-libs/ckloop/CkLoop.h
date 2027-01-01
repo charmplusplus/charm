@@ -256,7 +256,6 @@ public:
   FuncSingleHelper *localHelper;
 };
 
-class DestroyNotifyMsg: public CMessage_DestroyNotifyMsg {};
 
 class FuncCkLoop : public CBase_FuncCkLoop {
     friend class FuncSingleHelper;
@@ -368,21 +367,9 @@ private:
 public:
     FuncSingleHelper();
 
-    ~FuncSingleHelper() {
-#if USE_CONVERSE_NOTIFICATION
-        for (int i=0; i<notifyMsgBufSize; i++) {
-            ConverseNotifyMsg *tmp = notifyMsg+i;
-            CurLoopInfo *loop = (CurLoopInfo *)(tmp->ptr);
-            delete loop;
-        }
-        free(notifyMsg);
-#else
-        for (int i=0; i<notifyMsgBufSize; i++) delete notifyMsg[i];
-        free(notifyMsg);
-        for (int i=0; i<TASK_BUFFER_SIZE; i++) delete taskBuffer[i];
-        free(taskBuffer);
-#endif
-    }
+    // No destructor frees the notices and their loops: another PE can still have
+    // one in its queue, also at quiescence, which does not count them.
+
 #if USE_CONVERSE_NOTIFICATION
     ConverseNotifyMsg *getNotifyMsg() {
         while (1) {

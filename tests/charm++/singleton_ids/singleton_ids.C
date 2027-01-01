@@ -26,6 +26,10 @@
 //   ./singleton_ids +pN -late [-own]     a message to a deleted chare: must
 //                                        abort ("no longer exists")
 //   ./singleton_ids +pN -late -mixed     the same for phase 7's class
+//   ./singleton_ids +pN -deadheld        a death notice while the home still holds
+//                                        a message for the chare: the same abort
+//   ./singleton_ids +pN -depgone         creates a chare that depends on a group
+//                                        that was destroyed: must abort (P87)
 //   ./singleton_ids +pN -badhandle <pe>  a send through a handle without an id
 //                                        that names this PE: must abort
 #include "singleton_ids.decl.h"
@@ -44,10 +48,20 @@ static const int kQueens = 7, kSolutions = 40, kEnough = 3;
 
 static CmiUInt8 idOfHandle(const CkChareID &c) { return CkSingletonId(c.objPtr); }
 
+// A notice about the chare id, from this PE to itself.
+static envelope *notice(int type, CmiUInt8 id) {
+  envelope *e = UsrToEnv(_allocMsg(type, 0));
+  e->setVidPtr((void *)(uintptr_t)id);
+  e->setNoticePe(CkMyPe());
+  e->setSrcPe(CkMyPe());
+  return e;
+}
+
 class Main : public CBase_Main {
   int phase = -1, churn = 20, batch = 0;
   int answers = 0, owns = 0;
-  bool late = false, own = false, mixed = false, sentLate = false;
+  bool late = false, own = false, mixed = false, sentLate = false, depGone = false;
+  CProxy_Dep dep;
   CProxy_Target target, ownHandle;
   CProxy_Mixed mixedChare;
   CProxy_Both both;
@@ -66,6 +80,17 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[i], "-late")) late = true;
       else if (!strcmp(m->argv[i], "-own")) own = true;
       else if (!strcmp(m->argv[i], "-mixed")) mixed = true;
+      else if (!strcmp(m->argv[i], "-depgone")) depGone = true;
+      else if (!strcmp(m->argv[i], "-deadheld")) {
+        const CmiUInt8 id = CkSingletonReserve();
+        CkChareID c;
+        c.onPE = -(CkMyPe() + 1);
+        c.objPtr = (void *)(uintptr_t)id;
+        CProxy_Target(c).hit(0);
+        CkMigrationStarted();
+        CkSingletonDeathNotice(notice(DeleteVidMsg, id));
+        CkAbort("singleton_ids: a message held for a dead chare was dropped\n");
+      }
       else if (!strcmp(m->argv[i], "-badhandle") && i + 1 < m->argc) {
         CkChareID c;
         c.onPE = atoi(m->argv[++i]);
@@ -88,6 +113,22 @@ class Main : public CBase_Main {
         target.hit(0);  // its last
       }
     }
+    if (depGone) {
+      phase = 100;
+      sentLate = true;
+      dep = CProxy_Dep::ckNew();
+    }
+    CkStartQD(CkCallback(depGone ? CkIndex_Main::destroyDep() : CkIndex_Main::next(), thisProxy));
+  }
+
+  void destroyDep() {
+    dep.die();
+    CkStartQD(CkCallback(CkIndex_Main::createWithDep(), thisProxy));
+  }
+  void createWithDep() {
+    CkEntryOptions opts;
+    opts.setGroupDepID(dep.ckGetGroupID());
+    CProxy_Target::ckNew(1, CkNumPes() - 1, &opts);
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
   }
 
@@ -95,7 +136,7 @@ class Main : public CBase_Main {
     if (phase == 100) {
       if (sentLate) CkAbort("singleton_ids: a message that must abort was dropped or delivered\n");
       sentLate = true;
-      if (mixed) mixedChare.copy();
+      if (mixed) mixedChare.copy(CkCallback(CkIndex_Mixed::die(), mixedChare));
       else (own ? ownHandle : target).hit(0);
       CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
       return;
@@ -135,11 +176,15 @@ class Main : public CBase_Main {
     switch (ph) {
       case 0: {
         std::vector<CProxy_Target> v;
+        const CmiUInt8 holds = CkpvAccess(_singletons).holds;
         for (int i = 0; i < kTargets; i++) {
           const int expect = kHits * (1 + P);
           v.push_back(i % 2 ? CProxy_Target::ckNew(expect) : CProxy_Target::ckNew(expect, (i / 2) % P));
           for (int k = 0; k < kHits; k++) v[i].hit(-1);
         }
+        // Held when they are sent, so that no later message can overtake them.
+        if (CkpvAccess(_singletons).holds - holds != kTargets * kHits)
+          CkAbort("singleton_ids: the creator did not hold its messages\n");
         mgr.sendAll(v, kHits);
         // Two handles of one chare are one callback target; two chares are two.
         CkCallback a(CkIndex_Target::die(), v[0]), b(CkIndex_Target::die(), v[0]), c(CkIndex_Target::die(), v[1]);
@@ -166,7 +211,7 @@ class Main : public CBase_Main {
         break;
       case 7:
         mixedChare = CProxy_Mixed::ckNew(P - 1);
-        mixedChare.copy();
+        mixedChare.copy(CkCallback(CkIndex_Mixed::die(), mixedChare));
         return CkStartQD(CkCallback(CkIndex_Main::mixedCreated(), thisProxy));
       case 8: mgr[P - 1].sendZc(CProxy_Zc::ckNew(P > 1 ? 1 : 0)); break;
       case 9:
@@ -187,14 +232,7 @@ class Main : public CBase_Main {
   // PE 0 is the home of an id whose death notice arrives first. The table is empty.
   void deathFirst() {
     const CmiUInt8 id = CkSingletonReserve();
-    auto notice = [&](int type) {
-      envelope *e = UsrToEnv(_allocMsg(type, 0));
-      e->setVidPtr((void *)(uintptr_t)id);
-      e->setNoticePe(CkMyPe());
-      e->setSrcPe(CkMyPe());
-      return e;
-    };
-    envelope *death = notice(DeleteVidMsg), *location = notice(FillVidMsg);
+    envelope *death = notice(DeleteVidMsg, id), *location = notice(FillVidMsg, id);
     const CmiUInt8 first = CkpvAccess(_singletons).deathsFirst;
     CkMigrationStarted();  // as the sender of a death notice counts it
     CkSingletonDeathNotice(death);
@@ -346,6 +384,12 @@ class Target : public CBase_Target {
   void die() { delete this; }
 };
 
+class Dep : public CBase_Dep {
+ public:
+  Dep() {}
+  void die() { delete this; }
+};
+
 struct Extra {
   virtual ~Extra() {}
   virtual int extra() { return 17; }
@@ -356,7 +400,10 @@ class Mixed : public Extra, public CBase_Mixed {
     if ((void *)static_cast<Chare *>(this) == (void *)this) CkAbort("singleton_ids: Chare is the first base\n");
     if (idOfHandle(thishandle) == 0) CkAbort("singleton_ids: the chare has no id\n");
   }
-  void copy() {
+  // die: made from the handle that ckNew returned
+  void copy(CkCallback die) {
+    if (!(die == CkCallback(CkIndex_Mixed::die(), thisProxy)))
+      CkAbort("singleton_ids: callbacks from the two handles of a chare differ\n");
     { Chare byValue(*this); }  // has the same handle; its end is not the chare's
     if (CkSingletonLocal(idOfHandle(thishandle)) == nullptr)
       CkAbort("singleton_ids: destroying a copy of a chare removed the chare\n");
