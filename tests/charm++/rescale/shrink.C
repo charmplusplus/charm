@@ -132,8 +132,8 @@
  * -deadchare=<pe>: that PE creates a singleton chare on PE 3, which dies before
  * the rescale. PE 1 sends to it before and after, which must abort.
  *
- * -earlychare: an initproc routine creates a singleton chare on PE 0, also in a
- * process that joins, which must abort.
+ * -earlychare: an initproc routine creates a singleton chare on PE 0, which must
+ * abort (P86).
  *
  * -latechare=<pe>: that PE creates a singleton chare there after the step that
  * is to carry the first request has counted them. The rescale point must be
@@ -1356,7 +1356,7 @@ public:
   }
 };
 
-// -earlychare, on PE 0; a process that joins runs this as PE 0 of a job of one
+// -earlychare, on PE 0: aborts (P86)
 void earlyChare() {
   char **argv = CkGetArgv();
   for (int i = 1; CkMyPe() == 0 && argv[i] != nullptr; i++)

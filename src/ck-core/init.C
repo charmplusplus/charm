@@ -1302,6 +1302,7 @@ void _registerInitCall(CkInitCallFn fn, int isNodeCall)
 void InitCallTable::enumerateInitCalls()
 {
   int i;
+  CkPupScope scope(CK_PUP_INIT_CALL);  // creating an object aborts
   if(CkMyRank()==0) 
   {
     for (i=0; i<initNodeCalls.length(); i++) initNodeCalls[i]();
@@ -1796,6 +1797,9 @@ void _initCharm(int unused_argc, char **argv)
 	
 	CmiNodeAllBarrier();
 
+	// Before the initcalls: a creation without arguments allocates its message
+	// first, and must reach the check that aborts it.
+	CkpvAccess(_msgPool) = new MsgPool();
 	// Execute the initcalls registered in modules
 	_initCallTable.enumerateInitCalls();
 
@@ -1807,7 +1811,6 @@ void _initCharm(int unused_argc, char **argv)
 	if (_ckRescalable && CkMyRank() == 0) CmiRescaleSetIdentity(_ckBuildIdentity().c_str());
 
 	CkpvAccess(_myStats) = new Stats();
-	CkpvAccess(_msgPool) = new MsgPool();
 
 	CmiNodeAllBarrier();
 

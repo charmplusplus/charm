@@ -584,10 +584,12 @@ endif
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
 	@# a process of another program is refused, and the job goes on
 	$(call expands,2,1,:1 $(EXPAND_OPTS),3,FOREIGN=SHRINK_OTHER=1)
-	@# singleton chares: PEs join, one with the number of a PE that left; one that made a chare before it joined
+	@# singleton chares: PEs join, one with the number of a PE that left; an
+	@# initproc routine that makes a chare aborts the job at startup (P86), so
+	@# no process joins (one started with it would wait for the job)
 	$(call expands,2,2,-chare=1 :2 $(EXPAND_OPTS),4)
 	$(call expands,3,2,-chare=1 2:1 2:1 $(EXPAND_OPTS),3)
-	$(call expandaborts,2,1,-earlychare :1 $(EXPAND_OPTS),before it joined the job.*\[combo P83\])
+	$(call expandaborts,2,0,-earlychare $(EXPAND_OPTS),A chare is created in an initproc or initnode routine.*\[combo P86\])
 	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)
 	$(call expands,2,3,:1 1 :2 $(EXPAND_OPTS),4)
 	$(call expands,2,3,-section :1 1 :2 $(EXPAND_OPTS),4)

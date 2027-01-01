@@ -127,6 +127,13 @@ Since beta1:
   joins its creator's sequence of reductions, broadcasts and AtSync
   steps. The manual no longer says any PE may insert at any time.
 
+- Rule (#4758): an initnode or initproc routine that creates a chare,
+  group, nodegroup or chare array aborts with a message. The manual
+  always said not to: a creation without constructor arguments
+  crashed, and a group or array with arguments aborted with an
+  unrelated message. A chare or an array map with arguments was
+  created, though. Create it in the mainchare.
+
 - New: regions, counters and targets (CkRegion, CkCounter, CkTarget,
   CkPut, CkGet, CkSignal), for repeated transfers into memory an object
   registers once; owners migrate at AtSync load balancing steps (#4391,
@@ -502,8 +509,14 @@ Runtime (reconverse):
   and receivers do not wait on each other's locks (reconverse #246,
   #319). Off by default.
 
-- Memory: +glibc_tuned_malloc, opt-in glibc malloc tuning, Linux
-  only (reconverse #275); opt-in jemalloc, CMake option
+- Memory: glibc malloc tuning, on by default in processes of 8 or
+  more PEs on Linux: mmap threshold, trim threshold and top pad of
+  32 MB, so that large blocks are reused rather than mapped and freed
+  every step; settings from MALLOC_*_ or GLIBC_TUNABLES are kept, and
+  +noglibc_tuned_malloc turns it off; +glibc_tuned_malloc turns it on
+  in smaller processes; programs linked with -memory isomalloc (every
+  AMPI program) print the line, but glibc keeps its defaults there
+  (reconverse #275, #445); opt-in jemalloc, CMake option
   RECONVERSE_USE_JEMALLOC (reconverse #272); a PE frees another PE's
   pool blocks without that PE's lock, off with
   +nomempool_remote_free (reconverse #307); the CmiMemoryUsage family
