@@ -15663,8 +15663,11 @@ processes that wait. A request whose target is the number of PEs kept plus
   Without the override the PEs can disagree about where elements are, and
   messages are lost. A PE that joins compares some indices of each array
   and aborts the job when it finds a difference.
-- A process that joins must be built from the same Charm++ commit, with the
-  same build options, as the same program, and must have the job's
+- A process that joins must be started from the job's executable or an
+  identical copy of it. A program compiled again after a change is another one,
+  also if only the body of a function changed: the build ids that the linker
+  gives are compared. The process must use the same libfabric provider
+  (``LCI_ATTR_OFI_PROVIDER_NAME``, ``FI_PROVIDER``) and have the job's
   ``LCI_ATTR_PACKET_SIZE``. One that differs does not join: it prints the
   difference and exits with status 1, and the job goes on. A request that adds
   PEs is refused after a CkDyn late registration, or if the program called

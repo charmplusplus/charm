@@ -1112,6 +1112,12 @@ if(CMK_BUILD_ON_CXI)
 	set(CXI ON)
 endif()
 
+# Some compilers write no build id unless asked. A process that joins a job at a
+# rescale is refused if its build id is not the job's.
+if(SHRINKEXPAND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(OPTS_LD "${OPTS_LD} -Wl,--build-id")
+endif()
+
 foreach(l BUILDOPTS CMK_AMPI_WITH_ROMIO CMK_BUILD_PYTHON CMK_CAN_LINK_FORTRAN
         CMK_CHARMDEBUG CMK_COMPILER_KNOWS_TLSDIRECTSEGREFS CMK_HAS_INT16 CMK_HAS_MMAP
         CMK_LIBJPEG CMK_MOD_EXT CMK_SUPPORTS_FSGLOBALS CMK_SUPPORTS_PIPGLOBALS
