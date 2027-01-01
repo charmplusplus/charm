@@ -189,7 +189,8 @@ public:
   void release();
   // A sender's copy: attach now (look up the receiver's current endpoint, and
   // check the one-sender rule), e.g. at setup or right after the holding
-  // element migrated, instead of at the next put.
+  // element migrated, instead of at the next put. The element does not migrate
+  // until the answer has come: a migration asked meanwhile waits for it.
   void attach();
   // The owning element's pup, on unpack: the channel arrived and reopens later.
   void arriving();
@@ -250,6 +251,9 @@ private:
                      uint64_t tag);
   void open();                 // export the buffer; assign the channel id
   void noteHolder();           // the sending element, at the first put or attach
+  void noteAnswered();         // a resolve request of this copy was answered
+  void releaseRequestHold();
+  CkLocRec* holderRecord() const;
   void startDestroy(const CkCallback& cb, bool hold);
   void destroyCheck();
   void sendDestroyed(int pe, uint64_t token);   // an attach after the destroy: the sender learns of it
@@ -302,7 +306,7 @@ private:
   uint32_t credits_seen;    // sender: credits already taken from the word
   bool shm_waiting;         // sender: listed for the per-PE credit poll (a put is queued)
   size_t landed_unseen;     // see unseenBytes()
-  uint64_t landed_seq;      // owner: the put those bytes are (from the close ack), 0 once taken
+  uint64_t landed_seq;      // owner: the put that holds the buffer untaken (onPulled or the close ack), 0 once taken
   size_t last_put_bytes;    // sender: bytes of the last put written into the buffer (carried by the closing ack)
   uint64_t last_direct_seq; // sender: that put's seq. Announced puts are read, never written.
   int sender_pe;            // the resolved sender: where credits and closings go
@@ -350,6 +354,8 @@ private:
   CmiUInt8 holder_elem;     // that element's id and location manager: a staged put's DONE
   CkGroupID holder_mgr;     //   releases the element's hold even if this copy is gone
   bool holder_known;
+  int unanswered;           // resolve requests this copy sent that have no answer yet
+  bool request_held;        // the sending element is held until they are all answered
   // Teardown (destroy()).
   bool destroying;          // owner: destroy() called; the sender's detach (its closing ack) or a read awaited
   bool destroyed;           // owner: torn down; a sender's copy: told the owner destroyed the channel

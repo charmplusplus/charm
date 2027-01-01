@@ -72,6 +72,15 @@ test: all test-abort test-batch
 	$(call run, ./$(TARGET) +p2 -q)
 	$(call run, ./$(TARGET) +p2 -r)
 	$(call run, ./$(TARGET) +p2 -a -i 30 -d 8 -u 200)
+	$(call run, ./$(TARGET) +p2 -H)
+	$(call run, ./$(TARGET) +p2 -H -m 2)
+	$(call run, ./$(TARGET) +p2 -Z)
+	$(call run, ./$(TARGET) +p2 -Z -m 2)
+	$(call run, ./$(TARGET) +p2 -Y)
+	$(call run, ./$(TARGET) +p2 -B)
+	$(call run, ./$(TARGET) +p2 -K)
+	$(call run, ./$(TARGET) +p2 -W)
+	$(call one_process,-G)
 
 # The modes that must abort, each with its message (grep -E).
 ABORT_n = CkChannel::put \(CkPut\): channel [0-9a-f]+'s sending copy is bound to PE 0, where its first put or attach ran, but is used on PE 1
@@ -79,6 +88,8 @@ ABORT_o = CkChannel::assignment or destruction: channel [0-9a-f]+'s sending copy
 ABORT_x = CkChannel: channel [0-9a-f]+ has a second sender
 ABORT_e = CkPut: channel [0-9a-f]+ was destroyed by its owner; no put may follow the destroy
 ABORT_c = CkChannel::put \(CkPut\): this object was copied, and the copy holds channel
+ABORT_R = CkChannel: channel [0-9a-f]+ was assigned again over a sender's copy that has made [0-9]+ put\(s\)
+ABORT_D = CkChannel: a sender's copy of channel [0-9a-f]+ was assigned over or destroyed with [0-9]+ put\(s\) not done
 
 # Each run must exit nonzero and print ABORT_$(1). -n and -o need one process:
 # with TESTRUN_PROCS=2 they stop at chantest's own check, counted as skipped.
@@ -96,12 +107,25 @@ define expect_abort
 	fi
 endef
 
+# A mode that needs one process: with TESTRUN_PROCS=2 it stops at chantest's
+# own check, counted as skipped. $(1): the options
+define one_process
+	@$(call run, ./$(TARGET) +p2 $(1) ) > oneproc.out 2>&1; rc=$$?; cat oneproc.out; \
+	if grep -q "needs both PEs in one process" oneproc.out; then \
+	  echo "chantest $(1) skipped (needs one process)"; \
+	elif [ $$rc -ne 0 ]; then \
+	  echo "chantest $(1): exit $$rc"; exit 1; \
+	fi
+endef
+
 test-abort: all
 	$(call expect_abort,n)
 	$(call expect_abort,o)
 	$(call expect_abort,x)
 	$(call expect_abort,e)
 	$(call expect_abort,c)
+	$(call expect_abort,R)
+	$(call expect_abort,D)
 
 # -b 4: four puts per step from a source that a 10 ms kernel on the element's
 # stream writes. Without a stream each copy must wait for the kernel, and every
@@ -129,4 +153,4 @@ test-batch: all
 	$(call expect_batch,-S,batch-S.out)
 
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out batch.out batch-S.out
+	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out batch.out batch-S.out oneproc.out

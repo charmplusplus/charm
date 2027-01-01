@@ -6,3 +6,5 @@ tests/charm++/cuda/gpumigrate
 tests/charm++/cuda/migmanifest
 tests/charm++/cuda/gpumapnone
 tests/charm++/cuda/persistent
+tests/charm++/cuda/chanattach
+tests/charm++/cuda/chanrestart

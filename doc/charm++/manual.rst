@@ -11868,7 +11868,17 @@ each put; the constructor exports the buffer. It sends the channel to the
 sender as an entry method parameter. The sender keeps its copy (for example
 ``peer = ch;``) and calls ``CkPut`` on it. The first put attaches the sender
 (it looks up the receiver's buffer and how to reach it); ``attach`` does that
-at once instead. A channel has one sender: a second array element that
+at once instead, for example in the sender's ``ckJustMigrated``, so that its
+first put after a migration does not wait for the lookup. Until the answer to
+a lookup comes, the attach's or a put's, the sending element does not migrate
+(unless the lookup was made in ``ckAboutToMigrate``, below): a migration asked
+meanwhile waits for it. ``attach`` and ``CkPut`` hold the element in its
+``ckJustMigrated`` and ``ResumeFromSync`` as they do in an entry method. Make
+no channel call (construct, put, attach, release, destroy) in
+``ckAboutToMigrate``: it runs after the runtime system has checked the
+element's migration holds, so nothing waits for that work. The lookup is a message to the
+receiving element, so do not attach or put after that element is deleted: no
+answer comes, and the sender stays where it is. A channel has one sender: a second array element that
 attaches while the first one's puts may still follow aborts, naming both
 elements. Give each sender its own channel:
 
@@ -12033,6 +12043,17 @@ buffer, and across hosts its next announce aborts the run. Call
 ``destroy(cb)`` first, and assign to the channel object only once ``cb`` has
 run. A channel is not restored from a checkpoint:
 after a restart, construct and exchange it again.
+
+Send a channel to its sender once: after either end migrates, the sender looks
+the receiver up again by itself. The same channel assigned again over a sender's
+copy that has put, or whose lookup of the receiver (the attach's or a put's) is
+not answered yet, aborts. Keep a sender's copy until every put's done callback
+has run. Assigning over the copy, deleting it, erasing it from a container,
+deleting the element that holds it, or letting an entry method's parameter
+that was put through go out of scope before then aborts; put through a copy
+you keep (``peer = ch;``). Once every done callback has run, replacing the
+copy with another channel or deleting it is allowed, also while its lookup is
+out.
 
 With ``CHARM_DEBUG_CHANNEL`` set, each protocol event prints one line. Without
 it, a PE that handles no channel event for 20 seconds while a channel waits on
