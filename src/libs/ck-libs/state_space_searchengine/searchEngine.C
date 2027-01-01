@@ -355,8 +355,6 @@ void SE_register(SE_createInitialChildrenFn f1,
   parallelLevel = f3;
   searchDepthLimit = f4;
   _lowerBoundFn = f5;
-
-  CmiPoolAllocInit(30);
 }
 
 
