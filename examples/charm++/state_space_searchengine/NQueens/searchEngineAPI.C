@@ -83,11 +83,11 @@ void createInitialChildren(Solver *solver)
 
 inline void createChildren( StateBase *_base , Solver* solver, bool parallel)
 {
-    register int lsb;
+    int lsb;
     QueenStateBase base = *((QueenStateBase*)_base);
     int n = base.numrows;
-    register int bitfield;
-    register int mask;
+    int bitfield;
+    int mask;
     int current_row = base.numrows+1;
     int childIndex = 0;
 

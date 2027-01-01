@@ -2,7 +2,6 @@
 # conv-core
 set(conv-core-h-sources
     src/util/cmitls.h
-    src/conv-core/cmipool.h
     src/libs/ck-libs/tcharm/reconverse-compat/conv-config.h
     src/libs/ck-libs/tcharm/reconverse-compat/reconverse-compat.h
     src/conv-core/conv-header.h
