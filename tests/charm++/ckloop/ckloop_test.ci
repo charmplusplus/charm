@@ -9,7 +9,7 @@ mainmodule ckloop_test {
   };
 
   group Caller {
-    entry Caller();
+    entry Caller(int needTaskQueue);
     entry void setPolicy(int sched);
     entry void run(LoopCase c);
   };

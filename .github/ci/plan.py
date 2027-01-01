@@ -24,7 +24,7 @@ JOB_DIRS = {
     "mpi_interop": ["tests/charm++/mpi-interop/"],
     "shared": ["benchmarks/charm++/pingpong/"],
     "stress": ["tests/charm++/anytime_bcastred/", "tests/charm++/qd/",
-               "tests/charm++/megatest/"],
+               "tests/charm++/megatest/", "tests/charm++/ckloop/"],
     "examples": ["examples/charm++/"],
     # Only a pull request limited to tests, examples or benchmarks leaves the
     # miniapps out; a change of the miniapps/ submodule runs the PR tier.

@@ -4,6 +4,11 @@
 // very short on purpose, so that helpers often arrive after all chunks have
 // been taken or after the loop has finished.
 //
+// CkLoop_ParallelizeHybrid runs too, from rank 0.  In a build with
+// --enable-task-queue it puts chunks in the PEs' task queues, where idle PEs
+// steal them; in other builds it is an ordinary CkLoop.  With -taskqueue the
+// test aborts unless Charm++ and reconverse were both built with the option.
+//
 // CkLoop uses the PEs of a process as helpers only in SMP and multicore
 // builds; other builds skip the test.
 //
@@ -12,6 +17,7 @@
 // reliably fail without that lock.
 
 #include <atomic>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -23,6 +29,7 @@ struct LoopCase
   int reduction;
   int sync;
   int allCallers;
+  int hybrid;
 };
 PUPbytes(LoopCase)
 
@@ -64,10 +71,36 @@ static void body(int first, int last, void* result, int paramNum, void* param)
   data->done.fetch_add(last - first + 1, std::memory_order_release);
 }
 
+// With the task queue, CkLoop_ParallelizeHybrid differs from CkLoop_Parallelize
+// in two ways: its upper bound and the chunks' are exclusive, and a chunk's
+// result is a double whatever the reduction type.
+#if CMK_TASKQUEUE
+#define HYBRID_EXCLUSIVE 1
+#else
+#define HYBRID_EXCLUSIVE 0
+#endif
+
+static void hybridBody(int first, int last, void* result, int paramNum, void* param)
+{
+#if CMK_TASKQUEUE
+  if (paramNum != CKLOOP_NONE) paramNum = CKLOOP_DOUBLE_SUM;
+#endif
+  body(first, last - HYBRID_EXCLUSIVE, result, paramNum, param);
+}
+
 class Caller : public CBase_Caller
 {
 public:
-  Caller() {}
+  Caller(int needTaskQueue)
+  {
+    if (!needTaskQueue) return;
+#if CMK_TASKQUEUE
+    if (!CpvInitialized(CsdTaskQueue) || CpvAccess(CsdTaskQueue) == NULL)
+      CkAbort("ckloop: PE %d has no task queue: reconverse was built without it\n", CkMyPe());
+#else
+    CkAbort("ckloop: -taskqueue needs a build with --enable-task-queue\n");
+#endif
+  }
 
   void setPolicy(int sched)
   {
@@ -94,9 +127,14 @@ public:
         for (auto& v : data.visits) v.store(0, std::memory_order_relaxed);
         union { int i; float f; double d; } result;
         result.d = -1;
-        CkLoop_Parallelize(body, c.reduction, &data, c.chunks, 0, range - 1, c.sync,
-                           c.reduction == CKLOOP_NONE ? NULL : (void*)&result,
-                           (REDUCTION_TYPE)c.reduction);
+        void* redResult = c.reduction == CKLOOP_NONE ? NULL : (void*)&result;
+        if (c.hybrid)
+          CkLoop_ParallelizeHybrid(0.5, hybridBody, c.reduction, &data, c.chunks, 0,
+                                   range - 1 + HYBRID_EXCLUSIVE, c.sync, redResult,
+                                   (REDUCTION_TYPE)c.reduction);
+        else
+          CkLoop_Parallelize(body, c.reduction, &data, c.chunks, 0, range - 1, c.sync,
+                             redResult, (REDUCTION_TYPE)c.reduction);
         // Without sync, the chunks may still be running.
         while (data.done.load(std::memory_order_acquire) != range)
           std::this_thread::yield();
@@ -112,8 +150,8 @@ public:
         for (auto& v : data.visits)
           if (v.load(std::memory_order_relaxed) != 1) ok = false;
         if (!ok && errors++ == 0)
-          CkPrintf("ckloop: wrong result on PE %d: chunks %d reduction %d sync %d iteration %d\n",
-                   CkMyPe(), c.chunks, c.reduction, c.sync, iter);
+          CkPrintf("ckloop: wrong result on PE %d: chunks %d reduction %d sync %d hybrid %d iteration %d\n",
+                   CkMyPe(), c.chunks, c.reduction, c.sync, c.hybrid, iter);
       }
     }
     contribute(sizeof(int), &errors, CkReduction::sum_int,
@@ -131,6 +169,7 @@ class Main : public CBase_Main
 public:
   Main(CkArgMsg* m) : current(0), policy(0)
   {
+    const int needTaskQueue = m->argc > 1 && strcmp(m->argv[1], "-taskqueue") == 0;
     delete m;
 #if !CMK_SMP
     CkPrintf("ckloop: skipped, needs an SMP or multicore build\n");
@@ -142,12 +181,15 @@ public:
       for (int reduction : {CKLOOP_NONE, CKLOOP_INT_SUM, CKLOOP_FLOAT_SUM, CKLOOP_DOUBLE_SUM,
                             CKLOOP_DOUBLE_MAX})
         for (int allCallers : {0, 1})
-          cases.push_back({chunks, reduction, 1, allCallers});
+          cases.push_back({chunks, reduction, 1, allCallers, 0});
     for (int chunks : {2, ppn, 64})
       for (int allCallers : {0, 1})
-        cases.push_back({chunks, CKLOOP_NONE, 0, allCallers});
+        cases.push_back({chunks, CKLOOP_NONE, 0, allCallers, 0});
+    for (int chunks : {1, 2, ppn, 64})
+      for (int reduction : {CKLOOP_NONE, CKLOOP_INT_SUM, CKLOOP_FLOAT_SUM, CKLOOP_DOUBLE_SUM})
+        cases.push_back({chunks, reduction, 1, 0, 1});
     CkLoop_Init();
-    callers = CProxy_Caller::ckNew();
+    callers = CProxy_Caller::ckNew(needTaskQueue);
     CkStartQD(CkCallback(CkIndex_Main::start(), thisProxy));
 #endif
   }
