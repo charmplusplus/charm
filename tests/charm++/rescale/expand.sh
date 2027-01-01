@@ -7,7 +7,8 @@
 # ends the job then. With REFUSED=1 the job must end without
 # taking them in. FOREIGN is an assignment to the environment that makes a process
 # that of another program: one is started with it before the others, must be refused
-# for that with status 1, and the job goes on.
+# for that with status 1, and the job goes on. FOREIGN_PROG is, instead, a program
+# that is refused for its build id.
 procs=$1 joining=$2
 shift 2
 run=${TESTRUN:-../../../bin/testrun}
@@ -50,11 +51,13 @@ endsoon() {
 
 TESTRUN_PROCS=$procs $run "$@" +p$procs +rescalable $at &
 job=$!
-if [ -n "$FOREIGN" ]; then
-  env "$FOREIGN" TESTRUN_PROCS=1 $run $joinargs +p1 +rescalable $at +newcomer > "$dir/foreign" 2>&1
+if [ -n "$FOREIGN$FOREIGN_PROG" ]; then
+  differs="program with"
+  [ -z "$FOREIGN_PROG" ] || differs="build id"
+  env ${FOREIGN:+"$FOREIGN"} TESTRUN_PROCS=1 $run ${FOREIGN_PROG:-$prog} ${joinargs#"$prog "} +p1 +rescalable $at +newcomer > "$dir/foreign" 2>&1
   rc=$?
   cat "$dir/foreign"
-  { [ $rc -eq 1 ] && grep -q "this process did not join: it has .program with" "$dir/foreign"; } ||
+  { [ $rc -eq 1 ] && grep -q "this process did not join: it has .$differs" "$dir/foreign"; } ||
     { echo "expand.sh: the process of another program was not refused (exit $rc)"; killtree $job; exit 1; }
 fi
 pids=
