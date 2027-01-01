@@ -846,6 +846,7 @@ class Main : public CBase_Main
   CProxy_Starter starters;  // -manual 2
   CProxy_Trigger trigger;
   int triggerSteps = 0, triggerResumes = 0;  // -trigger
+  double triggerStart = 0.0;                 // -trigger: when Main started the step
   std::vector<int> groupOf;  // -device: GPU group of each PE
   int numGroups = 0;
 
@@ -1115,6 +1116,7 @@ class Main : public CBase_Main
   void quiet()
   {
     triggerSteps++;
+    triggerStart = CkWallTimer();
     trigger[0].go();
   }
 
@@ -1123,6 +1125,8 @@ class Main : public CBase_Main
   void lbDone()
   {
     const int s = triggerSteps - 1;
+    CkPrintf("lbsweep: trigger step %d: %.3f ms from go() to the trigger's resume\n", s,
+             (CkWallTimer() - triggerStart) * 1e3);
     if (++triggerResumes != triggerSteps)
     {
       char msg[128];
