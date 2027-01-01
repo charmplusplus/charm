@@ -4890,8 +4890,9 @@ arrays and groups.
 
 Note that these routines should only implement registration and startup
 functionality, and not parallel computation, since the Charm++ run time
-system will not have started up fully when they are invoked. In order to
-begin the parallel computation, you should use a mainchare instead,
+system will not have started up fully when they are invoked. Creating a
+chare, group, nodegroup or chare array in one of them aborts the program. In
+order to begin the parallel computation, you should use a mainchare instead,
 which gets executed on only PE 0.
 
 Event Sequence During Charm++ Startup

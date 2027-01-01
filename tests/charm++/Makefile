@@ -30,6 +30,7 @@ DIRS = \
   io_serveread \
   groupdep_creator \
   singleton_ids \
+  create_in_init \
   sparse \
   sparse-coro \
   reductionTesting \

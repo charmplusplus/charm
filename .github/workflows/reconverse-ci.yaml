@@ -201,6 +201,7 @@ env:
     tests/charm++/io_serveread
     tests/charm++/groupdep_creator
     tests/charm++/singleton_ids
+    tests/charm++/create_in_init
     tests/charm++/objid_boundrecreate
     tests/charm++/anytime_bcastred
     tests/charm++/objloads

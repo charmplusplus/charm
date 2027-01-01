@@ -93,8 +93,8 @@ void CkSingletonRescale(int oldPes)
 void CkSingletonPupKeys(PUP::er& p)
 {
   if (p.isUnpacking() && state().nextSerial != 1)
-    CkAbort("Rescale: singleton chares were created on a new PE before it joined the job, for "
-            "example in an initproc routine [combo P83]. Create them in an entry method.\n");
+    CkAbort("Rescale: singleton chares were created on a new PE before it joined the job "
+            "[combo P83]. Create them in an entry method.\n");
   p | keyBase;
   p | restartBase;
   p | notRestored;

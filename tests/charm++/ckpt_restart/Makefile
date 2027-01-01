@@ -210,7 +210,7 @@ test-other-build: ckpt_restart ckpt_singleton ckpt_singleton_extra
 SINGLETON_DELETED_MSG = id 0:3, which no longer exists
 SINGLETON_OLD_MSG = were written by an older Charm++ build
 SINGLETON_PES_MSG = singleton chares are not restored by a restart on a different number of PEs
-SINGLETON_EARLY_MSG = before its singleton chares were restored \[combo P51\]
+SINGLETON_EARLY_MSG = A chare is created in an initproc or initnode routine.*\[combo P86\]
 SINGLETON_NESTED_MSG = A chare is created in the pup method or the migration constructor of S \[combo P77\]
 # $(1): arguments of a run that must abort; $(2): text its output must contain.
 define singleton_abort

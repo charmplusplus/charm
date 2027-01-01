@@ -47,7 +47,7 @@
 //                                           constructor creates a chare: must
 //                                           abort (P77)
 //   ... -early                              an initproc routine creates a chare
-//                                           before the restore: must abort (P51)
+//                                           before the restore: must abort
 //   ./ckpt_singleton +p3 +restart singleton.log [-own-ids]
 //                                           a different PE count does not
 //                                           restore singleton chares: the first
