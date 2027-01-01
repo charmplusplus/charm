@@ -39,9 +39,8 @@
 //      registration for every deleted location manager would start it here.
 //   3. X destroyed on PE 0 only: the release of PE 0's last registration turns
 //      PE 0's barrier on, and the barrier fires from the scheduler (E waits at
-//      it). Its kicks reach the other PEs of its process and the first PE of
-//      the next process, whose barriers X still holds off: they record the
-//      kick. E is not resumed.
+//      it). PE 0 is on process 0, which broadcasts the kick to every PE; the
+//      PEs whose barriers X still holds off record it. E is not resumed.
 //   4. X destroyed on every other PE (one message each): on a PE that
 //      recorded the kick, the release lets the barrier fire from the
 //      scheduler with no client there; the others fire on a kick, before or

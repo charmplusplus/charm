@@ -163,7 +163,11 @@
 // element one message, a broadcast on even steps and one send per element on
 // odd ones; each element answers with its report, so the count checks that
 // every element got it. Synchronized resume is the default, so the trigger is
-// resumed only after every PE has made its moves.
+// resumed only after every PE has made its moves. With -trigger 2 the Trigger
+// is on the last PE instead, a leaf of the process spanning tree, so the
+// barrier's kick goes up to process 0 and down the other branches. With
+// -trigger 3 it starts on PE 0 and is migratable, so RotateLB moves it one PE
+// on at every step and the kick starts from a different process each time.
 //
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
@@ -172,7 +176,7 @@
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
 //       [-skew 0] [-blockweights 1/1] [-inprocess 0] [-ghosts 1|0|2] [-grid X] [-noise f]
 //       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-withincheck 1]
-//       [-speedcheck 1] [-trigger 1]
+//       [-speedcheck 1] [-trigger 1|2|3]
 //       +balancer GreedyLB
 #include "lbsweep.decl.h"
 
@@ -751,22 +755,32 @@ class Elem : public CBase_Elem
   }
 };
 
-// -trigger 1: the job's one AtSync client, as SpECTRE's AtSyncIndicator.
+// -trigger: the job's one AtSync client, as SpECTRE's AtSyncIndicator.
 class Trigger : public CBase_Trigger
 {
  public:
+  int resumes = 0;
   Trigger()
   {
     usesAtSync = true;
     usesAutoMeasure = false;
-    setMigratable(false);
+    setMigratable(triggerMode == 3);
   }
   Trigger(CkMigrateMessage* m) : CBase_Trigger(m) {}
+  void pup(PUP::er& p) override
+  {
+    CBase_Trigger::pup(p);
+    p | resumes;
+  }
   void UserSetLBLoad() override { setObjTime(0.0); }
   void go() { AtSync(); }
   void ResumeFromSync() override
   {
-    if (CkMyPe() != 0) CkAbort("lbsweep: the trigger is on PE %d, not on PE 0\n", CkMyPe());
+    resumes++;
+    const int pe = triggerMode == 2   ? CkNumPes() - 1
+                   : triggerMode == 3 ? resumes % CkNumPes()
+                                      : 0;
+    if (CkMyPe() != pe) CkAbort("lbsweep: the trigger is on PE %d, not on PE %d\n", CkMyPe(), pe);
     mainProxy.lbDone();
   }
 };
@@ -1062,7 +1076,7 @@ class Main : public CBase_Main
     if (triggerMode)
     {
       trigger = CProxy_Trigger::ckNew();
-      trigger[0].insert(0);
+      trigger[0].insert(triggerMode == 2 ? CkNumPes() - 1 : 0);
       trigger.doneInserting();
     }
     if (deviceMode)
