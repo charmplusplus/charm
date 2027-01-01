@@ -66,6 +66,15 @@ Since beta1:
   only relinked: classes they derive from have new virtual functions.
   Every build now takes the options +coordinator and +newcomer.
 
+- Incompatible (#4657): linking CommonLBs or EveryLB no longer turns on
+  the recording of communication between objects. MetisLB and
+  RecBipartLB turn it on only when they are selected, and +LBDump,
+  +LBPrintSummary and +MetaLBModelDir turn it on. A balancer of your own
+  that reads the communication graph must call LBTurnCommOn() in its
+  constructors, or the program must run with +LBCommOn; otherwise the
+  graph is empty. libcharm (charm4py, Charm.jl) now includes the
+  balancers of CommonLBs, not only TreeLB.
+
 - Rule (#4562): after an array's initial population, only
   elements of the same array insert new elements, and a new element
   joins its creator's sequence of reductions, broadcasts and AtSync
