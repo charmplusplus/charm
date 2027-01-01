@@ -15,7 +15,8 @@ then
   # Reconverse run idiom: no charmrun. Single process is `./pgm +pe N`;
   # multi-process is `lcrun -n <procs> ./pgm +pe <total>` (set TESTRUN_PROCS).
   # Translate the classic conventions used by the tests' Makefiles: +pN or
-  # "+p N" becomes +pe N; ++ppn and ++local are meaningless here and dropped.
+  # "+p N" becomes +pe N; ++ppn (a second size option next to +pe) and
+  # ++local are dropped.
   p=1; prog=""; args=(); expect_p=0; expect_ppn=0
   for a in "$@"; do
     if [[ $expect_p -eq 1 ]];   then p=$a; expect_p=0; continue; fi
