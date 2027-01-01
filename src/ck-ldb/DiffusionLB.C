@@ -90,12 +90,49 @@ void DiffusionLB::Strategy(const DistBaseLB::LDStats* const stats)
                 "with set_avail_vector [combo M88]\n",
                 (int)p);
   }
-  thisProxy[procRoot].ReceiveStats(CkMyPe(), stats->total_walltime,
-                                   stats->objData,
-                                   numProcs > 1 ? stats->commData : std::vector<LDCommData>());
+  // Equal scores go to the earlier object in the root's list
+  // (MetricComm::selectPass), so each PE sends its objects in id order, not in
+  // the order they arrived on it.
+  std::vector<LDObjData> objsOut = stats->objData;
+  std::sort(objsOut.begin(), objsOut.end(), [](const LDObjData& a, const LDObjData& b) {
+    return a.omID() != b.omID() ? a.omID() < b.omID() : a.objID() < b.objID();
+  });
+  // A record names the PE its first send of the interval went to, which after a
+  // migration can be the receiver's previous PE; the root reads the process
+  // from it, so name where this PE's location table has the receiver now.
+  std::vector<LDCommData> comm;
+  if (numProcs > 1) comm = stats->commData;
+  CkGroupID lastOm;
+  const CkLocMgr* mgr = nullptr;
+  int refreshed = 0, objRecords = 0;
+  for (LDCommData& rec : comm)
+  {
+    if (rec.from_proc() || rec.recv_type() != LD_OBJ_MSG) continue;
+    LDObjKey dest = rec.receiver.get_destObj();
+    if (mgr == nullptr || !(dest.omID().id == lastOm))
+    {
+      lastOm = dest.omID().id;
+      mgr = dynamic_cast<const CkLocMgr*>(static_cast<IrrGroup*>(CkLocalBranch(lastOm)));
+    }
+#if CMK_GLOBAL_LOCATION_UPDATE
+    const CmiUInt8 eid = ck::ObjID(dest.objID()).getElementID();  // see CkLocMgr::lbObjID
+#else
+    const CmiUInt8 eid = dest.objID();
+#endif
+    const int pe = mgr != nullptr ? mgr->whichPe(eid) : -1;
+    objRecords++;
+    if (pe < 0 || pe >= CkNumPes() || pe == rec.receiver.lastKnown()) continue;
+    rec.receiver.init_objmsg(dest.omID(), dest.objID(), pe);
+    refreshed++;
+  }
+  if (_lb_args.debug() >= 2 && numProcs > 1)
+    CkPrintf("[DiffusionLB] step %d PE %d: receiver PE updated in %d of %d record(s)\n", step(),
+             CkMyPe(), refreshed, objRecords);
+  thisProxy[procRoot].ReceiveStats(CkMyPe(), stats->total_walltime, objsOut, comm);
 }
 
-// Root: the process's statistics, in PE order once every PE's are in.
+// Root: the process's statistics, in PE order once every PE's are in (each
+// PE's objects in id order, as Strategy sends them).
 void DiffusionLB::ReceiveStats(int pe, double walltime,
                                std::vector<LDObjData> objsIn,
                                std::vector<LDCommData> comm)
@@ -149,10 +186,8 @@ void DiffusionLB::ReceiveStats(int pe, double walltime,
     sumDev += g;
     maxDev = std::max(maxDev, g);
   }
-  dimCrit = LBCriticality();
-  dimCrit.sumHost = sumHost;
+  dimCrit = LBCriticality();  // the sums start at 0; runStep adds this root's last
   dimCrit.maxHost = maxHost;
-  dimCrit.sumDev = sumDev;
   dimCrit.maxDev = maxDev;
   dimCrit.pes = procSize;
   dimCrit.gpus = 1;  // one device per process
@@ -488,6 +523,11 @@ void DiffusionLB::maybeStartWithin()
 // the process; the arrivals' PEs go back to the neighbours that sent them.
 void DiffusionLB::withinProcess()
 {
+  // In id order, not in the order the neighbours' tokens came.
+  std::sort(arrivals.begin(), arrivals.end(), [](const DiffusionToken& a, const DiffusionToken& b) {
+    return a.handle.omID() != b.handle.omID() ? a.handle.omID() < b.handle.omID()
+                                              : a.handle.objID() < b.handle.objID();
+  });
   std::vector<double> load;
   std::vector<int> current;
   std::vector<char> movable;

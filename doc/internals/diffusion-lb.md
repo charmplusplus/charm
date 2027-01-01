@@ -52,14 +52,23 @@ goes between neighbour roots, or from a root to the PEs of its process.
 
 1. **Statistics.** On every PE `DistBaseLB` calls `Strategy`. On PE 0 it
    aborts if any PE is marked unavailable (cell M88). Every PE sends its
-   object records and its communication records (with one process, none)
-   to its root (`ReceiveStats`). The root orders them by PE,
+   object records, in id order, and its communication records (with one
+   process, none) to its root (`ReceiveStats`). A communication record names the PE its
+   first send of the interval went to, which after a migration can be the
+   receiver's previous PE, and which one depends on when a location update
+   reached the sender; each PE therefore replaces it with the PE its location
+   table holds for the receiver when it sends the records (an update that
+   arrives only after the step has started still leaves the old PE, so this
+   narrows the dependence on timing without removing it). The root orders
+   them by PE,
    counts the bytes its objects sent to each process (`countCommToProcs`) and
    resets its state for the step.
 2. **Load dimension and graph** (`runStep`, SDAG). Each root adds its
    process's host and device totals and its PE count to those of
    its children in the tree into an `LBCriticality` (one device per
-   process; sums and maxima) and sends them to its parent
+   process; sums and maxima; the at most two children's sums are added first,
+   which gives the same total in either arrival order, and its own last) and
+   sends them to its parent
    (`stepUp`). PE 0 chooses the dimension with `lbResolveDeviceDim` and
    sends the dimension and the mean process load in it down the
    tree (`stepDown`). The step's own counter, `stepNo`, is the reference
@@ -76,8 +85,9 @@ goes between neighbour roots, or from a root to the PEs of its process.
    notional load to each neighbour (`ReceiveLoadInfo`, with its host time per
    PE, device time, PE count and object count), computes the round's flows
    (`diffusionRoundFlows`), sends each neighbour its flow (`PseudoLoad`) and
-   adds the flows it receives. It then computes how much its notional load
-   changed, as a share of the larger of its load and the mean process load,
+   adds the flows it receives, in neighbour order once all have arrived. It
+   then computes how much its notional load changed, as a share of the
+   larger of its load and the mean process load,
    and its notional load over the mean process load; the largest of each
    over all processes goes up the tree (`roundUp`) and back down to every
    root (`roundDown`). The rounds stop when every process is within the
@@ -276,7 +286,11 @@ migration cost divided by the placement lifetime and the change in
 communication time (`DiffusionCostModel::commDelta`, at the tier between the
 two processes), and a move that does not pay is not made. Each neighbour may
 also take only as much of the dimension not diffused as keeps it under the
-step target (`setReceiverCapacity`).
+step target (`setReceiverCapacity`). Of objects with equal scores the earlier
+one in the process's list is taken. Each PE sends its objects in id order
+(array, then element), and the root puts the arriving objects of the
+within-process step in the same order, so ties do not depend on the order in
+which the last step's migrations or this step's tokens arrived.
 
 **Within a process** (`diffusionWithinAllocate`, `DiffusionWithin.h`).
 Non-migratable objects stay where they are. The migratable ones, staying and
