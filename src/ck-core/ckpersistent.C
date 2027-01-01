@@ -4215,8 +4215,6 @@ CkPersistentMigrationCounts& CkPersistentMigrationCountsHere() { return pe().cou
 
 bool CkPersistentMessageMode() { return g_messages; }
 
-void CkPersistentSetMessageMode(bool on) { g_messages = on; }
-
 size_t CkPersistentMsgHeaderBytes() { return sizeof(DataHdr); }
 
 size_t CkPersistentMsgBalancesHere() {

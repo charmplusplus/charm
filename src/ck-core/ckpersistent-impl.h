@@ -309,9 +309,6 @@ struct CkPersistentMigrationCounts {
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 // Whether +region_messages is on (Message mode).
 bool CkPersistentMessageMode();
-// A process that joins a job at a rescale takes the job's mode, before it has any
-// region or counter.
-void CkPersistentSetMessageMode(bool on);
 // For tests: the bytes of the header of a put or get by message, which one
 // message's limit leaves room for, with 1 KiB more (M121).
 size_t CkPersistentMsgHeaderBytes();

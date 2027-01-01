@@ -15554,6 +15554,8 @@ run of one process, refuses the request.
   with ``+traceoff``: a PE writes its log under the number it had at the
   start, and a PE that left writes no end of its log. Trace a run that does
   not rescale. A request that keeps every PE can be traced.
+- Record and replay. In a run with ``+record`` or ``+replay`` every request
+  is refused, and the run goes on (``[combo P85]``).
 - The program must be quiet at the step. The rescale point is postponed
   while an entry method message is in flight or waits in a queue, or
   while a quiescence detection (``CkStartQD``) is in progress (the list
@@ -15613,14 +15615,21 @@ no process can join any more; if it stops answering for 30 seconds, the job
 aborts. The
 job is then started with ``+coordinator <host>:<port>``. A process that is
 to join is the same program, started by itself at any time and on any
-node, with the same options and ``+newcomer``:
+node, with ``+rescalable``, the same ``+coordinator`` and ``+newcomer``:
 
 .. code-block:: bash
 
    $ export CHARM_COORDINATOR_TOKEN=$(openssl rand -hex 16)
    $ charm_coordinator --port 7777 &
    $ srun -n 4 ./app args +pe 4 +rescalable +coordinator $HOST:7777 &
-   $ srun -n 1 ./app args +pe 1 +rescalable +coordinator $HOST:7777 +newcomer &
+   $ srun -n 1 ./app +pe 1 +rescalable +coordinator $HOST:7777 +newcomer &
+
+It runs with the arguments and options of the job, which it gets from the
+coordinator, whatever else is on its own command line; it says so when they
+differ. Only its size (``+pe``, ``+p``, ``+ppn``) and ``+pemap`` are its own;
+without a ``+pemap`` of its own it is not bound to a CPU. A file or a
+directory named in the job's options must therefore have the same name on its
+node. Environment variables are not taken from the job.
 
 It registers with the coordinator, and then waits until a request
 takes it in. On PE 0, ``CkRescaleWaiting()`` returns the number of

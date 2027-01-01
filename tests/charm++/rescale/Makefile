@@ -211,6 +211,19 @@ define expands
 	rm -f shrink.out
 endef
 
+# As expands, with giveup: prints $(4). The processes that join are started without
+# the job's arguments.
+define expands_giveup
+	@JOIN_ARGS=-other LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./giveup $(3) $(TESTOPTS) > giveup.out 2>&1; rc=$$?; \
+	cat giveup.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "giveup $(3) in $(1) processes and $(2) that join: exit $$rc"; exit 1; \
+	elif ! grep -q "$(4)" giveup.out; then \
+	  echo "giveup $(3) in $(1) processes and $(2) that join: '$(4)' missing"; exit 1; \
+	fi
+	rm -f giveup.out
+endef
+
 # As expands, but exits with a nonzero status and prints $(4).
 define expandaborts
 	@LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
@@ -331,6 +344,7 @@ CKPT_IN_STEP = a disk checkpoint is in progress .* found at the step \[combo P76
 CKPT_AT_POINT = a disk checkpoint is in progress .* found at the rescale point \[combo P76\]
 # started after PE 0 has made its counts for the step, perhaps before the others have
 CKPT_LATE = a disk checkpoint is in progress .* found at the .* \[combo P76\]
+OTHER_ARGS = started with other arguments than the job
 EXPAND_OPTS = +balancer GreedyRefineCentralLB
 SHRINK_OPTS = +rescalable $(EXPAND_OPTS)
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
@@ -546,10 +560,26 @@ endif
 	$(call expands,1,1,:1 $(EXPAND_OPTS),2)
 	$(call expands,3,1,1:1 $(EXPAND_OPTS),3)
 	$(call expands,3,1,-reuse :1 $(EXPAND_OPTS),4)
-	@# a job restarted from a checkpoint: the process that joins ignores +restart
-	$(call expands,1,1,:1 $(EXPAND_OPTS),2,JOIN_ARGS="+restart no-such-dir")
-	@# the process that joins has the option and the job does not: the job's holds
-	$(call expands,2,1,:1 $(EXPAND_OPTS),3,JOIN_ARGS=+region_messages)
+	@# a process that joins runs under the job's options, not its own
+	$(call expands,2,1,:1 $(EXPAND_OPTS) +region_messages,3,JOIN_ARGS=-other,$(OTHER_ARGS))
+	$(call expands,2,1,:1 $(EXPAND_OPTS),3,JOIN_ARGS=+region_messages,$(OTHER_ARGS))
+	$(call expands,2,1,:1 $(EXPAND_OPTS) +LBCentPE 1,3,JOIN_ARGS=-other,$(OTHER_ARGS))
+	@# the job's file of the topology is not written again by the process that joins
+	$(call expands,2,1,:1 $(EXPAND_OPTS) +printTopo rescale.topo,3,JOIN_ARGS=-other,$(OTHER_ARGS))
+	@grep -q "NumPes -  2" rescale.topo.0 || { cat rescale.topo.0; exit 1; }
+	@rm -f rescale.topo.0
+ifeq ($(CMK_REPLAYSYSTEM),1)
+	@# a recorded run refuses the request, and the process that waits does not
+	@# write the log of the job's PE 0 (a gap or no log otherwise)
+	$(call expands,2,1,-refusedfirst :1 $(EXPAND_OPTS) +record +recplay-logsize 129,2,JOIN_ARGS=-other REFUSED=1,request 1: .*\[combo P85\])
+	@test -s shrinkckreplay_0.log && tr -d '\000' < shrinkckreplay_0.log | cmp - shrinkckreplay_0.log
+	@rm -f shrinkckreplay_*
+endif
+	@# a job restarted from a checkpoint, whose arguments contain +restart
+	@rm -rf giveup.ckpt
+	$(call gives_up,2,join giveup.ckpt,giveup: checkpoint written$(COMMA) 2 PEs)
+	$(call expands_giveup,2,1,+restart giveup.ckpt $(EXPAND_OPTS),giveup: PASSED after the restart$(COMMA) 3 PEs)
+	@rm -rf giveup.ckpt
 	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)
 	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
 	@# singleton chares: PEs join, one with the number of a PE that left; one that made a chare before it joined
@@ -642,7 +672,7 @@ endif
 smptest: all
 
 clean:
-	rm -rf rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
+	rm -rf shrinkckreplay_* rescale.topo.0 rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
 	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out \
 	  shrink shrink.o shrink.decl.h shrink.def.h shrink.out shrink.ckpt \
 	  shrink_traced shrink_traced.* \
