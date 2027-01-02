@@ -12043,6 +12043,18 @@ Quiet-step elements get no ``ResumeFromSync``: a receiver that reopens its
 channel later than its ``pup`` does so after ``done``, for example in an entry
 method that ``done``'s object sends to it.
 
+An ``attach`` or a put made before the call sends a lookup of the receiver,
+which can reach the receiver during the step. The lookup passes the check,
+which cannot tell it from the lookup of a staged put that kept the promise: that
+lookup can still be in flight after the put landed and was released.
+A receiver that has arrived but not yet reopened keeps the lookup until its
+``reopen``, and the sender cannot migrate until it is answered; if the
+balancer orders the sender to migrate as well, the step waits for good, and
+the warning about held migrations names a hold for device channel
+operations. So at a quiet step, a receiver that other elements may attach or
+put to reopens in its ``pup``. A put that was waiting for the lookup's answer
+broke the promise, and it is issued inside the step when the answer arrives.
+
 A ``pup`` that reopens the channel on unpack, as above, needs nothing more. A
 ``pup`` that cannot, because the new buffer exists only later (it is allocated
 after load balancing resumes the element, or asynchronously), calls

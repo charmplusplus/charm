@@ -670,16 +670,30 @@ themselves are Converse messages, which the step's delivery check never sees.
 The program promises total quiet: every put has landed and been released at
 the call, and no channel call is made until `done`. Of the element entry
 `ckDeviceChannelControl`, the check (`CkLocRec::invokeEntry`, error-checking
-builds) classifies each event with `CkDeviceChannelQuietEntry`: a RESOLVE (a
-sender's lookup) is migration traffic and passes; an ANNOUNCE (a put read by
-the receiver: between hosts, or staged while the receiver's channel was
-closed) comes from a put made before the call and aborts, naming M147. A DATA
-event goes to the application's `arrived` entry and aborts as any message
-does. A release's credit comes from a program call: `chanCheckNotQuiet`
-refuses `put`, `attach`, `release`, `destroy` and the constructor on a PE
-whose step is in flight; `reopen` and `arriving` in the receiver's `pup` are
-not checked. Quiet-step elements get no `ResumeFromSync`, so a `reopen` that
-comes later than the `pup` comes after `done`.
+builds) classifies each event with `CkDeviceChannelQuietEntry`. A RESOLVE (a
+sender's lookup) passes. Every lookup comes from a program `attach` or `put`
+made before the call (the four callers of `requestResolve`); the check cannot
+tell one that breaks the promise from the lookup `issueStaged` sends beside a
+staged put's announce, which can still be in flight after a put that kept the
+promise has landed and been released. An ANNOUNCE (a put read by the
+receiver: between hosts, or staged while the receiver's channel was closed)
+comes from a put made before the call and aborts, naming M147. A DATA event
+goes to the application's `arrived` entry and aborts as any message does. A
+release's credit comes from a program call: `chanCheckNotQuiet` refuses `put`,
+`attach`, `release`, `destroy` and the constructor on a PE whose step is in
+flight; `reopen` and `arriving` in the receiver's `pup` are not checked.
+
+A lookup that passes is not always answered inside the step. A receiver that
+has arrived and not yet reopened (`arriving()` only) keeps it in `waiting`
+until its `reopen`, and the sender holds a migration hold until the answer
+(`requestResolve`, released in `noteAnswered`). If the balancer also orders
+the sender to migrate, `emigrate` defers it, no PE resumes (a quiet step
+resumes all PEs together, M140), and `done` never runs; the held-migration
+warning names a hold for device channel operations. Quiet-step elements get
+no `ResumeFromSync`, so a `reopen` that comes later than the `pup` comes after
+`done`: a receiver that other elements may attach or put to reopens in its
+`pup`. A put queued behind a lookup (`pending`) broke the promise; `onResolved`
+issues it inside the step, with no check.
 
 ## What CkDyn shares with it
 
