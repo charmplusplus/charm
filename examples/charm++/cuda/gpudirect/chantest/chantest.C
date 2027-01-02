@@ -116,6 +116,23 @@
 // and the run fails with "-G did not reach the case" without a verdict on the
 // credit.
 //
+// -Q, -L, -A and -E run quiet steps (CkStartQuietStep), with +balancer
+// RotateLB: every migratable element moves to the other PE at each step, and
+// done goes to the main chare on PE 0. The channels stay open; each receiver
+// reopens its channel in its pup, and the sender's next put finds it again.
+// -Q: every -p iterations, once quiescence shows every put taken and released,
+// a quiet step; both elements must migrate at each. -L, -A and -E take one or
+// two steps after iteration 0. -E: element 0 calls release() in its
+// ckJustMigrated at the step, which must abort (a channel call during the
+// step). -L and -A: element 0 is pinned (setMigratable(false)) for the first
+// step, so only element 1 migrates, to PE 0, and element 0's copy of its
+// channel is closed. After done, element 0 is unpinned and attaches (-L) or
+// puts, staged (-A). PE 0 holds back the lookup (-L) or the put's announce
+// (-A) addressed to element 1, the second step starts once it is held, and PE
+// 0 hands it on as its step starts: a lookup is the runtime's own traffic and
+// passes, and the iterations go on; an announced put was still in flight at
+// the call and must abort.
+//
 // In every other mode put 3 must be complete at the quiescence after put 2's
 // release, and put 4 at the next: the buffer is free. Each phase also ends at
 // quiescence if its event is lost, with an abort naming the phase and the
@@ -132,6 +149,8 @@
 #include "pup_stl.h"
 #include "chantest.decl.h"
 #include "hapi.h"
+#include "ck.h"            // _processHandler, _coreState: the message -L and -A hold back
+#include "cksyncbarrier.h" // the begin receiver that hands it on
 
 #define ERROR_TOLERANCE 1e-6
 
@@ -159,6 +178,8 @@
 /* readonly */ int script_mode;
 /* readonly */ int script_moves;
 /* readonly */ int swap_mode;
+/* readonly */ int quiet_mode;
+/* readonly */ CProxy_QuietProbe probe_proxy;
 
 // -H, -Z, -Y, -B, -K, -G: what each element reports to the main chare.
 // EV_MIGRATED carries the element's own channel's unseenBytes() at its new home
@@ -167,6 +188,8 @@
 enum ScriptEvent { EV_SENT = 1, EV_TAKEN = 2, EV_HELD = 3, EV_MIGRATED = 4, EV_SPINNING = 5, EV_PUT4 = 6 };
 static const int kHeldTag = 2;     // the put element 0 keeps without taking it
 static const int kStagedTag = 3;   // -G: the staged put read at put 2's release, kept too
+
+static bool inQuietStep() { return LBManager::Object()->quietStepInFlight(); }
 
 // -G: set by element 0 once it keeps put 3's note (element 1 spins on it), and
 // by element 1 once put 4 is made (element 0 spins on it).
@@ -244,6 +267,7 @@ class Main : public CBase_Main {
   int s_put4_queued = -1;   // -G: whether put 4 was queued when made (-1: no report)
   bool s_spinning = false, s_qd_out = false;
   bool swap_asked = false;  // -R, -D, -W: element 0 was told to replace its copy
+  int q_steps = 0;          // -Q, -L, -A, -E: quiet steps whose done has run
 
 public:
   Main(CkArgMsg* m) {
@@ -268,8 +292,9 @@ public:
     script_mode = 0;
     script_moves = 1;
     swap_mode = 0;
+    quiet_mode = 0;
     int c;
-    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:nob:SHZYBKGm:RDW")) != -1) {
+    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:nob:SHZYBKGm:RDWQLAE")) != -1) {
       switch (c) {
         case 's': block_size = atoi(optarg); break;
         case 'i': n_iters = atoi(optarg); break;
@@ -298,9 +323,13 @@ public:
         case 'R': swap_mode = 'R'; break;
         case 'D': swap_mode = 'D'; break;
         case 'W': swap_mode = 'W'; break;
+        case 'Q': quiet_mode = 'Q'; break;
+        case 'L': quiet_mode = 'L'; break;
+        case 'A': quiet_mode = 'A'; break;
+        case 'E': quiet_mode = 'E'; break;
         default: CkAbort("usage: chantest [-s block] [-i iters] [-l] [-p lb_period] [-a] [-q] [-w secs] [-x] [-r] [-e] [-c] "
                          "[-d fillers] [-u us] [-n] [-o] [-b puts [-S]] [-H | -Z | -Y | -B | -K | -G [-m moves]] "
-                         "[-R | -D | -W]");
+                         "[-R | -D | -W] [-Q | -L | -A | -E]");
       }
     }
     delete m;
@@ -313,6 +342,20 @@ public:
       CkAbort("chantest: -n and -o run alone");
     if (ng_sender && CkNumNodes() != 1) CkAbort("chantest: -n and -o need both PEs in one process (+p2)");
     if (batch_on_stream && batch_puts == 0) CkAbort("chantest: -S goes with -b");
+    if (quiet_mode != 0) {
+      if (lb_test || qd_steps || hold_secs > 0 || two_senders || attach_first || put_after_destroy || copy_sender ||
+          fillers > 0 || ng_sender || batch_puts != 0 || script_mode != 0 || swap_mode != 0)
+        CkAbort("chantest: -Q, -L, -A and -E run alone (with -s, -i and -p)");
+      if (quiet_mode == 'Q')
+        CkPrintf("[chantest] -Q: a quiet step every %d iterations, after quiescence; both elements migrate\n", lb_period);
+      else if (quiet_mode == 'E')
+        CkPrintf("[chantest] -E: element 0 releases in ckJustMigrated at a quiet step; expect the abort\n");
+      else
+        CkPrintf("[chantest] -%c: element 0 %s with element 1's channel closed; PE 0 holds back its %s and hands it "
+                 "on inside the next quiet step%s\n", quiet_mode, quiet_mode == 'L' ? "attaches" : "puts",
+                 quiet_mode == 'L' ? "lookup" : "announce", quiet_mode == 'L' ? ", which must pass" : "; expect the abort");
+      probe_proxy = CProxy_QuietProbe::ckNew();
+    }
     if (swap_mode != 0) {
       if (lb_test || qd_steps || hold_secs > 0 || two_senders || attach_first || put_after_destroy || copy_sender ||
           fillers > 0 || ng_sender || batch_puts != 0 || script_mode != 0)
@@ -459,11 +502,20 @@ public:
       elem_proxy[0].swapCopy();
       return;
     }
+    if (quiet_mode != 0 && quiet_mode != 'Q' && iter == 1 && q_steps == 0) {
+      if (quiet_mode == 'E') CkStartQD(CkCallback(CkIndex_Main::quietStart(), thisProxy));
+      else elem_proxy[0].pin();
+      return;
+    }
     if (iter >= n_iters) {
       if (lb_test && migrations == 0) CkAbort("[chantest] FAIL: -l given, but no element migrated");
+      if (quiet_mode == 'Q' && (q_steps == 0 || migrations != 2 * q_steps))
+        CkAbort("[chantest] FAIL: -Q: %d element migrations at %d quiet steps, expected 2 per step (run with +balancer "
+                "RotateLB)\n", migrations, q_steps);
       snprintf(pass_line, sizeof(pass_line), "[chantest] PASS: %d iterations verified%s, %d element migrations, %.3f s",
                n_iters,
                qd_steps ? " (each ended by quiescence)"
+               : quiet_mode ? (quiet_mode == 'Q' ? " (-Q: quiet steps)" : " (-L: a lookup handed on inside a quiet step)")
                : batch_puts ? (batch_on_stream ? " (-b -S: puts on the producing stream)" : " (-b: puts with no stream)")
                : "",
                migrations, CkWallTimer() - start_time);
@@ -471,6 +523,7 @@ public:
       return;
     }
     if (lb_test && (iter % lb_period) == 0) elem_proxy.doLB();
+    else if (quiet_mode == 'Q' && (iter % lb_period) == 0) CkStartQD(CkCallback(CkIndex_Main::quietStart(), thisProxy));
     else if (batch_puts) CkStartQD(CkCallback(CkIndex_Main::quietThenStep(), thisProxy));
     else startStep();
   }
@@ -489,6 +542,14 @@ public:
     migrations += migrated;
     startStep();
   }
+
+  // -Q, -L, -A, -E. done goes to this chare, on PE 0.
+  void quietStart() { CkStartQuietStep(CkCallback(CkIndex_Main::quietDone(), thisProxy)); }
+  // -L, -A: element 0 is pinned for the first step.
+  void pinned() { CkStartQD(CkCallback(CkIndex_Main::quietStart(), thisProxy)); }
+  // -L, -A: PE 0 holds the lookup or the announce: the second step starts.
+  void held() { quietStart(); }
+  void quietDone();   // after QuietProbe
 
   // -H, -Z, -Y, -B, -K, -G. Phases: 1 put 1 (taken and released); 2 put 2
   // (element 0 keeps its note); 3 the migrations (-K: the steps of
@@ -1169,6 +1230,24 @@ public:
     main_proxy.scriptEvent(EV_TAKEN, tag);
   }
 
+  // -L, -A: element 0 stays on its PE at the first quiet step.
+  void pin() {
+    setMigratable(false);
+    main_proxy.pinned();
+  }
+  // -L, -A, after the first step: element 1 migrated to PE 0 and closed this
+  // copy of its channel. -L attaches; -A puts, staged.
+  void probe() {
+    setMigratable(true);
+    if (peer_ch.isAttached()) CkAbort("[chantest] FAIL: -%c: element 0's copy is still attached\n", quiet_mode);
+    if (quiet_mode == 'L') {
+      peer_ch.attach();
+      return;
+    }
+    container.fill(valueOf(1, thisIndex));
+    CkPut(peer_ch, container.d_local_data, sizeof(double) * block_size, CkPutOpts().stream(container.stream).tag(1));
+  }
+
   // Swap with the peer's PE. Nothing after the call: the element may already be
   // packed when it returns, or the move is deferred until its channels' senders
   // have acknowledged the closing.
@@ -1197,6 +1276,17 @@ public:
 
   void ckJustMigrated() {
     ArrayElement::ckJustMigrated();
+    if (quiet_mode) {   // counted at the next arrival (home_pe)
+      if (!inQuietStep()) CkAbort("[chantest] FAIL: -%c: element %d migrated outside a quiet step\n", quiet_mode, thisIndex);
+      if (quiet_mode != 'E' || thisIndex != 0) return;
+#if CMK_ERROR_CHECKING
+      my_ch.release();
+      CkAbort("[chantest] FAIL: -E: a release during the quiet step did not abort\n");
+#else
+      CkAbort("[chantest] -E skipped (no error checking): CkChannel::release: called on PE %d during a quiet step "
+              "[combo M147]\n", CkMyPe());
+#endif
+    }
     int migrated = (home_pe != CkMyPe()) ? 1 : 0;
     home_pe = CkMyPe();
     if (script_mode) { main_proxy.scriptEvent(EV_MIGRATED, scriptUnseen()); return; }
@@ -1221,6 +1311,81 @@ void Main::dropQuiet() {
             CkMyPe(), e->holdCount(), e->pendingTo());
   CkAbort("[chantest] FAIL: -D: the assignment over a sender's copy with a put not done did not abort; element 0 "
           "migrated\n");
+}
+
+// -L, -A: PE 0's branch holds back the first lookup (-L) or announce (-A) that
+// reaches element 1 there, and hands it on as PE 0's next quiet step starts
+// (the handler override as in tests/charm++/persistent/region_quiet.C).
+class QuietProbe : public CBase_QuietProbe {
+  envelope* kept = nullptr;
+  bool holding = false, handed = false;
+
+  static bool toHold(envelope*& env) {
+    if (env->getMsgtype() != ForArrayEltMsg ||
+        env->getEpIdx() != CkIndex_ArrayElement::idx_ckDeviceChannelControl_CkMessage() ||
+        !(env->getArrayMgr() == (CkGroupID)elem_proxy.ckGetArrayID()))
+      return false;
+    CkUnpackMessage(&env);
+    const CkDataMsg* m = (const CkDataMsg*)EnvToUsr(env);
+    CkChannelEvent ev;
+    memcpy(&ev, m->getData(), sizeof(ev));
+    return ev.kind == (quiet_mode == 'L' ? CkChannelEvent::RESOLVE : CkChannelEvent::ANNOUNCE);
+  }
+  static void holdHandler(void* msg, void* ck) {
+    QuietProbe* q = probe_proxy.ckLocalBranch();
+    envelope* env = (envelope*)msg;
+    if (q->holding && toHold(env)) {
+      q->holding = false;
+      q->kept = env;
+      main_proxy.held();
+    } else {
+      _processHandler(env, (CkCoreState*)ck);
+    }
+  }
+
+public:
+  QuietProbe() {
+    if (CkMyPe() != 0 || (quiet_mode != 'L' && quiet_mode != 'A')) return;
+    thisProxy[0].install();   // after startup, which sets the handler again
+    CkSyncBarrier::object()->addBeginReceiver([this] { handOn(); });
+  }
+  void install() { CmiNumberHandlerEx(_charmHandlerIdx, holdHandler, CkpvAccess(_coreState)); }
+  // After the first step: element 1 is here, and element 0 may go on.
+  void arm() {
+    if (elem_proxy[1].ckLocal() == nullptr)
+      CkAbort("[chantest] FAIL: -%c: element 1 is not on PE 0 after the first quiet step (run with +balancer "
+              "RotateLB)\n", quiet_mode);
+    holding = true;
+    elem_proxy[0].probe();
+  }
+  bool handedInStep() const { return handed; }
+  void handOn() {
+    if (kept == nullptr) return;
+    envelope* env = kept;
+    kept = nullptr;
+    handed = inQuietStep();
+#if !CMK_ERROR_CHECKING
+    if (quiet_mode == 'A')
+      CkAbort("[chantest] -A skipped (no error checking): CkPut: a put reached PE %d during a quiet step [combo M147]: "
+              "the put was still in flight at CkStartQuietStep\n", CkMyPe());
+#endif
+    _processHandler(env, CkpvAccess(_coreState));
+    if (quiet_mode == 'A') CkAbort("[chantest] FAIL: -A: the announce handed on inside the quiet step did not abort\n");
+  }
+};
+
+void Main::quietDone() {
+  q_steps++;
+  if (quiet_mode == 'E') CkAbort("[chantest] FAIL: -E: the quiet step ended without the release's abort\n");
+  if (quiet_mode == 'Q' || (quiet_mode == 'L' && q_steps == 2)) {
+    if (quiet_mode == 'L' && !probe_proxy.ckLocalBranch()->handedInStep())
+      CkAbort("[chantest] FAIL: -L: the held lookup was not handed on inside PE 0's quiet step\n");
+    startStep();
+    return;
+  }
+  if (q_steps != 1) CkAbort("[chantest] FAIL: -%c: quiet step %d ended\n", quiet_mode, q_steps);
+  // after the first step: PE 0 arms its hold, then element 0 attaches or puts
+  probe_proxy[0].arm();
 }
 
 // -d: keeps its PE's scheduler queue deep. One message per filler is in the

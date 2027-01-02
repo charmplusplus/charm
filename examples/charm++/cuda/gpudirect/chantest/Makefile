@@ -81,6 +81,8 @@ test: all test-abort test-batch
 	$(call run, ./$(TARGET) +p2 -K)
 	$(call run, ./$(TARGET) +p2 -W)
 	$(call one_process,-G)
+	$(call run, ./$(TARGET) +p2 -Q $(QUIET))
+	$(call run, ./$(TARGET) +p2 -L $(QUIET))
 
 # The modes that must abort, each with its message (grep -E).
 ABORT_n = CkChannel::put \(CkPut\): channel [0-9a-f]+'s sending copy is bound to PE 0, where its first put or attach ran, but is used on PE 1
@@ -90,12 +92,18 @@ ABORT_e = CkPut: channel [0-9a-f]+ was destroyed by its owner; no put may follow
 ABORT_c = CkChannel::put \(CkPut\): this object was copied, and the copy holds channel
 ABORT_R = CkChannel: channel [0-9a-f]+ was assigned again over a sender's copy that has made [0-9]+ put\(s\)
 ABORT_D = CkChannel: a sender's copy of channel [0-9a-f]+ was assigned over or destroyed with [0-9]+ put\(s\) not done
+# Quiet steps (cell M147 quietCkChannel): a put still in flight at the call,
+# and a channel call during the step. Both rows run with $(QUIET).
+ABORT_A = during a quiet step \[combo M147\]: the put was still in flight at CkStartQuietStep
+ABORT_E = CkChannel::release: called on PE [0-9]+ during a quiet step \[combo M147\]
+# -Q, -L, -A, -E: every element migrates at each quiet step
+QUIET = +balancer RotateLB
 
 # Each run must exit nonzero and print ABORT_$(1). -n and -o need one process:
 # with TESTRUN_PROCS=2 they stop at chantest's own check, counted as skipped.
-# $(1): the mode letter
+# $(1): the mode letter; $(2): more arguments
 define expect_abort
-	@$(call run, ./$(TARGET) +p2 -$(1) ) > abort-$(1).out 2>&1; rc=$$?; \
+	@$(call run, ./$(TARGET) +p2 -$(1) $(2) ) > abort-$(1).out 2>&1; rc=$$?; \
 	if grep -q "need both PEs in one process" abort-$(1).out; then \
 	  echo "chantest -$(1) skipped (needs one process)"; \
 	elif [ $$rc -eq 0 ]; then \
@@ -126,6 +134,8 @@ test-abort: all
 	$(call expect_abort,c)
 	$(call expect_abort,R)
 	$(call expect_abort,D)
+	$(call expect_abort,A,$(QUIET))
+	$(call expect_abort,E,$(QUIET))
 
 # -b 4: four puts per step from a source that a 10 ms kernel on the element's
 # stream writes. Without a stream each copy must wait for the kernel, and every
