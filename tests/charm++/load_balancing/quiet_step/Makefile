@@ -32,7 +32,7 @@ test: quiet_step
 	$(call run, ./quiet_step +p4 -hook 1 +balancer GreedyRefineCentralLB)
 	$(call run, ./quiet_step +p4 +balancer TreeLB)
 	$(call run, ./quiet_step +p4 -pinned 1 -expect rotate +balancer RotateLB)
-	$(call run, ./quiet_step +p4 -model 1 +balancer GreedyRefineCentralLB)
+	$(call run, ./quiet_step +p4 -model 1 -hook 1 +balancer GreedyRefineCentralLB)
 	$(call run, ./quiet_step +p4 +balancer DistributedLB)
 	$(call run, ./quiet_step +p4 -start qd +balancer DiffusionLB)
 	$(call run, ./quiet_step +p6 -expect rotate -hook 1 +balancer RotateLB +randomized_msgq)
@@ -43,6 +43,8 @@ test: quiet_step
 	$(call expect_abort,,+p2 +balancer GreedyRefineCentralLB +LBNoSyncResume,\[combo M140\])
 	$(call expect_abort,,+p2 -refuse insert +balancer GreedyRefineCentralLB,\[combo M142\])
 	$(call expect_abort,,+p2,no balancer is loaded)
+	$(call expect_abort,,+p2 -refuse nodone +balancer GreedyRefineCentralLB,does not run on PE 0)
+	$(call expect_abort,,+p2 -refuse notpe0 +balancer GreedyRefineCentralLB,does not run on PE 0)
 	$(call expect_abort,,+p2 -refuse twice +balancer GreedyRefineCentralLB,CkStartQuietStep)
 	@$(call run, ./quiet_step +p2 -refuse deliver +balancer GreedyRefineCentralLB) > deliver.out 2>&1; rc=$$?; cat deliver.out; \
 	if ! grep -q 'skipped' deliver.out && { [ $$rc -eq 0 ] || ! grep -q 'delivered to migratable array element' deliver.out; }; then \

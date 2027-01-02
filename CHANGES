@@ -9,7 +9,8 @@ Changes on the 'recharm' branch for the release after 9.0.
 - CkStartQuietStep(done): a load balancing step that the program starts,
   from any object on any PE, once it knows its migratable array elements
   are quiet, with no AtSync call. Every PE runs the step and resumes
-  together, and done runs once every PE has left it. An error-checking
+  together, and done, a callback on PE 0, runs once every PE has left
+  it. An error-checking
   build aborts an entry method delivered to a migratable element during
   the step. Refused with AtSync clients, +LBAsync, +MetaLB, +LBPeriod,
   +LBNoSyncResume, pup_buffer data, or an array still being inserted into

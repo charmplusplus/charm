@@ -199,8 +199,12 @@ void CkStartQuietStep(const CkCallback& done)
   CkSyncBarrier* b = CkSyncBarrier::object();
   if (b == nullptr)
     CkAbort("CkStartQuietStep: called on PE %d before the runtime started\n", CkMyPe());
-  if (done.type == CkCallback::invalid)
-    CkAbort("CkStartQuietStep: called on PE %d with an empty done callback\n", CkMyPe());
+  // PE 0 stays in every rescale with its number (P25), so done needs no renumbering.
+  if (done.rescalePe() != 0)
+    CkAbort("CkStartQuietStep: called on PE %d with a done callback that does not run on PE 0: "
+            "give done an entry method of the main chare or of a group element on PE 0, or a C "
+            "function callback made on PE 0, and broadcast from there\n",
+            CkMyPe());
   if (b->stepInFlight())
     CkAbort("CkStartQuietStep: called on PE %d while a load balancing step is in flight there. Make "
             "one call per quiet step, after the previous quiet step's done callback has run\n",
@@ -251,6 +255,11 @@ void CkSyncBarrier::quietStart(int epoch, const CkCallback& done)
   curEpoch++;
   callReceiverList(beginReceivers);
   callReceiverList(receivers);
+}
+#else
+void CkSyncBarrier::quietStart(int, const CkCallback&)
+{
+  CkAbort("CkStartQuietStep: quiet steps need a build with load balancing\n");
 }
 #endif
 
@@ -318,10 +327,6 @@ void CkSyncBarrier::resumeClients()
   // so no message the program sends after done reaches a PE still inside it.
   if (quietStep)
   {
-    if (quietDone.type == CkCallback::invalid)
-      CkAbort("CkStartQuietStep: the quiet step's done callback named a PE that the step's rescale "
-              "removed. Give done a broadcast, an array element, or an entry method on a PE that "
-              "the rescale keeps\n");
     CkPersistentQuietStepResumed();
     quietStep = false;
     contribute(quietDone);
@@ -350,10 +355,5 @@ void CkSyncBarrier::pup(PUP::er& p)
   // A restart from a disk checkpoint is in no step.
   if (p.isUnpacking() && !_ckRescaleJoining()) quietStep = false;
 }
-
-#if CMK_LBDB_ON
-// At a rescale point on a kept PE: done names PEs in the new numbering.
-void CkSyncBarrier::rescaleReset() { quietDone.rescaleRenumber(); }
-#endif
 
 #include "CkSyncBarrier.def.h"

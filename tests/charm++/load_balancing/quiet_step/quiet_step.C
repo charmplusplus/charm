@@ -6,7 +6,7 @@
 // 5 steps in a row.
 //
 //   ./quiet_step [-start reduce|qd] [-steps 5] [-hook 0|1] [-expect rotate|any]
-//                [-pinned 1] [-model 1] [-refuse atsync|twice|deliver|pupbuffer|insert] +balancer <LB>
+//                [-pinned 1] [-model 1] [-refuse atsync|twice|deliver|pupbuffer|insert|nodone|notpe0] +balancer <LB>
 //
 // -start reduce: every element contributes to a reduction whose target is the
 //   Control group's branch on the last PE, which makes the call. -start qd:
@@ -27,7 +27,9 @@
 // (two calls for one step), deliver (a message to an element during the step;
 // error-checking builds only, otherwise the run says it skipped), pupbuffer
 // (an element with pup_buffer data migrates to another process, M141), insert
-// (an array still being inserted into, M142). The option refusals (+LBAsync
+// (an array still being inserted into, M142), nodone and notpe0 (done is an
+// empty callback, or a group element on the last PE: done must run on PE 0).
+// The option refusals (+LBAsync
 // M137, +MetaLB M138, +LBPeriod M139, +LBNoSyncResume M140) need no mode.
 #include "quiet_step.decl.h"
 
@@ -48,8 +50,8 @@
 /* readonly */ int refuseMode;
 /* readonly */ int startMode;
 
-enum { REFUSE_NONE, REFUSE_ATSYNC, REFUSE_TWICE, REFUSE_DELIVER, REFUSE_PUPBUFFER, REFUSE_INSERT };
-enum { R_VIOLATIONS, R_ROTATE_BAD, R_HOOK_BAD, R_COUNT, R_POKED, R_PINNED, R_N };
+enum { REFUSE_NONE, REFUSE_ATSYNC, REFUSE_TWICE, REFUSE_DELIVER, REFUSE_PUPBUFFER, REFUSE_INSERT, REFUSE_NODONE, REFUSE_NOTPE0 };
+enum { R_VIOLATIONS, R_ROTATE_BAD, R_HOOK_BAD, R_COUNT, R_POKED, R_PINNED, R_MODEL_BAD, R_N };
 
 static bool inQuietStep() { return LBManager::Object()->quietStepInFlight(); }
 
@@ -92,8 +94,8 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-model")) modelLoads = atoi(v);
       else if (!strcmp(o, "-refuse"))
       {
-        const char* names[] = {"", "atsync", "twice", "deliver", "pupbuffer", "insert"};
-        for (int r = 1; r < 6; r++)
+        const char* names[] = {"", "atsync", "twice", "deliver", "pupbuffer", "insert", "nodone", "notpe0"};
+        for (int r = 1; r < int(sizeof(names) / sizeof(names[0])); r++)
           if (!strcmp(v, names[r])) refuseMode = r;
         if (refuseMode == REFUSE_NONE) CkAbort("quiet_step: unknown -refuse %s\n", v);
       }
@@ -176,6 +178,8 @@ class Main : public CBase_Main
     if (expectRotate && CkNumPes() > 1 && sums[R_ROTATE_BAD] != 0)
       CkAbort("quiet_step: %d element-steps not on the next PE after a RotateLB step\n",
               sums[R_ROTATE_BAD]);
+    if (modelLoads && sums[R_MODEL_BAD] != 0)
+      CkAbort("quiet_step: %d model loads reached the balancer changed\n", sums[R_MODEL_BAD]);
     if (hookMode && sums[R_HOOK_BAD] != 0)
       CkAbort("quiet_step: %d elements' predictLBLoad did not run once per step\n",
               sums[R_HOOK_BAD]);
@@ -209,7 +213,10 @@ class Control : public CBase_Control
   {
     if (++arrays < 2) return;
     arrays = 0;
-    CkStartQuietStep(CkCallback(CkIndex_Main::stepDone(), mainProxy));
+    if (refuseMode == REFUSE_NODONE) CkStartQuietStep(CkCallback());
+    else if (refuseMode == REFUSE_NOTPE0)  // this group element is on the last PE
+      CkStartQuietStep(CkCallback(CkIndex_Control::start(), thisProxy[CkMyPe()]));
+    else CkStartQuietStep(CkCallback(CkIndex_Main::stepDone(), mainProxy));
     if (refuseMode == REFUSE_TWICE) controlProxy[0].start();
   }
 
@@ -229,7 +236,7 @@ class Elem : public CBase_Elem
 {
   int which = 0;
   int lastPe = -1;
-  int violations = 0, rotateBad = 0, hookCalls = 0, poked = 0;
+  int violations = 0, rotateBad = 0, hookCalls = 0, poked = 0, modelBad = 0;
   char* buf = nullptr;  // -refuse pupbuffer: A[0]'s pup_buffer data
   static const int bufBytes = 4096;
 
@@ -254,6 +261,7 @@ class Elem : public CBase_Elem
     p | violations;
     p | rotateBad;
     p | hookCalls;
+    p | modelBad;
     p | poked;
     bool hasBuf = buf != nullptr;
     p | hasBuf;
@@ -267,6 +275,7 @@ class Elem : public CBase_Elem
   double predictLBLoad(double measured) override
   {
     if (hookMode) hookCalls++;
+    if (modelLoads && measured != 1e-3 * (1 + thisIndex % 3)) modelBad++;
     return measured;
   }
 
@@ -293,6 +302,7 @@ class Elem : public CBase_Elem
     r[R_VIOLATIONS] = violations;
     r[R_ROTATE_BAD] = rotateBad;
     r[R_HOOK_BAD] = hookMode && hookCalls != numSteps;
+    r[R_MODEL_BAD] = modelBad;
     r[R_COUNT] = 1;
     r[R_POKED] = poked;
     contribute(sizeof(r), r, CkReduction::sum_int,

@@ -44,10 +44,9 @@
  * they contribute.
  *
  * -quiet: no element uses AtSync; every second iteration Main starts a quiet
- * step (CkStartQuietStep) whose done callback is the Branch on the last PE at
- * the call, which tells Main; then the Cells do what ResumeFromSync does. A
- * rescale carried out at that step must renumber done (a PE below it leaves)
- * and give it to the PEs that join.
+ * step (CkStartQuietStep) whose done callback is Main's; then the Cells do what
+ * ResumeFromSync does. A rescale is carried out at that step (PE 1 leaves, or a
+ * process joins and must receive done so that it joins done's reduction).
  *
  * -copy, with -section or -homed: no multicast; every member takes a copy of the
  * proxy's cookie once and contributes with it, also after the rescales.
@@ -937,9 +936,8 @@ public:
     if (stepDir != nullptr && !ckptLate && requested > carried)
       CkStartCheckpoint(stepDir, CkCallback(CkCallback::ckExit));
     if (quietSteps) {
-      // done goes to the last PE's branch, so a rescale that removes a PE below
-      // it must renumber the callback (CkSyncBarrier::quietDone)
-      CkStartQuietStep(CkCallback(CkIndex_Branch::quietDone(), branches[CkNumPes() - 1]));
+      CcdCallFnAfter(quietWatch, (void*)(intptr_t)++quietGen, 120000);
+      CkStartQuietStep(CkCallback(CkIndex_Main::quietDone(), thisProxy));
       return;
     }
     cells.balance();
@@ -948,7 +946,18 @@ public:
   }
 
   // -quiet: every PE has left the step; the Cells do what ResumeFromSync does.
-  void quietDone() { cells.afterQuiet(); }
+  void quietDone()
+  {
+    quietGen++;
+    cells.afterQuiet();
+  }
+  // A quiet step's done that has not arrived 120 s after the call aborts the run.
+  static int quietGen;
+  static void quietWatch(void* g, double)
+  {
+    if ((int)(intptr_t)g == quietGen)
+      CkAbort("shrink: -quiet: done of a quiet step did not arrive within 120 s\n");
+  }
 
   void census(int *n, int len) {
     std::string line;
@@ -1133,6 +1142,7 @@ public:
         if (pe != 1) CProxy_LBManager(_lbmgr)[pe].collectObjLoads();
   }
 };
+int Main::quietGen = 0;
 
 static void directReply(void *main, void *m) { ((Main *)main)->replyNow((CkDataMsg *)m); }
 
@@ -1549,8 +1559,6 @@ class Branch : public CBase_Branch {
   }
 
 public:
-  // -quiet: the quiet step's done, on the last PE when the step started
-  void quietDone() { mainProxy.quietDone(); }
   Branch() : start(CkMyPe()) { listen(); }
   Branch(CkMigrateMessage *m) : CBase_Branch(m) {}
   // On a PE that joins, the state is PE 0's: only the restart takes it.
