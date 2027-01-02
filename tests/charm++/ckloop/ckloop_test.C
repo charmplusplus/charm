@@ -17,6 +17,7 @@
 // reliably fail without that lock.
 
 #include <atomic>
+#include <climits>
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -27,10 +28,13 @@
 struct LoopCase
 {
   int chunks;
+  int range; // number of indices
+  int lower; // first index (hybrid only)
   int reduction;
   int sync;
   int allCallers;
   int hybrid;
+  float staticFraction; // for hybrid
 };
 PUPbytes(LoopCase)
 
@@ -45,7 +49,8 @@ struct LoopData
 {
   std::vector<std::atomic<int>> visits;
   std::atomic<int> done;
-  explicit LoopData(int n) : visits(n), done(0) {}
+  int lower;
+  LoopData(int n, int lower_) : visits(n), done(0), lower(lower_) {}
 };
 
 static int value(int i) { return i % 7 + 1; }
@@ -88,7 +93,32 @@ static void hybridBody(int first, int last, void* result, int paramNum, void* pa
 #if CMK_TASKQUEUE
   if (paramNum != CKLOOP_NONE) paramNum = CKLOOP_DOUBLE_SUM;
 #endif
-  body(first, last - HYBRID_EXCLUSIVE, result, paramNum, param);
+  const LoopData* data = (LoopData*)param;
+  first -= data->lower;
+  last -= data->lower + HYBRID_EXCLUSIVE;
+  if (first < 0 || last >= (int)data->visits.size())
+    CkAbort("ckloop: a part [%d, %d] of a loop of %d indices\n", first, last,
+            (int)data->visits.size());
+  body(first, last, result, paramNum, param);
+}
+
+// A hybrid loop with so many indices that PE times range exceeds an int. The
+// body only adds up the lengths of the parts.
+static const int wideRange = INT_MAX - 1;
+
+static void wideBody(int first, int last, void* result, int, void*)
+{
+  if (first < 0 || last < first || last > wideRange)
+    CkAbort("ckloop: a part [%d, %d) of a loop of %d indices\n", first, last, wideRange);
+  *(double*)result = (double)last - first;
+}
+
+static bool wideLoop(float staticFraction)
+{
+  double sum = -1;
+  CkLoop_ParallelizeHybrid(staticFraction, wideBody, 0, NULL, 8, 0, wideRange, 1, &sum,
+                           CKLOOP_DOUBLE_SUM);
+  return sum == wideRange;
 }
 
 class Caller : public CBase_Caller
@@ -139,10 +169,18 @@ public:
   void run(LoopCase c)
   {
     int errors = 0;
+#if CMK_TASKQUEUE // without it the last index is inclusive
+    if (CkMyPe() == 0 && c.hybrid && !wideLoop(c.staticFraction))
+    {
+      CkPrintf("ckloop: wrong sum for a loop of %d indices, static fraction %g\n", wideRange,
+               c.staticFraction);
+      errors++;
+    }
+#endif
     // Callers are PEs of process 0.
     if (CkMyNode() == 0 && (c.allCallers || CkMyRank() == 0))
     {
-      const int range = c.chunks * INDICES_PER_CHUNK;
+      const int range = c.range;
       int sum = 0, max = 0;
       for (int i = 0; i < range; i++)
       {
@@ -151,15 +189,15 @@ public:
       }
       for (int iter = 0; iter < ITERATIONS; iter++)
       {
-        LoopData data(range);
+        LoopData data(range, c.lower);
         for (auto& v : data.visits) v.store(0, std::memory_order_relaxed);
         union { int i; float f; double d; } result;
         result.d = -1;
         void* redResult = c.reduction == CKLOOP_NONE ? NULL : (void*)&result;
         if (c.hybrid)
-          CkLoop_ParallelizeHybrid(0.5, hybridBody, c.reduction, &data, c.chunks, 0,
-                                   range - 1 + HYBRID_EXCLUSIVE, c.sync, redResult,
-                                   (REDUCTION_TYPE)c.reduction);
+          CkLoop_ParallelizeHybrid(c.staticFraction, hybridBody, c.reduction, &data, c.chunks,
+                                   c.lower, c.lower + range - 1 + HYBRID_EXCLUSIVE, c.sync,
+                                   redResult, (REDUCTION_TYPE)c.reduction);
         else
           CkLoop_Parallelize(body, c.reduction, &data, c.chunks, 0, range - 1, c.sync,
                              redResult, (REDUCTION_TYPE)c.reduction);
@@ -178,8 +216,8 @@ public:
         for (auto& v : data.visits)
           if (v.load(std::memory_order_relaxed) != 1) ok = false;
         if (!ok && errors++ == 0)
-          CkPrintf("ckloop: wrong result on PE %d: chunks %d reduction %d sync %d hybrid %d iteration %d\n",
-                   CkMyPe(), c.chunks, c.reduction, c.sync, c.hybrid, iter);
+          CkPrintf("ckloop: wrong result on PE %d: chunks %d indices %d from %d reduction %d sync %d hybrid %d static fraction %g iteration %d\n",
+                   CkMyPe(), c.chunks, c.range, c.lower, c.reduction, c.sync, c.hybrid, c.staticFraction, iter);
       }
     }
     contribute(sizeof(int), &errors, CkReduction::sum_int,
@@ -210,13 +248,20 @@ public:
       for (int reduction : {CKLOOP_NONE, CKLOOP_INT_SUM, CKLOOP_FLOAT_SUM, CKLOOP_DOUBLE_SUM,
                             CKLOOP_DOUBLE_MAX})
         for (int allCallers : {0, 1})
-          cases.push_back({chunks, reduction, 1, allCallers, 0});
+          cases.push_back({chunks, chunks * INDICES_PER_CHUNK, 0, reduction, 1, allCallers, 0, 0});
     for (int chunks : {2, ppn, 64})
       for (int allCallers : {0, 1})
-        cases.push_back({chunks, CKLOOP_NONE, 0, allCallers, 0});
+        cases.push_back({chunks, chunks * INDICES_PER_CHUNK, 0, CKLOOP_NONE, 0, allCallers, 0, 0});
     for (int chunks : {1, 2, ppn, 64})
       for (int reduction : {CKLOOP_NONE, CKLOOP_INT_SUM, CKLOOP_FLOAT_SUM, CKLOOP_DOUBLE_SUM})
-        cases.push_back({chunks, reduction, 1, 0, 1});
+        cases.push_back({chunks, chunks * INDICES_PER_CHUNK, 0, reduction, 1, 0, 1, 0.5});
+    // Hybrid loops with few indices: fewer than PEs, down to none (with the task
+    // queue: an ordinary CkLoop is not meant for an empty range). The second
+    // first index, 2^24 + 1, is not a float.
+    for (int range : {1 - HYBRID_EXCLUSIVE, 1, ppn / 2 + 1, ppn})
+      for (int lower : {0, 16777217})
+        for (float staticFraction : {0.0f, 0.5f, 1.0f})
+          cases.push_back({1, range, lower, CKLOOP_INT_SUM, 1, 0, 1, staticFraction});
     CkLoop_Init();
     callers = CProxy_Caller::ckNew(needTaskQueue);
     CkStartQD(CkCallback(CkIndex_Main::start(), thisProxy));

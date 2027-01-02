@@ -164,9 +164,6 @@ public:
 
      //This function is called from hybrid scheduler functions.
      void runChunk(int sInd, int eInd) {
-       int myRank = CmiMyRank();
-       int numHelpers = CmiMyNodeSize();
-       int nextPesStaticBegin = lowerIndex + (myRank+1)*(upperIndex - lowerIndex)/numHelpers;
        double x;  // Just allocating an 8-byte scalar.
        fnPtr(sInd, eInd, (void*) &x, paramNum, param); // Calling user's function to do one chunk of iterations.
 
