@@ -398,16 +398,26 @@ public:
   }
 };
 
-// A DistBaseLB that moves every migratable object to the next PE. Under the
-// move ledger (a step resumed together) DistBaseLB does not read
-// migrates_expected.
+// A DistBaseLB that migrates every migratable object to the next PE. Under the
+// migration ledger (a step resumed together) DistBaseLB does not read
+// migrates_expected. A PE assembles its statistics when its copy of
+// DistBaseLB's barrierDone broadcast runs, and an element that another PE
+// has already migrated here can register first (immigrate is expedited). It
+// would then be in these statistics and be ordered to migrate again while its
+// zero-copy pup data is still arriving ([combo M124]). So, as in DistributedLB
+// and DiffusionLB, a reduction ensures every PE's statistics are taken before
+// any PE orders a migration.
 class NextPeDistLB : public CBase_NextPeDistLB {
 public:
   NextPeDistLB(const CkLBOptions& opt) : CBase_NextPeDistLB(opt) { lbname = "NextPeDistLB"; }
   NextPeDistLB(CkMigrateMessage* m) : CBase_NextPeDistLB(m) {}
-  void Strategy(const LDStats* const s) override {
+  void Strategy(const LDStats* const) override {
     if (!LBManager::Object()->syncResumeStep())
       CkAbort("pup_buffer_step dist: run with +LBSyncResume (a step resumed together, which the move ledger needs)\n");
+    contribute(CkCallback(CkReductionTarget(NextPeDistLB, statsTaken), thisProxy));
+  }
+  void statsTaken() {
+    const LDStats* const s = &myStats;
     int n = 0;
     for (const LDObjData& o : s->objData)
       if (o.migratable) n++;

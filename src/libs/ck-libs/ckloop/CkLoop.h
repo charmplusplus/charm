@@ -164,9 +164,6 @@ public:
 
      //This function is called from hybrid scheduler functions.
      void runChunk(int sInd, int eInd) {
-       int myRank = CmiMyRank();
-       int numHelpers = CmiMyNodeSize();
-       int nextPesStaticBegin = lowerIndex + (myRank+1)*(upperIndex - lowerIndex)/numHelpers;
        double x;  // Just allocating an 8-byte scalar.
        fnPtr(sInd, eInd, (void*) &x, paramNum, param); // Calling user's function to do one chunk of iterations.
 
@@ -303,10 +300,6 @@ public:
         return schedPolicy;
     }
     void setSchedPolicy(CkLoop_sched schedPolicy) {
-#if !CMK_NODE_QUEUE_AVAILABLE && CMK_ERROR_CHECKING
-      if (schedPolicy == CKLOOP_NODE_QUEUE)
-        CkAbort("SchedPolicy, CKLOOP_NODE_QUEUE is not available on this environment\n");
-#endif
       this->schedPolicy = schedPolicy;
     }
     void parallelizeFunc(HelperFn func, /* the function that finishes a partial work on another thread */

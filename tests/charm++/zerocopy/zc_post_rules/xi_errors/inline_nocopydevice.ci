@@ -1,0 +1,7 @@
+// error: the 'inline' entry method N::f cannot take nocopy, nocopypost or nocopydevice parameters
+module xe_inline_nocopydevice {
+  nodegroup N {
+    entry N();
+    entry [inline] void f(int n, nocopydevice double data[n]);
+  };
+};

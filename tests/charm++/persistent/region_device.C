@@ -89,8 +89,10 @@
  * Element 1 also owns D, from CkRegion::alloc on its PE's device, whose only
  * origin is element 1 itself: it puts each round into D (a piece without a
  * counter; not under +region_messages, where its .done does not say that the
- * put has landed, so a put could land after writeD). At each step it calls writeD right after its AtSync, in the
- * same entry method: writeD overwrites all of D through the device
+ * put has landed, so a put could land after writeD), and reads it back with
+ * the gets of the next round (after a step, writeD's bytes). At each step it
+ * calls writeD right after its AtSync, in the same entry method: writeD
+ * overwrites all of D through the device
  * operations, with a copy it waits for, after the AtSync and before the
  * migration, as an entry method that runs after AtSync finishes its device
  * work on a region before it returns (the manual's rule). The element
@@ -169,7 +171,7 @@ static void check(const void* p, size_t n, int region, int r, int i, const char*
   for (size_t k = from; k < from + n; k++)
     if (((const uint8_t*)p)[k - from] != pat(region, r, i, k))
       CkAbort("region_device: %s: region %c, round %d, piece %d, byte %zu is %u, expected %u\n", where,
-              "ABC?DS"[region], r, i, k, ((const uint8_t*)p)[k - from], pat(region, r, i, k));
+              "ABCDDS"[region], r, i, k, ((const uint8_t*)p)[k - from], pat(region, r, i, k));
 }
 static void watchdog(void*, double) {
   fflush(stdout);
@@ -287,7 +289,7 @@ class E : public CBase_E {
   // -live, element 1: D, an alloc device region whose only origin is its owner
   CkRegion regD;
   CkTarget tD;
-  std::vector<uint8_t> srcD;
+  std::vector<uint8_t> srcD, dstD;  // dstD: the get of D, within a round
   int dRound = 0, dWriteRound = 0;  // D's last round put, and the round writeD wrote
   bool dWritten = false;  // writeD ran after the AtSync
   int goRound = 0, phase = 0, pending = 0;
@@ -602,6 +604,11 @@ public:
         memset(dstB.data(), 0, SB);
         CkGet(dstA, SA, tA, CkPutOpts().stream(&strm).local(&gl));
         CkGet(dstB.data(), SB, tB, CkPutOpts().stream(&strm).done(cb(CkIndex_E::getDone())));
+        if (regD.valid()) {
+          dstD.assign(SD, 0);
+          pending++;
+          CkGet(dstD.data(), SD, tD, CkPutOpts().done(cb(CkIndex_E::getDone())));
+        }
         return;
       }
     }
@@ -609,6 +616,16 @@ public:
       if (r > 1) {
         check(dstA, SA, 0, r - 1, thisIndex, "origin's get");
         if (live || !stepAfter(r - 1)) check(dstB.data(), SB, 1, r - 1, thisIndex, "origin's get");  // -step: B dead
+        // D: its own put of round r-1, or writeD's bytes after a step; under
+        // +region_messages no put goes into D, which holds writeD's bytes once
+        // a step has passed
+        if (regD.valid() && !CkPersistentMessageMode()) {
+          check(dstD.data(), SD, dWriteRound == r - 1 ? 4 : 3, r - 1, thisIndex, "origin's get of D");
+        } else if (regD.valid()) {
+          bool stepped = false;
+          for (int k = 1; k < r; k++) stepped |= stepAfter(k);
+          if (stepped) check(dstD.data(), SD, 4, dWriteRound, thisIndex, "origin's get of D");
+        }
       }
       phase = 2;
       if (r <= rounds) {

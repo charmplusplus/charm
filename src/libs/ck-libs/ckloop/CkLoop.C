@@ -9,10 +9,6 @@
 #include "qd.h"
 #endif
 
-#if CMK_NODE_QUEUE_AVAILABLE
-void CmiPushNode(void *msg);
-#endif
-
 #define CKLOOP_USECHARM 1
 #define CKLOOP_PTHREAD 2
 #define CKLOOP_NOOP 3
@@ -180,11 +176,7 @@ void FuncCkLoop::init(int mode_, int numThreads_) {
       //CkPrintf("FuncCkLoop created on node %d\n", CkMyNode());
       numHelpers = CkMyNodeSize();
       helperPtr = new FuncSingleHelper *[numHelpers]();
-#if CMK_NODE_QUEUE_AVAILABLE
       schedPolicy = (numHelpers >= USE_TREE_BROADCAST_THRESHOLD ? CKLOOP_NODE_QUEUE : CKLOOP_LIST);
-#else
-      schedPolicy =  (numHelpers >= USE_TREE_BROADCAST_THRESHOLD ? CKLOOP_TREE : CKLOOP_LIST);
-#endif
   } else if (mode == CKLOOP_PTHREAD) {
       helperPtr = NULL;
 
@@ -266,7 +258,6 @@ void FuncCkLoop::parallelizeFunc(HelperFn func, int paramNum, void * param,
 #endif
         CmiMemoryReadFence();
         if (schedPolicy == CKLOOP_NODE_QUEUE) {
-#if CMK_NODE_QUEUE_AVAILABLE
             notifyMsg->queueID = NODE_Q;
 #if CMK_TRACE_ENABLED
             int loopTimes = CkMyNodeSize();
@@ -275,9 +266,6 @@ void FuncCkLoop::parallelizeFunc(HelperFn func, int paramNum, void * param,
 #endif
             notifyMsg->srcRank = CmiMyRank();
             CmiPushNode((void *)(notifyMsg));
-#else
-            CkAbort("SchedPolicy, CKLOOP_NODE_QUEUE is not available on this environment\n");
-#endif
         }
         else if (schedPolicy == CKLOOP_TREE) {
             int loopTimes = TREE_BCAST_BRANCH>(CmiMyNodeSize()-1)?CmiMyNodeSize()-1:TREE_BCAST_BRANCH;
@@ -822,10 +810,17 @@ void CurLoopInfo::doWorkForMyPe() {
   int myRank = CmiMyRank();
   if (upperIndex-lowerIndex < numHelpers)
     numHelpers = upperIndex-lowerIndex;
-  int myStaticBegin = lowerIndex + myRank*(upperIndex - lowerIndex)/numHelpers;
+  if (myRank >= numHelpers) { // fewer indices than PEs: none for this one
+    numStaticRegionsCompleted++;
+    return;
+  }
+  // 64 bits: rank times range can exceed an int.
+  const int64_t range = upperIndex - lowerIndex;
+  int myStaticBegin = lowerIndex + (int)(myRank*range/numHelpers);
 
-  int myDynamicBegin = myStaticBegin + ((upperIndex - lowerIndex)/numHelpers)*staticFraction;
-  int lastDynamic = lowerIndex + (myRank+1)*(upperIndex - lowerIndex)/numHelpers;
+  // In double, which holds every int: a float does not above 2^24.
+  int myDynamicBegin = myStaticBegin + ((upperIndex - lowerIndex)/numHelpers)*(double)staticFraction;
+  int lastDynamic = lowerIndex + (int)((myRank+1)*range/numHelpers);
   if(lastDynamic > upperIndex) lastDynamic = upperIndex; // for the last PE.
 
   int i, j = 0;

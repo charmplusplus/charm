@@ -90,12 +90,19 @@ void DiffusionLB::Strategy(const DistBaseLB::LDStats* const stats)
                 "with set_avail_vector [combo M88]\n",
                 (int)p);
   }
-  thisProxy[procRoot].ReceiveStats(CkMyPe(), stats->total_walltime,
-                                   stats->objData,
+  // Equal scores go to the earlier object in the root's list
+  // (MetricComm::selectPass), so each PE sends its objects in id order, not in
+  // the order they arrived on it.
+  std::vector<LDObjData> objsOut = stats->objData;
+  std::sort(objsOut.begin(), objsOut.end(), [](const LDObjData& a, const LDObjData& b) {
+    return a.omID() != b.omID() ? a.omID() < b.omID() : a.objID() < b.objID();
+  });
+  thisProxy[procRoot].ReceiveStats(CkMyPe(), stats->total_walltime, objsOut,
                                    numProcs > 1 ? stats->commData : std::vector<LDCommData>());
 }
 
-// Root: the process's statistics, in PE order once every PE's are in.
+// Root: the process's statistics, in PE order once every PE's are in (each
+// PE's objects in id order, as Strategy sends them).
 void DiffusionLB::ReceiveStats(int pe, double walltime,
                                std::vector<LDObjData> objsIn,
                                std::vector<LDCommData> comm)
@@ -149,10 +156,8 @@ void DiffusionLB::ReceiveStats(int pe, double walltime,
     sumDev += g;
     maxDev = std::max(maxDev, g);
   }
-  dimCrit = LBCriticality();
-  dimCrit.sumHost = sumHost;
+  dimCrit = LBCriticality();  // the sums start at 0; runStep adds this root's last
   dimCrit.maxHost = maxHost;
-  dimCrit.sumDev = sumDev;
   dimCrit.maxDev = maxDev;
   dimCrit.pes = procSize;
   dimCrit.gpus = 1;  // one device per process
@@ -488,6 +493,11 @@ void DiffusionLB::maybeStartWithin()
 // the process; the arrivals' PEs go back to the neighbours that sent them.
 void DiffusionLB::withinProcess()
 {
+  // In id order, not in the order the neighbours' tokens came.
+  std::sort(arrivals.begin(), arrivals.end(), [](const DiffusionToken& a, const DiffusionToken& b) {
+    return a.handle.omID() != b.handle.omID() ? a.handle.omID() < b.handle.omID()
+                                              : a.handle.objID() < b.handle.objID();
+  });
   std::vector<double> load;
   std::vector<int> current;
   std::vector<char> movable;
