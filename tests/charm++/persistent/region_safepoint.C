@@ -1,37 +1,38 @@
-/* region_safepoint: a move that leaves from the element's own safe point
+/* region_safepoint: a migration that leaves from the element's own safe point
  * (cell M122, Kale's decision Q228). Run with +p2 +balancer RotateLB
  * +region_messages.
  *
  * E[0], on PE 0, owns a region of device memory (reconverse's mock device
  * operations: device memory is host memory) and does not join the
  * load-balancing step (usesAtSync = false). J[0], also on PE 0, joins it with
- * AtSync(), so that RotateLB runs; it moves both to PE 1. E[0]'s move is
- * parked in its location record while its window is closed
+ * AtSync(), so that RotateLB runs; it migrates both to PE 1. E[0]'s migration
+ * is parked in its location record while its window is closed
  * (ReadyMigrate(false)); E[0] then does its "device work" (writes the second
- * half of its region) and calls ReadyMigrate(true), and the move leaves from
- * that call (CkLocRec::checkBufferedMigration), which M122 accepts. At PE 1
- * E[0] checks its region's bytes. A move of E[0] that does not leave that way
- * aborts with [combo M122]. The modes, by where the move is parked:
+ * half of its region) and calls ReadyMigrate(true), and the migration leaves
+ * from that call (CkLocRec::checkBufferedMigration), which M122 accepts. At
+ * PE 1 E[0] checks its region's bytes. A migration of E[0] that does not leave
+ * that way aborts with [combo M122]. The modes, by where the migration is
+ * parked:
  *
  *   (none)   E[0] closes its window before the step: the order is parked
  *            (CkLocRec::recvMigrate).
  *   -posted  run with +LBAsync. E[0]'s window is open at the order, which
- *            posts the move to the scheduler; E[0] closes its window before
- *            the posted move runs (the test wraps that message's handler, to
- *            make the order of the two deterministic), so the posted move is
- *            parked (CkLocRec::takeDeferredMove).
+ *            posts the migration to the scheduler; E[0] closes its window
+ *            before the posted migration runs (the test wraps that message's
+ *            handler, to make the order of the two deterministic), so the
+ *            posted migration is parked (CkLocRec::takeDeferredMove).
  *   -hold    Wr[0], on PE 1, puts into E[0]'s region; PE 0's test gate holds
  *            the owner's copy into the region, so E[0]'s window is open at the
- *            order but its move waits for the migration hold. E[0] then closes
- *            its window and opens the gate: the copy completes, and the
- *            resumed move is parked (CkLocRec::resumeDeferredMigration). The
- *            first half of the region (the put's) is checked at PE 1 too.
+ *            order but its migration waits for the migration hold. E[0] then
+ *            closes its window and opens the gate: the copy completes, and the
+ *            resumed migration is parked (CkLocRec::resumeDeferredMigration).
+ *            The first half of the region (the put's) is checked at PE 1 too.
  *   -hold-after  as -hold, but E[0]'s window is closed at the order, which is
  *            parked there; E[0] works and calls ReadyMigrate(true) while the
- *            copy is still held, so the move that left from that call waits
- *            for the hold (CkLocRec::deferredAtSafePoint); E[0] then opens
- *            the gate, and the move resumes with the window open and must
- *            still count as leaving from the safe point.
+ *            copy is still held, so the migration that left from that call
+ *            waits for the hold (CkLocRec::deferredAtSafePoint); E[0] then
+ *            opens the gate, and the migration resumes with the window open
+ *            and must still count as leaving from the safe point.
  *
  * E[0] polls with messages to itself for the state it waits for. A CUDA or
  * HIP build prints "skipped" and exits.
@@ -119,7 +120,7 @@ class Main : public CBase_Main {
 class E : public CBase_E {
   CkRegion reg;
   CkCounter c;
-  int stage = 0;  // -hold: 1 once the move waits for the hold and the window is closed
+  int stage = 0;  // -hold: 1 once the migration waits for the hold and the window is closed
   bool landedHere = false;
 
   CkCallback cbOf(int ep) const { return CkCallback(ep, thisProxy[thisIndex]); }
@@ -134,7 +135,7 @@ class E : public CBase_E {
   void workAndGo() {
     int* v = (int*)reg.data();
     for (int k = 0; k < W; k++) v[W + k] = workVal(k);
-    ReadyMigrate(true);  // the parked move leaves when this entry method returns
+    ReadyMigrate(true);  // the parked migration leaves when this entry method returns
   }
 
  public:
@@ -177,7 +178,7 @@ class E : public CBase_E {
     switch (mode) {
       case ORDER:
         if (rec->lbOrderedTo >= 0) {  // the order is parked: the window was closed
-          CkPrintf("region_safepoint: order: the move to PE %d is parked; E[0] works, then ReadyMigrate(true)\n",
+          CkPrintf("region_safepoint: order: the migration to PE %d is parked; E[0] works, then ReadyMigrate(true)\n",
                    rec->lbOrderedTo);
           return workAndGo();
         }
@@ -185,37 +186,37 @@ class E : public CBase_E {
       case POSTED:
         if (closedAtPost) {
           if (rec->pendingMigrateTo != -1 || rec->resumePosted)
-            CkAbort("region_safepoint: FAIL: posted: the move was not parked\n");
-          CkPrintf("region_safepoint: posted: E[0] closed its window before the posted move to PE %d ran; it works, "
-                   "then ReadyMigrate(true)\n",
+            CkAbort("region_safepoint: FAIL: posted: the migration was not parked\n");
+          CkPrintf("region_safepoint: posted: E[0] closed its window before the posted migration to PE %d ran; "
+                   "it works, then ReadyMigrate(true)\n",
                    rec->lbOrderedTo);
           return workAndGo();
         }
         break;
       case HOLD:
-        if (stage == 0 && rec->pendingMigrateTo != -1) {  // the move waits for the hold
+        if (stage == 0 && rec->pendingMigrateTo != -1) {  // the migration waits for the hold
           ReadyMigrate(false);
           stage = 1;
-          CkPrintf("region_safepoint: hold: the move to PE %d waits for the hold; E[0] closes its window and opens "
-                   "the gate\n",
+          CkPrintf("region_safepoint: hold: the migration to PE %d waits for the hold; E[0] closes its window "
+                   "and opens the gate\n",
                    rec->pendingMigrateTo);
           CkPersistentGateCopiesForTest(0);  // the copy completes, the hold is released
         } else if (stage == 1 && landedHere && rec->pendingMigrateTo == -1 && !rec->resumePosted) {
-          CkPrintf("region_safepoint: hold: the resumed move is parked; E[0] works, then ReadyMigrate(true)\n");
-          return workAndGo();  // the resumed move was parked: E[0] is still here
+          CkPrintf("region_safepoint: hold: the resumed migration is parked; E[0] works, then ReadyMigrate(true)\n");
+          return workAndGo();  // the resumed migration was parked: E[0] is still here
         }
         break;
       case HOLD_AFTER:
         if (stage == 0 && rec->lbOrderedTo >= 0) {  // parked at the order; the copy is still held
-          CkPrintf("region_safepoint: hold-after: the move to PE %d is parked; E[0] works, then ReadyMigrate(true) "
-                   "with its copy still held\n",
+          CkPrintf("region_safepoint: hold-after: the migration to PE %d is parked; E[0] works, then "
+                   "ReadyMigrate(true) with its copy still held\n",
                    rec->lbOrderedTo);
           stage = 1;
           thisProxy[thisIndex].poll();
           return workAndGo();
         }
-        if (stage == 1 && rec->pendingMigrateTo != -1) {  // the move that left from ReadyMigrate(true) waits
-          CkPrintf("region_safepoint: hold-after: the move waits for the hold; E[0] opens the gate\n");
+        if (stage == 1 && rec->pendingMigrateTo != -1) {  // the migration that left from ReadyMigrate(true) waits
+          CkPrintf("region_safepoint: hold-after: the migration waits for the hold; E[0] opens the gate\n");
           stage = 2;
           CkPersistentGateCopiesForTest(0);
           return;
@@ -258,9 +259,9 @@ class Wr : public CBase_Wr {
   }
 };
 
-// -posted: the move the balancer posted (CkLocRec::recvMigrate under
+// -posted: the migration the balancer posted (CkLocRec::recvMigrate under
 // +LBAsync) is delivered by this handler; the wrapper closes E[0]'s window
-// first, once its move is ordered.
+// first, once its migration is ordered.
 extern int _lbDeferredMoveHandlerIdx;  // cklocation.C
 static CmiHandler postedHandler = nullptr;
 static void postedWrapper(void* msg) {

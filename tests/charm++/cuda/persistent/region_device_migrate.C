@@ -442,7 +442,7 @@ public:
     contributed = true;
     if (stepAfter(round)) {
       atSync = true;
-      if (migrateMeMode) migrateMe((CkMyPe() + 1) % CkNumPes());  // as RotateLB moves it
+      if (migrateMeMode) migrateMe((CkMyPe() + 1) % CkNumPes());  // as RotateLB migrates it
       else AtSync();
     } else {
       contribute(CkCallback(CkReductionTarget(Main, roundDone), mainProxy));

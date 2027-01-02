@@ -1757,42 +1757,44 @@ copy's completion.
   the balancer migrates at a step it did not join (it did not call `AtSync`
   or `AtSync(0)`; M40's step, with or without `+LBAsync`) cannot follow that
   rule, and its migration aborts when it owns a device region (cell M122 msgDeviceUnjoined,
-  Kale's decision Q224), unless the move leaves from the element's own safe
-  point (Kale's decision Q228): its window was closed (`ReadyMigrate(false)`)
-  when the move was parked, and its `ReadyMigrate(true)`, the program's word
-  that its device work on the region is done (rule-unchecked), lets the move
-  go. A move is parked in `nextPe` at three points: at the order
-  (`CkLocRec::recvMigrate`), when a move posted under `+LBAsync` runs
-  (`takeDeferredMove`), and when a move migration holds deferred resumes
+  Kale's decision Q224), unless the migration leaves from the element's own
+  safe point (Kale's decision Q228): its window was closed
+  (`ReadyMigrate(false)`) when the migration was parked, and its
+  `ReadyMigrate(true)`, the program's word that its device work on the
+  region is done (rule-unchecked), lets the migration go. A migration is
+  parked in `nextPe` at three points: at the order
+  (`CkLocRec::recvMigrate`), when a migration posted under `+LBAsync` runs
+  (`takeDeferredMove`), and when a migration that holds deferred resumes
   (`resumeDeferredMigration`); it leaves from `checkBufferedMigration`,
   after the entry method that reopened the window, which sets the record's
   `departsAtSafePoint` for the `emigrate` it calls. `emigrate` reads and
-  clears it; if holds defer the move, `deferMigration` keeps it as
+  clears it; if holds defer the migration, `deferMigration` keeps it as
   `deferredAtSafePoint` for the resume, and a request that replaces the
-  move clears it (`replacePendingMigration`). Any other `emigrate`, the
-  application's own `migrateMe` to the destination of an order still
-  recorded included, is not at the safe point. The check is made when the
-  move departs, once its holds are released (`CkPersistentDeparts`, from
-  `emigrate` after the holds check), so a move whose window was open at
-  the order but that holds deferred until the element had closed and
-  reopened its window is accepted. Whether it joined is recorded on each
-  element of the location record when the balancer orders the move
-  (`CkMigratable::lbOrderJoined`, set by `CkLocMgr::noteLBOrder` from
-  `CkLocRec::recvMigrate`, the one point every ordered move passes before
-  any deferral; whatever persistent records the element has then, since
-  its first region may come after the order) and read at the departure
-  (`unjoinedDeviceMove`), since a move held past the step's resume (by the
+  deferred migration clears it (`replacePendingMigration`). Any other
+  `emigrate`, the application's own `migrateMe` to the destination of an
+  order still recorded included, is not at the safe point. The check is
+  made when the element departs, once its holds are released
+  (`CkPersistentDeparts`, from `emigrate` after the holds check), so an
+  element whose window was open at the order, and whose migration holds
+  deferred until it had closed and reopened its window, is accepted.
+  Whether it joined is recorded on each element of the location record
+  when the balancer orders the migration (`CkMigratable::lbOrderJoined`,
+  set by `CkLocMgr::noteLBOrder` from `CkLocRec::recvMigrate`, the one
+  point every ordered migration passes before any deferral; whatever
+  persistent records the element has then, since its first region may
+  come after the order) and read at the departure
+  (`unjoinedDeviceMove`), since a migration held past the step's resume (by the
   element's closed window, or by a migration hold) no longer sees the
   element in the step. Without the option, the remedy of the P3/M24/M40
   aborts names M122 when the element owns a device region (`msgRemedy`).
   Tests: `region_bound bound_owner_absent_device`, with and without
   `+LBAsync` (aborts), `bound_absent_device` (its bound partner did not
   join: passes), and `region_async -async-held` (`AtSync(0)` joiners under
-  GreedyCentralLB whose moves leave after the resume, packed outside a
+  GreedyCentralLB whose migrations leave after the resume, packed outside a
   step: pass; on the earlier code, which read the element's step flag at
   the departure, M122 msgDeviceUnjoined refused them; `-late`, whose elements make their
   device regions only after the order, failed on a record made then), and
-  `region_safepoint` (an element that did not join, whose move is parked at
+  `region_safepoint` (an element that did not join, whose migration is parked at
   the order, by `takeDeferredMove` (`-posted`, `+LBAsync`) or by
   `resumeDeferredMigration` (`-hold`), and leaves from its
   `ReadyMigrate(true)`: pass, checking the region's bytes at the new PE;

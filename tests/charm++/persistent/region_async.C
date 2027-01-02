@@ -136,12 +136,12 @@
  * GreedyCentralLB, a CentralLB strategy, since TreeLB refuses the arrival of
  * an element that joined with AtSync(0)): 4 elements on PE 0, each owning a
  * device region and reporting a heavy load, join with AtSync(0) and close
- * their window (ReadyMigrate(false)), so the moves the balancer orders are
- * buffered past the step's resume; at ResumeFromSync each reopens it and an
- * ordered move leaves. Each joined the step when its move was ordered, so
- * M122 must not refuse it (cell M24 under +region_messages): the moves are
- * counted, at least one is required, and at least one owner must have been
- * packed outside a step (packsAsync). With -late each element makes its
+ * their window (ReadyMigrate(false)), so the migrations the balancer orders
+ * are buffered past the step's resume; at ResumeFromSync each reopens it and
+ * an ordered migration leaves. Each joined the step when its migration was
+ * ordered, so M122 must not refuse it (cell M24 under +region_messages): the
+ * migrations are counted, at least one is required, and at least one owner
+ * must have been packed outside a step (packsAsync). With -late each element makes its
  * device region, its first record, only in ResumeFromSync, after the order:
  * it is still the element that joined (the join is recorded on the element,
  * not on its records).
@@ -479,17 +479,17 @@ class Main : public CBase_Main {
     CkExit();
   }
   void deletedDone() { CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy)); }
-  // -async-held: each element's end (moved: it arrived on pe)
+  // -async-held: each element's end (moved: it migrated, arriving on pe)
   bool asyncHeld = false;
   int heldIn = 0, heldMoved = 0;
   void heldReport(int moved, int pe) {
-    if (moved && pe == 0) CkAbort("region_async: FAIL: -async-held: a move to PE 0, where it was\n");
+    if (moved && pe == 0) CkAbort("region_async: FAIL: -async-held: a migration to PE 0, where it was\n");
     heldMoved += moved;
     if (++heldIn < kHeld) return;
-    CkPrintf("region_async: -async-held%s: %d of %d elements moved after the step's resume\n",
+    CkPrintf("region_async: -async-held%s: %d of %d elements migrated after the step's resume\n",
              heldLate ? " -late" : "", heldMoved, kHeld);
-    if (heldMoved == 0) CkAbort("region_async: FAIL: -async-held: the balancer ordered no move\n");
-    tally.gateReport();  // gateCounted: the moves left outside a step
+    if (heldMoved == 0) CkAbort("region_async: FAIL: -async-held: the balancer ordered no migration\n");
+    tally.gateReport();  // gateCounted: the migrations left outside a step
   }
   // -gate: the mode's events (owner, get: the check and the arrival; origin:
   // also the source's completion), then quiescence and the counts
@@ -501,7 +501,7 @@ class Main : public CBase_Main {
   void gateQuiet() { tally.gateReport(); }
   void gateCounted(CkReductionMsg* msg) {
     const uint64_t* v = (const uint64_t*)msg->getData();
-    if (asyncHeld) {  // the moves were packed outside a step (packsAsync), after the step's resume
+    if (asyncHeld) {  // the migrations were packed outside a step (packsAsync), after the step's resume
       CkPrintf("region_async: -async-held: %llu owners packed outside a step\n", (unsigned long long)v[kPacks]);
       if (v[kPacks] == 0) CkAbort("region_async: FAIL: -async-held: no owner was packed outside a step\n");
       delete msg;
@@ -1020,9 +1020,9 @@ class Y : public CBase_Y {
     p | reg;
     p | moving;
   }
-  // every element is heavy and on PE 0: the balancer moves some to PE 1
+  // every element is heavy and on PE 0: the balancer migrates some to PE 1
   void UserSetLBLoad() override { setObjTime(10.0); }
-  // joins without waiting, its window closed: an ordered move is buffered and
+  // joins without waiting, its window closed: an ordered migration is buffered and
   // leaves only after the step's resume, at ReadyMigrate(true) below
   void start() {
     AtSync(0);
@@ -1030,12 +1030,12 @@ class Y : public CBase_Y {
   }
   void ResumeFromSync() override {
     // -late: its first region, so its first record, after the balancer's
-    // order and before its buffered move leaves; it had joined at the order
+    // order and before its buffered migration leaves; it had joined at the order
     if (heldLate && !reg.valid()) reg = CkRegion::alloc(W * sizeof(int), CkMem::Device, 0);
     const int to = getCkLocRec()->lbOrderedTo;
     if (to >= 0 && to != CkMyPe()) {
       moving = true;
-      thisProxy[thisIndex].leave();  // an entry method, after which the buffered move leaves
+      thisProxy[thisIndex].leave();  // an entry method, after which the buffered migration leaves
       return;
     }
     ReadyMigrate(true);

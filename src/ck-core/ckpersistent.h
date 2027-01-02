@@ -118,8 +118,8 @@
  * manual's "Message Mode"; doc/internals/persistent-family.md, Message mode).
  * Such an owner, and an origin that holds no attachment, migrate at any time
  * (migrateMe, ckMigrate, +LBAsync, AtSync by one element), except an owner of
- * a device region that the balancer moves at a step it did not join, unless
- * the move leaves from its own ReadyMigrate(true) (M122);
+ * a device region that the balancer migrates at a step it did not join, unless
+ * the migration leaves from its own ReadyMigrate(true) (M122);
  * the migration waits while a counter action is pending or queued, a get
  * waits for its reply (and its copy into device memory), a copy between host
  * and device memory of one of its transfers is in flight, or (outside a
@@ -428,7 +428,7 @@ void CkPersistentInit(char** argv);
 // joined with a blocking AtSync (atSync, CkLocMgr::migratesAtSyncStep);
 // under +region_messages, also an owner whose targets all go by messages and
 // an origin with no attachment, at any time (an owner of a device region that
-// the balancer moves at a step it did not join, only from its own safe point:
+// the balancer migrates at a step it did not join, only from its own safe point:
 // CkPersistentDeparts, M122). At such a step, or for such a migration outside
 // one, raises a migration hold of rec while the element has transfers,
 // actions, rounds, gets or (outside a step) a destroy in progress (emigrate
@@ -436,10 +436,10 @@ void CkPersistentInit(char** argv);
 // join the step with a blocking AtSync, when that is why atSync is false.
 void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent = nullptr, int nAbsent = 0);
 // CkLocMgr::emigrate, once the element's migration holds are released and the
-// move departs: under +region_messages an owner of a region of device memory
-// that the balancer moves at a step it did not join aborts, unless the move
-// leaves from its own safe point (atSafePoint: its ReadyMigrate(true) let a
-// move parked by its closed window go; cell M122).
+// element departs: under +region_messages an owner of a region of device
+// memory that the balancer migrates at a step it did not join aborts, unless
+// the migration leaves from its own safe point (atSafePoint: its
+// ReadyMigrate(true) let a migration parked by its closed window go; cell M122).
 void CkPersistentDeparts(CkLocRec* rec, int toPe, bool atSafePoint);
 // The number of regions and counters not yet destroyed, of attachments
 // (targets) held and of destroys in progress, of the objects on this PE; a

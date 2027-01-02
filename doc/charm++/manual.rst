@@ -12804,11 +12804,11 @@ the transport does:
   before it returns, as at ``AtSync`` (Device Memory, Migration). An element
   that owns a device region and that the balancer migrates at a step it did
   not join (it had not called ``AtSync`` or ``AtSync(0)`` when the balancer
-  ordered the move; also under ``+LBAsync``) aborts (cell M122 msgDeviceUnjoined), unless the
-  move leaves from the element's own ``ReadyMigrate(true)``: an element that
+  ordered the migration; also under ``+LBAsync``) aborts (cell M122 msgDeviceUnjoined), unless the
+  migration leaves from the element's own ``ReadyMigrate(true)``: an element that
   closes its window with ``ReadyMigrate(false)`` before its device work on
   the region, and calls ``ReadyMigrate(true)`` once that work is done, may
-  be moved there, since a move the balancer ordered while the window was
+  be migrated there, since a migration the balancer ordered while the window was
   closed waits for that call. The ``ReadyMigrate(true)`` says that the
   device work is done; the runtime system cannot check it. Otherwise join
   the step, make the region host memory, or give the region to a group or
@@ -12820,7 +12820,7 @@ the transport does:
   costs).
 - **Migration.** An array element owner, and an origin that holds no direct
   attachment, migrate at any time, except an owner of a device region that
-  the balancer moves at a step it did not join, which is moved only from its
+  the balancer migrates at a step it did not join, which migrates only from its
   own ``ReadyMigrate(true)`` after its device work on the region (cell M122 msgDeviceUnjoined,
   "Device regions" above; the runtime system cannot check that the work is
   done). A migration then waits (a hold) while the element has a counter

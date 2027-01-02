@@ -3211,7 +3211,7 @@ void CkLocRec::noteMigrationRelease()
 
 void CkLocRec::resumeDeferredMigration(int toPe)
 {
-  // whether the deferred move had left from the element's safe point
+  // whether the deferred migration had left from the element's safe point
   const bool atSafePoint = deferredAtSafePoint;
   deferredAtSafePoint = false;
   // A request to stay replaced the deferred one (requestStay): the element
@@ -3248,8 +3248,8 @@ void CkLocRec::resumeDeferredMigration(int toPe)
       deferMigration(toPe, atSafePoint);
       return;
     }
-    // parked again: the move counts as at the safe point only if it leaves
-    // from the element's next ReadyMigrate(true) (checkBufferedMigration)
+    // parked again: the migration counts as at the safe point only if it
+    // leaves from the element's next ReadyMigrate(true) (checkBufferedMigration)
     nextPe = toPe;
 #if CMK_GPU
     ckClearPendingPack(this);  // a safe-point move is not in the floor
@@ -5430,8 +5430,8 @@ bool CkLocMgr::migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& abs
 void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 {
   CK_MAGICNUMBER_CHECK
-  // whether this move leaves from the element's own safe point (only
-  // checkBufferedMigration and the resume of such a move set it)
+  // whether this migration leaves from the element's own safe point (only
+  // checkBufferedMigration and the resume of such a migration set it)
   const bool atSafePoint = rec->departsAtSafePoint;
   rec->departsAtSafePoint = false;
   if (toPe == CkMyPe())
@@ -5496,9 +5496,9 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     rec->deferMigration(toPe, atSafePoint);
     return;
   }
-  // The move departs now: an owner of a device region that the balancer moves
-  // at a step it did not join is refused unless the move leaves from its own
-  // safe point (cell M122)
+  // The element departs now: an owner of a device region that the balancer
+  // migrates at a step it did not join is refused unless the migration leaves
+  // from its own safe point (cell M122)
   if (rec->persistent != nullptr) CkPersistentDeparts(rec, toPe, atSafePoint);
 
   CkArrayIndex idx = rec->getIndex();

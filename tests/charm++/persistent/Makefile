@@ -397,9 +397,9 @@ endif
 #                             region is a device region (mock device)
 #   region_safepoint +p2      (+region_messages) an owner of a device region
 #                             that did not join the step leaves from its own
-#                             ReadyMigrate(true) (M122): its move parked at
-#                             the order, by a posted move (-posted), after
-#                             a hold (-hold), or held after it left
+#                             ReadyMigrate(true) (M122): its migration parked
+#                             at the order, by a posted migration (-posted),
+#                             after a hold (-hold), or held after it left
 #                             (-hold-after)
 #   refusals: a target used by another origin, a chare origin named by
 #     ckNew, migration outside a step, a region made in ckAboutToMigrate, a
