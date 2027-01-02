@@ -828,9 +828,14 @@ void CurLoopInfo::doWorkForMyPe() {
   int myRank = CmiMyRank();
   if (upperIndex-lowerIndex < numHelpers)
     numHelpers = upperIndex-lowerIndex;
+  if (myRank >= numHelpers) { // fewer indices than PEs: none for this one
+    numStaticRegionsCompleted++;
+    return;
+  }
   int myStaticBegin = lowerIndex + myRank*(upperIndex - lowerIndex)/numHelpers;
 
-  int myDynamicBegin = myStaticBegin + ((upperIndex - lowerIndex)/numHelpers)*staticFraction;
+  // In double, which holds every int: a float does not above 2^24.
+  int myDynamicBegin = myStaticBegin + ((upperIndex - lowerIndex)/numHelpers)*(double)staticFraction;
   int lastDynamic = lowerIndex + (myRank+1)*(upperIndex - lowerIndex)/numHelpers;
   if(lastDynamic > upperIndex) lastDynamic = upperIndex; // for the last PE.
 
