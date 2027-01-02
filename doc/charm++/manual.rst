@@ -12801,7 +12801,11 @@ the transport does:
   waits for its stream as a put does; the owner copies the piece out on its
   stream, and a destination in device memory is copied in at the origin
   before ``.local`` or ``.done``. Each of these copies delays a migration of
-  the element it belongs to until it has completed. The program's device
+  the element it belongs to until it has completed. With ``.done``, the
+  callback of a get into device memory may run after the migration that the
+  get delayed, at the element's new PE: carry the destination's bytes in the
+  element's ``pup``, or use ``.local``, whose fired round holds the
+  migration until its action runs. The program's device
   work on a region is complete when the element calls ``migrateMe``,
   ``ckMigrate``, ``AtSync(0)`` or ``AtSyncStart(0)``, and an entry method
   that runs before the migration finishes its device work on the region
