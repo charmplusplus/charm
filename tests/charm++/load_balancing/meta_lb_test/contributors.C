@@ -16,6 +16,16 @@
 //            iteration.
 //   -idle    A second array, one element per PE, does not use AtSync and
 //            never calls it.
+//   -drop    (with -pin K) In iteration K, element OBJS_PER_PE, pinned, is
+//            destroyed instead of calling AtSync, after the other elements of
+//            its PE have sampled the index: its departure must close the index.
+//   -extra   (with -pin K) In iteration K, while the pinned elements wait,
+//            Main inserts on every PE an element that uses AtSync and one that
+//            does not, and at the next quiescence destroys the first kind. The
+//            new AtSync element is credited for the open index, which must
+//            still wait for the pinned element; the other is not counted.
+//   -localclient  A group calls LBManager::AddLocalBarrierClient, which
+//            +MetaLB refuses [combo M150].
 //
 // With +LBObjOnly the load balancing database counts only the migratable
 // objects. An element's load is DEFAULT_LOAD, and CkMyPe() from every
@@ -31,6 +41,8 @@
 /*readonly*/ CProxy_Worker workers;
 /*readonly*/ int pinMode;   // 0 off, 1 -pin K, 2 -pinall
 /*readonly*/ int pinFirst;  // -pin: K
+/*readonly*/ bool dropMode;
+/*readonly*/ bool localClient;
 
 #define MAX_ITER 60
 #define ITER_MOD 10
@@ -46,11 +58,16 @@ class Main : public CBase_Main {
   int iteration = 0;
   int watchedIteration = -1;
   CProxy_StepCount stepCount;
+  bool extraMode = false;
+  int extraPhase = 0;  // -extra: 1 inserted, 2 the AtSync ones destroyed
+  CProxy_Extra extras;
 
 public:
   Main(CkArgMsg* msg) {
     pinMode = 0;
     pinFirst = -1;
+    dropMode = false;
+    localClient = false;
     bool idle = false;
     for (int a = 1; a < msg->argc; a++) {
       if (!strcmp(msg->argv[a], "-pin") && a + 1 < msg->argc) {
@@ -60,14 +77,27 @@ public:
         pinMode = 2;
       } else if (!strcmp(msg->argv[a], "-idle")) {
         idle = true;
+      } else if (!strcmp(msg->argv[a], "-drop")) {
+        dropMode = true;
+      } else if (!strcmp(msg->argv[a], "-extra")) {
+        extraMode = true;
+      } else if (!strcmp(msg->argv[a], "-localclient")) {
+        localClient = true;
       }
     }
     delete msg;
     if (pinMode == 1 && (pinFirst < 1 || pinFirst >= MAX_ITER))
       CkAbort("contributors: -pin K needs 1 <= K < %d\n", MAX_ITER);
+    if ((dropMode || extraMode) && pinMode != 1)
+      CkAbort("contributors: -drop and -extra need -pin K\n");
+    if (dropMode && CkNumPes() < 2) CkAbort("contributors: -drop needs 2 or more PEs\n");
     mainProxy = thisProxy;
     workers = CProxy_Worker::ckNew(CkNumPes() * OBJS_PER_PE);
     if (idle) CProxy_Idle::ckNew(CkNumPes());
+    if (extraMode) {
+      extras = CProxy_Extra::ckNew();
+      extras.doneInserting();
+    }
     stepCount = CProxy_StepCount::ckNew();
     CkPrintf("contributors: %d AtSync elements, %s, %s\n", CkNumPes() * OBJS_PER_PE,
              pinMode == 1 ? "pinned in some iterations (-pin)"
@@ -92,7 +122,26 @@ public:
     if (pinIteration(iteration)) CkStartQD(CkCallback(CkIndex_Main::late(), mainProxy));
   }
 
-  void late() { workers.late(iteration); }
+  // Called at quiescence in a pinned iteration: every element but the pinned
+  // ones has sampled its index.
+  void late() {
+    if (extraMode && iteration == pinFirst && extraPhase < 2) {
+      extraPhase++;
+      for (int pe = 0; pe < CkNumPes(); pe++) {
+        if (extraPhase == 1) {
+          extras[2 * pe].insert(true, pe);
+          extras[2 * pe + 1].insert(false, pe);
+        } else {
+          // It never calls AtSync: it must not be left to hold a step.
+          extras[2 * pe].ckDestroy();
+        }
+      }
+      if (extraPhase == 1) extras.doneInserting();
+      CkStartQD(CkCallback(CkIndex_Main::late(), mainProxy));
+      return;
+    }
+    workers.late(iteration);
+  }
 
   void resume() { CkStartQD(CkCallback(CkIndex_Main::next(), mainProxy)); }
 
@@ -115,7 +164,9 @@ public:
 
 class StepCount : public CBase_StepCount {
 public:
-  StepCount() {}
+  StepCount() {
+    if (localClient) LBManager::Object()->AddLocalBarrierClient((Chare*)this, [] {});
+  }
   void report() {
     const int resumed = LBManager::Object()->resumeEpoch();
     int counts[2] = {resumed, -resumed};
@@ -150,6 +201,10 @@ public:
   void late(int iteration) {
     if (!waiting) return;
     waiting = false;
+    if (dropMode && iteration == pinFirst && thisIndex == OBJS_PER_PE) {
+      thisProxy[thisIndex].ckDestroy();  // leaves without sampling this index
+      return;
+    }
     setMigratable(true);
     AtSync();
   }
@@ -173,6 +228,12 @@ class Idle : public CBase_Idle {
 public:
   Idle() {}
   Idle(CkMigrateMessage* msg) { delete msg; }
+};
+
+class Extra : public CBase_Extra {
+public:
+  Extra(bool atSync) { usesAtSync = atSync; }
+  Extra(CkMigrateMessage* msg) { delete msg; }
 };
 
 #include "contributors.def.h"

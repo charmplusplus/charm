@@ -4,6 +4,8 @@ mainmodule contributors {
   readonly CProxy_Worker workers;
   readonly int pinMode;
   readonly int pinFirst;
+  readonly bool dropMode;
+  readonly bool localClient;
 
   mainchare Main {
     entry Main(CkArgMsg* msg);
@@ -26,5 +28,9 @@ mainmodule contributors {
 
   array [1D] Idle {
     entry Idle();
+  };
+
+  array [1D] Extra {
+    entry Extra(bool atSync);
   };
 };
