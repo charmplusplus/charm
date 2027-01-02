@@ -5732,8 +5732,9 @@ inline
    compatibility with existing code. If the recipient resides on a
    different PE, a regular message is sent with the message arguments
    packed up using PUP, and inline has no effect. An example “inlineem”
-   can be found in ``tests/charm++/megatest``. Inline entry methods cannot
-   take nocopy, nocopypost or nocopydevice parameters.
+   can be found in ``tests/charm++/megatest``. An inline entry method
+   cannot take ``nocopy``, ``nocopypost`` or ``nocopydevice`` parameters;
+   charmxi refuses such a declaration.
 
 local
    entry methods are equivalent to normal function calls: the entry
@@ -5748,9 +5749,10 @@ local
    of perfect forwarding for inline entry methods also applies to local
    entry methods. Furthermore, input parameters are not required to be
    PUPable. Considering that these entry methods always execute
-   immediately, they are allowed to have a non-void return value. They
-   cannot take nocopy, nocopypost or nocopydevice parameters. An
-   example can be found in ``examples/charm++/hello/local``.
+   immediately, they are allowed to have a non-void return value. A local
+   entry method cannot take ``nocopy``, ``nocopypost`` or ``nocopydevice``
+   parameters; charmxi refuses such a declaration. An example can be found
+   in ``examples/charm++/hello/local``.
 
 whenidle
    a local entry method meant to be used with ``CkCallWhenIdle``,
@@ -6037,6 +6039,9 @@ There are three APIs that provide zero copy semantics in Charm++:
 - `Zero Copy Direct API <#zero-copy-direct-api>`__
 - `Zero Copy Entry Method Send API <#zero-copy-entry-method-send-api>`__
 - `Zero Copy Entry Method Post API <#zero-copy-entry-method-post-api>`__
+
+An ``[inline]`` or ``[local]`` entry method cannot take ``nocopy``, ``nocopypost`` or
+``nocopydevice`` parameters; charmxi refuses such a declaration.
 
 Zero Copy Direct API
 ^^^^^^^^^^^^^^^^^^^^
