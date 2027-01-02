@@ -354,7 +354,8 @@ endif
 #   region_ready -split, -element   whenReady across steps, a round partly
 #                             filled at the step, an array origin
 #   region_device +p4, -step, -live   device regions under the mock device
-#                             operations; their contents across steps
+#                             operations; their contents across steps (-live
+#                             also with +region_messages)
 #   region_basic, region_migrate, region_bound bound_absent with
 #                             +region_messages: message mode in the PR tier
 #   region_msgdestroy         +region_messages: a counter and its region
@@ -375,13 +376,15 @@ endif
 #                             refusal of M120 (a get that cannot be answered);
 #                             a device source or destination through a host
 #                             region (error-checking builds)
-#   region_errors migrate_owner_device, region_async -device, -gate
-#                             (owner, ownerget, origin, origin-done, get,
-#                             delete, streamorder, origin-gone) and
-#                             -async-held, region_bound bound_owner_absent_device
-#                             and bound_absent_device: device regions of array
+#   region_errors migrate_owner_device, region_async -device, -nostop
+#                             -device, -gate (owner, ownerget, origin,
+#                             origin-done, get, delete, streamorder,
+#                             origin-gone) and -async-held, region_bound
+#                             bound_owner_absent_device and
+#                             bound_absent_device: device regions of array
 #                             elements under +region_messages, an owner of one
-#                             migrating mid-round, each hold on its device
+#                             migrating mid-round or at a step it keeps
+#                             computing through (M42), each hold on its device
 #                             copies (the test gate), a put's wait for its
 #                             stream, M123's abort for an origin array
 #                             destroyed early, M122's refusal and the cases it
@@ -452,9 +455,9 @@ endif
 	$(call run, ./region_ready +p4 -element $(STEP) )
 	$(call run, ./region_device +p4 )
 	$(call run, ./region_device +p4 -step $(STEP) )
-	$(call run, ./region_device +p4 -live $(STEP) )
 	$(call run, ./region_device +p4 -simple -live $(STEP) )
 ifeq ($(MSGMODE),)
+	$(call run, ./region_device +p4 -live $(STEP) )
 	$(call run, ./region_async +p4 -delete +region_messages )
 	$(call run, ./region_basic +p4 all $(MSGOPT) )
 	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) $(MSGOPT) )
@@ -477,7 +480,9 @@ ifeq ($(MSGMODE),)
 ifeq ($(GPU_BUILD),)
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 migrate_owner_device $(MSGOPT) )
 	$(call expect_abort,region_errors,migrate_origin_group_device,$(GROUP_DIRECT_MSG),$(MSGOPT))
+	$(call run, ./region_device +p4 -live $(STEP) +region_messages )
 	$(call run, ./region_async +p4 -device +region_messages )
+	$(call run, ./region_async +p4 -nostop -device +balancer RotateLB +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate owner +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate origin +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate get +region_messages )
@@ -679,7 +684,6 @@ ifeq ($(GPU_BUILD),)
 	$(call run, ./region_async +p4 -n 3 -r 9 -device +region_messages )
 	$(call run, ./region_async +p4 -prio -device +randomized_msgq +region_messages )
 	$(call run, ./region_async +p4 -lbasync -device +LBAsync +balancer RotateLB +region_messages )
-	$(call run, ./region_async +p4 -nostop -device +balancer RotateLB +region_messages )
 	$(call expect_abort,region_bound,bound_owner_absent_device,$(UNJOINED_DEVICE_MSG),$(STEP) +LBAsync $(MSGOPT))
 endif
 	$(call expect_abort,region_errors,msg_too_big,$(SIZE_MSG),+region_messages)
