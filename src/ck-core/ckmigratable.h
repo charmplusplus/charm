@@ -83,7 +83,7 @@ private:
 protected:
   bool usesAtSync;//You must set this in the constructor to use AtSync().
   bool usesAutoMeasure; //You must set this to use auto lb instrumentation.
-  bool barrierRegistered;//True iff barrier handle below is set
+  bool barrierRegistered;//True iff barrier handle below is set: usesAtSync, added to the PE's barrier
 
 private: //Load balancer state:
   LDBarrierClient ldBarrierHandle;//Transient (not migrated)

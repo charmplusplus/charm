@@ -1865,7 +1865,7 @@ void CkMigratable::pup(PUP::er& p)
   {
     if (p.isPacking())
     {
-      epoch = (*ldBarrierHandle)->epoch;
+      epoch = barrierRegistered ? (*ldBarrierHandle)->epoch : -1;
     }
     p | epoch;
     // +LBAsync wait state. An element can be stopped in AtSyncWait() at the
@@ -1987,24 +1987,22 @@ CkMigratable::~CkMigratable()
   }
 #endif
 #if CMK_LBDB_ON
-  const bool barrierClient = barrierRegistered && usesAtSync;
-  if (barrierClient)
+  if (barrierRegistered)
   {
     DEBL((AA "Removing barrier for element %s\n" AB, idx2str(thisIndexMax)));
     myRec->getSyncBarrier()->removeClient(ldBarrierHandle);
   }
 
   // MetaBalancer counts the barrier's clients, so the element is no longer
-  // counted here. Under the GPU trigger atsync_iteration == -1 means this
-  // element never joined its PE's sample stream, so no sample is waiting on
-  // it. An element still ahead of this PE was never credited here. An
-  // in-memory rollback removes every element and then restarts the wall-time
-  // stream (MetaBalancer::flushStates): closing indices here would contribute
-  // across that flush.
-  if (_lb_args.metaLbOn() && barrierClient)
+  // counted here, and indices the others have completed close. Under the GPU
+  // trigger an element that has not sampled on this PE (atsync_iteration -1)
+  // holds no contribution, and the debit is empty. An element still ahead of
+  // this PE was never credited here. An in-memory rollback removes every
+  // element and then restarts the wall-time stream (MetaBalancer::flushStates):
+  // closing indices here would contribute across that flush.
+  if (_lb_args.metaLbOn() && barrierRegistered)
   {
-    if (!metaLBAhead && (!_lb_args.metaLbGpuTrigger() || atsync_iteration != -1) &&
-        (_lb_args.metaLbGpuTrigger() || !CkInRestarting()))
+    if (!metaLBAhead && (_lb_args.metaLbGpuTrigger() || !CkInRestarting()))
       myRec->getMetaBalancer()->AdjustCountForDeadContributor(atsync_iteration);
     myRec->getMetaBalancer()->NoteDeparture();
   }
@@ -2163,7 +2161,7 @@ void CkMigratable::recvLBPeriod(void* data)
 // AtSyncStart returns Blocked as before.
 void CkMigratable::metaLBCallLB()
 {
-  if (!usesAtSync) return;
+  if (!barrierRegistered) return;
   if (local_state == PAUSE || local_state == LOAD_BALANCE)
   {
     // Stopped since AtSyncStart, so the step's resume hands it back -- set
@@ -2193,10 +2191,10 @@ void CkMigratable::ckFinishConstruction(int epoch, bool migrated)
   {
     ldBarrierHandle = myRec->getSyncBarrier()->addClient(
         this, [=]() { this->ResumeFromSyncHelper(); }, epoch);
+    barrierRegistered = true;
     // After addClient: MetaBalancer's count of contributors includes it now.
     metaLBJoin(migrated);
   }
-  barrierRegistered = true;
 }
 
 // The unsplit call: the two halves, back to back, so there is one way to join
