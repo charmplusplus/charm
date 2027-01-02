@@ -10,6 +10,8 @@ mainmodule seedPegs {
     entry [reductiontarget] void start();
     entry void layerDone();
     entry void searchDone();
+    entry void layerCounted();
+    entry [reductiontarget] void solutions(long n);
     entry [expedited] void meeting(unsigned int key);
     entry [expedited] void ancestor(int dir, unsigned long long board, unsigned int parent);
     entry [reductiontarget] void sums(int n, long v[n]);
@@ -24,6 +26,11 @@ mainmodule seedPegs {
     entry [expedited] void insert(int dir, unsigned int parent, int n, unsigned long long boards[n]);
     entry [expedited] void find(int dir, unsigned int key);
     entry [expedited] void stop();
+    // The count of solutions.
+    entry void countEnds();
+    entry void count(int dir, int p);
+    entry [expedited] void add(int dir, int n, Way w[n]);
+    entry void total();
     entry void report();
   };
 

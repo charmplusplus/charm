@@ -20,11 +20,11 @@ test: all
 	$(call run, ./seedLoop +p4 20 100 )
 	$(call run, ./seedLoop +p4 20 100 3 )
 	$(call run, ./seedSat +p4 150 20 )
-	$(call run, ./seedPegs +p4 8 2 )
+	$(call run, ./seedPegs +p4 8 2 0 )
 
 testp: all
 	$(call run, ./seedFib +p$(P) 38 20)
 	$(call run, ./seedLoop +p$(P) 20 1000 )
 	$(call run, ./seedLoop +p$(P) 20 100 10 )
 	$(call run, ./seedSat +p$(P) 250 20 )
-	$(call run, ./seedPegs +p$(P) 12 1 1 )
+	$(call run, ./seedPegs +p$(P) 16 2 )

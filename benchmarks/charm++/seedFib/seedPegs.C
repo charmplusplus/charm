@@ -11,13 +11,18 @@
 // CK_PE_ANY, to explore it. A board with as many pegs as the goal layer is
 // looked up there instead. Both searches use the same code.
 //
-// By default the program stops at the first board found in the goal layer, and
-// prints the moves of the solution. The time of that depends on the order of the
-// search more than on anything else: milliseconds or minutes. To compare
-// balancers use all = 1. It searches everything, the same work on any number of
-// PEs, and prints how many boards of the goal layer it reached. An independent
-// program gives, for 12 goal levels, 7046918 boards backward and 902056 reached;
-// for 16, 1841556 reached.
+// The program searches for all solutions, and prints how many boards of the goal
+// layer it reached: the same work on any number of PEs. Afterwards it counts the
+// solutions, layer by layer in the tables: the ways from the start to each of
+// those boards, times the ways from there to the goal. That part creates no
+// chares and has its own time. For any number of goal levels there are
+// 40861647040079968 solutions (sequences of moves); the number of boards reached
+// is 902056 for 12 goal levels and 1841556 for 16.
+//
+// With all = 0 it stops at the first board found in the goal layer, and prints
+// the moves of that solution. The time then depends on the order of the search
+// more than on anything else, milliseconds or minutes: no way to compare
+// balancers.
 //
 // A chare makes `grain` moves deep (default 1) before it sends the boards to
 // the hash tables, dropping duplicates only among its own. So a larger grain
@@ -25,6 +30,10 @@
 //
 // A key has 32 bits, for the holes except the center, and there are two tables
 // for each direction: for boards with the center empty and with it full.
+// A board and the number of ways to it.
+struct Way { unsigned long long board, ways; };
+#include "pup.h"
+PUPbytes(Way)
 #include "seedPegs.decl.h"
 #include <algorithm>
 #include <cstdint>
@@ -46,6 +55,11 @@ static const Board goalBoard = center;
 enum { FORWARD, BACKWARD };
 
 static int pegs(Board b) { return __builtin_popcountll(b); }
+
+// How many moves from this board to the next ones that go to the tables.
+static int layerStep(Board b) {
+  return std::min(grain, std::abs(pegs(b) - (1 + goalLevels)));
+}
 
 struct Moves {
   struct Move { Board from, all; };  // the two holes with pegs before; all three
@@ -90,7 +104,7 @@ static int homePe(Key k) { return (mix(k) >> 32) % CkNumPes(); }
 // is never stored. The value is the key of the board from which this one was
 // reached; 0 for the start.
 class Table {
-  struct Entry { Key key, parent; };
+  struct Entry { Key key, parent; unsigned long long ways; };
   std::vector<Entry> slots_;
   size_t size_ = 0;
 
@@ -101,37 +115,46 @@ class Table {
   }
 
 public:
-  Table() : slots_(64, Entry{0, 0}) {}
+  Table() : slots_(64, Entry{0, 0, 0}) {}
   size_t size() const { return size_; }
   bool insert(Key k, Key parent) {
     Entry* e = &slot(k);
     if (e->key == k) return false;
     if (++size_ * 3 > slots_.size() * 2) {
-      std::vector<Entry> old(slots_.size() * 2, Entry{0, 0});
+      std::vector<Entry> old(slots_.size() * 2, Entry{0, 0, 0});
       old.swap(slots_);
       for (const Entry& o : old)
         if (o.key) slot(o.key) = o;
       e = &slot(k);
     }
-    *e = {k, parent};
+    *e = {k, parent, 0};
     return true;
   }
   const Key* find(Key k) {
     Entry& e = slot(k);
     return e.key == k ? &e.parent : nullptr;
   }
+  // For the count of solutions. ways(k) needs a key that is in the table.
+  unsigned long long& ways(Key k) { return slot(k).ways; }
+  size_t slots() const { return slots_.size(); }
+  Key keyAt(size_t i) const { return slots_[i].key; }
+  unsigned long long waysAt(size_t i) const { return slots_[i].ways; }
 };
 
 class Tables : public CBase_Tables {
   Table table_[2][2];  // direction, center full
   bool stopped_ = false;
   long hits_ = 0;
+  // Count of solutions: ways to send to each PE, and the scan's position.
+  std::vector<std::vector<Way>> ways_;
+  size_t next_ = 0;
+  int full_ = 0;
 
 public:
   long chares = 0, generated = 0;
   std::vector<std::vector<Board>> out;  // for Explore: boards for each PE
 
-  Tables() : out(CkNumPes()) {
+  Tables() : ways_(CkNumPes()), out(CkNumPes()) {
     contribute(CkCallback(CkReductionTarget(Main, start), mainProxy));
   }
 
@@ -167,6 +190,55 @@ public:
     CkAbort("seedPegs: a board of the solution is not in the table");
   }
 
+  // Counts the ways on from each board with `p` pegs, whose own ways are known,
+  // to the next layer in the tables. A part at a time, so that the messages
+  // `add` of other PEs are handled in between.
+  void count(int dir, int p) {
+    int left = 20000;
+    for (; full_ < 2; ++full_, next_ = 0) {
+      Table& t = table_[dir][full_];
+      for (; next_ < t.slots() && left > 0; ++next_) {
+        Key k = t.keyAt(next_);
+        Board b = k | (full_ ? center : 0);
+        if (k == 0 || pegs(b) != p) continue;
+        --left;
+        spread(dir, b, t.waysAt(next_));
+      }
+      if (left == 0) break;
+    }
+    if (full_ < 2) {
+      thisProxy[CkMyPe()].count(dir, p);
+      return;
+    }
+    full_ = 0;
+    next_ = 0;
+    flush(dir);
+  }
+  // The start of the count: one way to have the start, and the goal.
+  void countEnds() {
+    Way start = {startBoard, 1};
+    tablesProxy[homePe((Key)startBoard)].add(FORWARD, 1, &start);
+    spread(BACKWARD, goalBoard, 1);
+    flush(BACKWARD);
+  }
+  void add(int dir, int n, Way* w) {
+    for (int i = 0; i < n; ++i)
+      table_[dir][(w[i].board & center) != 0].ways((Key)w[i].board) += w[i].ways;
+  }
+  void total() {
+    long sum = 0;
+    for (int full = 0; full < 2; ++full) {
+      Table& t = table_[FORWARD][full];
+      for (size_t i = 0; i < t.slots(); ++i) {
+        Key k = t.keyAt(i);
+        if (k && pegs(k) + full == 1 + goalLevels && table_[BACKWARD][full].find(k))
+          sum += t.waysAt(i) * table_[BACKWARD][full].ways(k);
+      }
+    }
+    contribute(sizeof(sum), &sum, CkReduction::sum_long,
+               CkCallback(CkReductionTarget(Main, solutions), mainProxy));
+  }
+
   void stop() { stopped_ = true; }
   bool stopped() const { return stopped_; }
 
@@ -181,6 +253,37 @@ public:
     contribute(sizeof(long), &chares, CkReduction::max_long,
                CkCallback(CkReductionTarget(Main, mosts), mainProxy));
   }
+
+private:
+  void spread(int dir, Board board, unsigned long long ways) {
+    std::vector<Way> layer(1, Way{board, ways}), next;
+    for (int i = layerStep(board); i > 0; --i) {
+      next.clear();
+      for (const Way& w : layer)
+        moves.each(dir, w.board, [&](Board c) { next.push_back({c, w.ways}); });
+      std::sort(next.begin(), next.end(),
+                [](const Way& a, const Way& b) { return a.board < b.board; });
+      size_t n = 0;
+      for (const Way& w : next)
+        if (n > 0 && next[n - 1].board == w.board) next[n - 1].ways += w.ways;
+        else next[n++] = w;
+      next.resize(n);
+      layer.swap(next);
+    }
+    for (const Way& w : layer) {
+      int pe = homePe((Key)w.board);
+      ways_[pe].push_back(w);
+      if (ways_[pe].size() == 256) send(dir, pe);
+    }
+  }
+  void send(int dir, int pe) {
+    tablesProxy[pe].add(dir, ways_[pe].size(), ways_[pe].data());
+    ways_[pe].clear();
+  }
+  void flush(int dir) {
+    for (int pe = 0; pe < CkNumPes(); ++pe)
+      if (!ways_[pe].empty()) send(dir, pe);
+  }
 };
 
 class Explore : public CBase_Explore {
@@ -189,7 +292,7 @@ public:
     Tables& t = *tablesProxy.ckLocalBranch();
     if (!t.stopped()) {
       ++t.chares;
-      int levels = std::min(grain, std::abs(pegs(board) - (1 + goalLevels)));
+      int levels = layerStep(board);
       std::vector<Board> layer(1, board), next;
       for (int i = 0; i < levels; ++i) {
         next.clear();
@@ -222,12 +325,13 @@ class Main : public CBase_Main {
   int pathsLeft_ = 2, pending_ = 3;
   std::vector<Board> path_[2];  // from the meeting board to either end
   long sum_[5], least_, most_;
+  int dir_ = BACKWARD, layer_ = 1;  // of the count
 
 public:
   Main(CkArgMsg* m) {
     goalLevels = m->argc > 1 ? std::atoi(m->argv[1]) : 12;
     grain = m->argc > 2 ? std::atoi(m->argv[2]) : 1;
-    all = m->argc > 3 ? std::atoi(m->argv[3]) : 0;
+    all = m->argc > 3 ? std::atoi(m->argv[3]) : 1;
     delete m;
     if (goalLevels < 1 || goalLevels > 30 || grain < 1) CkAbort("seedPegs: bad arguments");
     mainProxy = thisProxy;
@@ -268,9 +372,40 @@ public:
   void searchDone() {
     if (!found_) time_ = CkWallTimer() - startTime_;
     CkPrintf("seedPegs: %s goal levels %d grain %d%s PEs %d goal layer %.6f s search %.6f s\n",
-             CldGetStrategy(), goalLevels, grain, all ? " all" : "", CkNumPes(),
+             CldGetStrategy(), goalLevels, grain, all ? "" : " first solution", CkNumPes(),
              layerTime_, time_);
     if (found_) printSolution();
+    if (!all) {
+      tablesProxy.report();
+      return;
+    }
+    startTime_ = CkWallTimer();
+    tablesProxy[0].countEnds();
+    CkStartQD(CkCallback(CkIndex_Main::layerCounted(), thisProxy));
+  }
+  // layer_ has given its ways to the next one; go on with that, from the goal
+  // to the goal layer, then from the start to it.
+  void layerCounted() {
+    const int last = 1 + goalLevels;
+    if (dir_ == BACKWARD) {
+      layer_ += std::min(grain, last - layer_);
+      if (layer_ == last) {
+        dir_ = FORWARD;
+        layer_ = 32;
+      }
+    } else {
+      layer_ -= std::min(grain, layer_ - last);
+      if (layer_ == last) {
+        tablesProxy.total();
+        return;
+      }
+    }
+    tablesProxy.count(dir_, layer_);
+    CkStartQD(CkCallback(CkIndex_Main::layerCounted(), thisProxy));
+  }
+  void solutions(long n) {
+    CkPrintf("seedPegs: solutions %ld, counted in %.6f s\n", n, CkWallTimer() - startTime_);
+    if (n != 40861647040079968) CkAbort("seedPegs: that is not the number of solutions");
     tablesProxy.report();
   }
 
