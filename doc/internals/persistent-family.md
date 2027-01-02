@@ -249,9 +249,13 @@ PE's Converse counters (at most 65,536, `+counter_table`) until `cb` runs;
 past the limit `CmiCounterCreate` aborts. The manual points to `.local` for
 many transfers. No `.done` counter outlives its transfer, so a rescale that
 gives the process another PE number finds none: quiescence detection counts
-each from the moment it is made (at the issue; for a get in message mode at
-the reply, and the request and reply messages before that) until its action
-runs, and the rescale point checks quiescence.
+each from the moment it is made until its action runs, and the rescale point
+checks quiescence. It is made at the issue; in message mode at the
+transfer's completion: for a get in `getComplete`, at the reply or, for a
+destination in device memory, once the reply's copy into it has completed
+(`runCopy`), and for a put through a device region in `runCopy`, once its
+source has been read (the request, reply and data messages and the copies
+before that are counted themselves).
 
 The load-balancer edge: for an array owner, `recordEdge` adds the transfer's
 bytes to the load-balancing database's communication graph as a message from
@@ -1341,7 +1345,11 @@ travel as host bytes in the migration message, through the device table
   registered with the table are reconverse's batch completions
   (`batchDone`), which only enqueue messages (`CmiPushPE` for counter
   firings and notices, `postDoneOn` for done callbacks) or issue network
-  operations, so no entry method or action runs inside the wait.
+  operations, and message mode's copies (`copyDone`, Message mode, "Device
+  regions"), which only queue themselves for `copyHandler`, so no entry
+  method or action runs inside the wait. Under `+region_messages` no copy of
+  a message into the region is in flight at the pack: the migration hold
+  waits for them (`msgCopies`).
 - The copies run on the runtime's stream and do not wait for the program's
   streams: the program's device work on the region is complete at `AtSync`,
   an entry method or action that runs between the `AtSync` and the
@@ -1395,20 +1403,19 @@ transfers of some targets are Charm++ messages instead of Converse
 transfers, so that their owners and origins may migrate at any time
 (feature-combination cells P3, M24, M40; design 10.4, a mode chosen per
 run), and an element may keep using its targets after its `AtSync` (M42:
-`region_async -nostop`). Nothing protects an element whose `[threaded]` entry method is
+`region_async -nostop`, also with `-device`). Nothing protects an element whose `[threaded]` entry method is
 suspended (for example in a get's `.done` with `CkCallbackResumeThread`): its
 thread does not migrate, and the manual's rule (Kale's decision Q252) forbids
 its migration until the entry method returns. The Gets hold ends in
-`handleGetReply` before `.done` resumes such a thread. Regions and counters still abort under
+`getComplete` (from `handleGetReply`, or from `runCopy` once a reply's copy
+into device memory has completed) before `.done` resumes such a thread. Regions and counters still abort under
 `+LBNoSyncResume` (P62): no program needs the flag with them. The choice is static, made from the owner's kind alone on both sides
 (`msgKind`: at the origin from the target's owner, at the owner from its
 record, `msgOwner`): a target goes by messages when its owner is an array
-element. Under the option an array element owns no region of device memory:
-`newRegion` aborts at its creation (cell M94 msgDeviceRefused, Kale's decision Q209, until
-stage S1b), since its host regions would go by messages while the device
-region kept it from migrating outside a step. So every target of an array
-element goes by messages; the regions of group branches, nodegroup branches
-and chares, device regions included, and all their targets, stay direct.
+element, through its host and its device regions alike (device regions:
+"Device regions" below, stage S1b; until then cell M94 msgDeviceRefused refused them, now
+retired). The regions of group branches, nodegroup branches and chares,
+device regions included, and all their targets, stay direct.
 
 **Transport.** `CkTargetPath::enter` branches before `prepare`, so a
 message-mode entry never attaches and never records an LB edge (the array
@@ -1461,8 +1468,8 @@ priority an unpacked target carries.
 be the one the target names (incarnation); one of a newer element at the
 index drops the message. The region and piece are found by id and the bounds
 checked against the piece, then the bytes are copied to `r->base`, the
-region's current address. A counted put or a signal calls
-`CmiCounterContribute(c->conv, 1)`, whose completing contribution queues the
+region's current address; `ownerApply` then balances the message, and a
+counted put or a signal calls `CmiCounterContribute(c->conv, 1)`, whose completing contribution queues the
 fire message (the action never runs inside the handler); a get replies with
 the piece's bytes in a Converse message to the PE that issued it
 (`replyPe`), where `dataHandler` finds the origin's record by its
@@ -1496,8 +1503,13 @@ destination) may be used again. A put's source is copied into the message,
 so `putMsg` completes it at once with `CmiCounterContribute` on the `.local`
 counter (`localIssued` counted as for a direct put) or on the transfer's
 `.done` counter (`doneCounter`): the action or callback runs from the
-scheduler, as a direct in-process put's does. A get's completes in
-`handleGetReply`. Neither needs an acknowledgement from the owner.
+scheduler, as a direct in-process put's does (`putSourceDone`). Through a
+device region (`putStaged`, for more than 0 bytes or with a stream) the
+source is read only after its stream's work, so `putSourceDone` runs in
+`runCopy`, once the put's message has been sent ("Device regions" below). A
+get's completes in `getComplete`, which `handleGetReply` calls once the
+reply's bytes are in its destination, or `runCopy` once a reply's copy into
+device memory has completed. Neither needs an acknowledgement from the owner.
 
 **Counts** (hazard 1 of the survey). Each origin entry counts its message
 transfers in `staged` (puts, signals and gets), apart from `issued`; both
@@ -1536,7 +1548,12 @@ destruction reaches the owner's PE, `CkPersistentArrayGone` erases its
 elements' positive balances, messages applied that no reply will report, so
 they do not travel with every later migration of the owner; a negative one
 stays, since the messages it owes are on their way and their arrival clears
-it (test `region_msgdestroy origin_deleted_applied`).
+it (test `region_msgdestroy origin_deleted_applied`). A message applied after
+that, a put into a device region whose copy completes once its origin's
+array is gone here, leaves no positive balance either: `stagedBalance`
+erases it (after the message's +1, which clears a negative one; test
+`region_msgdestroy origin_deleted_applied -device`, the owner's copies held
+by the test gate).
 A message applied here
 adds its contribution to the counter's `expected` (`handleOwnerData`), since
 `CmiCounterLanded` counts the contribution `CmiCounterContribute` made; both
@@ -1582,8 +1599,8 @@ at once and the pairing would read it (tests `region_errors destroy_in_pup`
 and `release_in_pup` in both modes, and `destroy_in_pup_migrateme`, a
 `migrateMe` under the option, in the PR tier).
 
-**Migration at any time.** `msgOwner`: an array element under the option
-(it owns no device region, M94 msgDeviceRefused). `CkPersistentBeforeMigrate` refuses a migration outside a
+**Migration at any time.** `msgOwner`: an array element under the option.
+`CkPersistentBeforeMigrate` refuses a migration outside a
 blocking step only for a record with direct attachments (`handles`) or one
 that owns live regions or counters and is not a `msgOwner`; the refusal
 names the three cells it covers, `[combo P3/M24/M40]` (P3: `migrateMe` or
@@ -1609,6 +1626,8 @@ holds (`raiseStepHold`, `heldAsync` set), for these causes:
 | `Pending`, `Queued` (existing causes, now raised outside a step too) | `CmiCounterMove` aborts while a round's action is pending; a queued action is dropped by the pack | `ckCounterFired`, `queuedActionHandler`, the poll | P3, M24: `region_async` (a neighbor migrates with `ckMigrate` right after a put whose `.local` counter's round fired; `-prio` queues it) |
 | `Gets` | a reply writes into the origin's memory (`dst`) | `handleGetReply`, the poll | P3, M24: `region_async` (the same migration, right after a get) |
 | `Destroying` (outside a step only) | the pack aborts while a destroy is in progress; the destroy's replies come to this PE | `regionConvDone`, `counterConvDone`, the poll | P3: `region_async` (each element migrates at once after starting its destroys) |
+| `Transfers`, from `msgCopies` in `heldBy` (also at a step) | a device copy of a message in flight: the owner's into or out of its region, or the origin's of a put's source; its completion needs the record, its counters and the region on this PE | `runCopy` (from `copyHandler`) | P3, M24 (device regions, M123 msgDeviceSupported): `region_async -gate owner`, `-gate ownerget` (the owner's copies in and out) and `-gate origin-done` (a put's source; without the hold the migration leaves inside `ckMigrate`, and a source the destructor scribbles reaches the owner); at a step, M42 (an element that keeps computing after its `AtSync`): `-gate nostop` (a put's source, the balancer's migration deferred) |
+| `Gets`, until a reply's copy into device memory completes | the copy writes into the origin's memory | `runCopy` (`getComplete`) | P3, M24 (M123 msgDeviceSupported): `region_async -gate get` (released at the reply, the element leaves before the copy) |
 
 `heldBy` counts the gets waiting, so `CkPersistentPack` aborts for a get
 issued in `ckAboutToMigrate`, after the hold was checked. A hold outside a
@@ -1671,22 +1690,152 @@ Neither is in a supported cell's tests; a program that deletes owners while
 transfers to them may be in flight should not also bind their arrays or
 re-create them at the same index.
 
-**What the mode does not cover.** A message-mode transfer with a stream aborts
-with P35's message, and error-checking builds abort on a device source or
-destination, which `memcpy` cannot read or write (`msgHostPointer`, from
-`putMsg` and `getMsg`; direct mode checks it in reconverse; tests
-`region_errors msg_device_src` and `msg_device_dst`). One transfer moves at
-most `INT_MAX` bytes less the `DataHdr` and 1 KiB for the other headers (`kMsgMaxBytes`; `checkMsgBytes`
-aborts above that with M121 msgTooBig's message, in `newDataMsg` for a put and in
-`getMsg` for a get, whose reply carries the bytes), and a large put is copied twice:
-into the message at the origin and into the region at the owner's PE, where
-every put into that owner lands. `CheckRounds` sees only contributions through
-attachments. A rescale (M30) is refused while regions, counters or targets
-exist, in message mode as in direct mode; message-mode regions crossing a
-rescale (S4) wait until an application needs regions together with rescale.
-The run-time switch between modes (S2, S3) will not be built: the mode is
-chosen once per run (Kale, 2026-12-27). Device regions (S1b) are a later
-stage.
+**What the mode does not cover.** A message-mode transfer through a host
+region with a stream aborts with P35's message, and error-checking builds
+abort on a device source or destination there, which `memcpy` cannot read or
+write (`msgHostPointer`, from `putMsg` and `getMsg`; direct mode checks it
+in reconverse; tests `region_errors msg_device_src` and `msg_device_dst`).
+One transfer moves at most `INT_MAX` bytes less the `DataHdr` and 1 KiB for
+the other headers (`kMsgMaxBytes`; `checkMsgBytes` aborts above that with
+M121 msgTooBig's message, in `newDataMsg` for a put and in `getMsg` for a get, whose
+reply carries the bytes), and a large put is copied twice: into the message
+at the origin and into the region at the owner's PE, where every put into
+that owner lands. `CheckRounds` sees only contributions through attachments.
+A rescale (M30) is refused while regions, counters or targets exist, in
+message mode as in direct mode; message-mode regions crossing a rescale (S4)
+wait until an application needs regions together with rescale. The run-time
+switch between modes (S2, S3) will not be built: the mode is chosen once per
+run (Kale, 2026-12-27).
+
+**Device regions** (stage S1b; cell M123 msgDeviceSupported). A put or get through a target of
+an array element's device region is a message too; the copies between host
+and device memory are made where the data is, each as a
+`CmiDeviceCopyNotify` in the PE's device batch of reconverse (its "Copies of
+the layer above"), with pinned buffers from reconverse's pool
+(`CmiDeviceStagingAcquire`). The batch's completion can run inside a poll of
+the device table, `deviceCopyWait`'s at a pack or unpack included, so
+`copyDone` only queues the copy's context (`MsgCopy`) and sends one Converse
+message to its own PE; `copyHandler` runs each next step (`runCopy`) from the
+scheduler. Each copy is counted for quiescence detection from its issue
+until that step has run. No timer decides anything: each step follows its
+copy's completion.
+
+- **Put, at the origin** (`putStaged`, from `putMsg` for more than 0 bytes).
+  The header is made and `e->staged` counted at the call. A source in device
+  memory (`pointerDevice` of the device table) is copied on the put's stream
+  (the NULL stream without one) into a pinned buffer; a host source is read
+  once the stream's work queued before the call has completed (a 0-byte
+  copy), as a direct device put starts after it. At that completion the
+  message is made from the buffer or the source and sent, and the source
+  completes (`putSourceDone`: `.local`, whose `localIssued` was counted at
+  the call, or `.done`). A 0-byte put without a stream is sent at once; with
+  one it waits for it as any other (`streamGiven`), as reconverse's own
+  0-byte device puts do except on its network path. The batch's completion
+  is recorded at the PE's next scheduler pass, so the wait also covers work
+  queued on the stream after the `CkPut` until then (the manual says to give
+  the puts a stream of their own).
+- **At the owner** (`ownerCopy`, from `handleOwnerData` after its checks). A
+  put's bytes are copied from the message into a pinned buffer and then into
+  the region on `runtimeStream` of the region's device; a get's are copied
+  out of the region into a pinned buffer on the same stream. At the copy's
+  completion a put is applied (`ownerApply`: the contribution, or
+  `msgToDestroying` when the counter's Converse destroy has begun, the
+  balance and the counts), and a get's reply is sent from the buffer. So
+  the contribution follows the copy, a kernel the round's action launches
+  sees the bytes, and no GPUDirect flush is needed (the copy's completion
+  was observed). A copy writes or reads `r->base`, so the region keeps a
+  count of its copies (`CkRegionImpl::msgCopies`), which `regionLanded`
+  waits for, also when the owner was deleted (`stagedDone` stops waiting
+  for messages then, not for copies): test `region_async -gate delete`.
+- **Get, at the origin** (`getMsg`). The request waits for the get's stream
+  as a put does (for 0 bytes only when a stream is given), then goes
+  (`CkCopyGetWait`); the get is in `msgGets` from the call. A reply into device memory (`dstDev`, from `pointerDevice(dst)`
+  at the call) is copied into a pinned buffer and then into `dst` on
+  `runtimeStream` of dst's device (`getDstCopy`); the get completes
+  (`getComplete`) at that copy's completion, and its Gets hold lasts until
+  then. A reply into host memory is copied in the handler, as before.
+- **Holds** (the table above): every copy whose completion needs the record
+  on this PE is counted in `CkPersistentObj::msgCopies`, which `heldBy`
+  adds, so the `CkLocRec` hold (`StepHold::Transfers`) waits for it at a step
+  and outside one, and `CkPersistentPack` aborts on one begun in
+  `ckAboutToMigrate` (`region_errors device_inflight` under the option).
+  A get request's wait is not counted: `msgGets` holds it, and a request
+  is sent even for a deleted origin, whose reply is then dropped, so that
+  the owner's balance closes. Puts that keep arriving delay an owner's
+  migration until they pause, as gets and firing rounds do.
+- **The program's device work** (P32's rule, extended): the runtime's copies
+  do not wait for the program's streams, so the program's device work on a
+  region is complete when the element calls `migrateMe` or `ckMigrate`, or
+  `AtSync(0)`/`AtSyncStart(0)`, and entry methods that run before the
+  migration finish theirs before returning (rule-unchecked). An element
+  the balancer migrates at a step it did not join (it did not call `AtSync`
+  or `AtSync(0)`; M40's step, with or without `+LBAsync`) cannot follow that
+  rule, and its migration aborts when it owns a device region (cell M122 msgDeviceUnjoined,
+  Kale's decision Q224), unless the migration leaves from the element's own
+  safe point (Kale's decision Q228): its window was closed
+  (`ReadyMigrate(false)`) when the migration was parked, and its
+  `ReadyMigrate(true)`, the program's word that its device work on the
+  region is done (rule-unchecked), lets the migration go. A migration is
+  parked in `nextPe` at three points: at the order
+  (`CkLocRec::recvMigrate`), when a migration posted under `+LBAsync` runs
+  (`takeDeferredMove`), and when a migration that holds deferred resumes
+  (`resumeDeferredMigration`); it leaves from `checkBufferedMigration`,
+  after the entry method that reopened the window, which sets the record's
+  `departsAtSafePoint` for the `emigrate` it calls. `emigrate` reads and
+  clears it; if holds defer the migration, `deferMigration` keeps it as
+  `deferredAtSafePoint` for the resume, and a request that replaces the
+  deferred migration clears it (`replacePendingMigration`). Any other
+  `emigrate`, the application's own `migrateMe` to the destination of an
+  order still recorded included, is not at the safe point. The check is
+  made when the element departs, once its holds are released
+  (`CkPersistentDeparts`, from `emigrate` after the holds check), so an
+  element whose window was open at the order, and whose migration holds
+  deferred until it had closed and reopened its window, is accepted.
+  Whether it joined is recorded on each element of the location record
+  when the balancer orders the migration (`CkMigratable::lbOrderJoined`,
+  set by `CkLocMgr::noteLBOrder` from `CkLocRec::recvMigrate`, the one
+  point every ordered migration passes before any deferral; whatever
+  persistent records the element has then, since its first region may
+  come after the order) and read at the departure
+  (`unjoinedDeviceMove`), since a migration held past the step's resume (by the
+  element's closed window, or by a migration hold) no longer sees the
+  element in the step. Without the option, the remedy of the P3/M24/M40
+  aborts names M122 when the element owns a device region (`msgRemedy`).
+  Tests: `region_bound bound_owner_absent_device`, with and without
+  `+LBAsync` (aborts), `bound_absent_device` (its bound partner did not
+  join: passes), and `region_async -async-held` (`AtSync(0)` joiners under
+  GreedyCentralLB whose migrations leave after the resume, packed outside a
+  step: pass; on the earlier code, which read the element's step flag at
+  the departure, M122 msgDeviceUnjoined refused them; `-late`, whose elements make their
+  device regions only after the order, failed on a record made then), and
+  `region_safepoint` (an element that did not join, whose migration is parked at
+  the order, by `takeDeferredMove` (`-posted`, `+LBAsync`) or by
+  `resumeDeferredMigration` (`-hold`), and leaves from its
+  `ReadyMigrate(true)`: pass, checking the region's bytes at the new PE;
+  each aborted with M122 msgDeviceUnjoined before Q228).
+- **An origin deleted early** (M123 msgDeviceSupported, rule-checked): a put's wait for its
+  stream and copy of its source, and a reply's copy into the destination,
+  are the origin's (`originCopies`, counted apart from the owner's copies,
+  which a deleted owner may legally have); `CkPersistentElementDeleted`
+  aborts when the element is deleted, alone or with its array, while one is
+  in flight, since its `.local` or `.done` has not fired: tests
+  `region_async -gate=origin-gone`, `-gate=origin-gone-get` and
+  `-gate=self-gone` (an owner deleted while its own put into its own region
+  waits); `-gate origin-after` destroys the array after both `.done` and
+  passes.
+- **Tests:** `region_async -device` (every scenario of `region_async` with
+  device regions, sources and destinations), the `-gate` modes (the test
+  gate `CkPersistentGateCopiesForTest` holds a kind of copy's next step, and
+  `CkPersistentCopyParkedHookForTest` says when): `owner`, `ownerget`,
+  `origin-done` and `get` one per hold, `origin` (`.local` only after the
+  source's copy), `delete` (the region's destroy waits for its copy, checked
+  when the gate opens), `streamorder` (a put reads its source only after the
+  work queued on its stream, also at an offset inside the piece, and a
+  0-byte put's `.local` and a 0-byte get's `.done` follow their stream) and
+  `origin-gone` (M123 msgDeviceSupported's abort),
+  `region_device` and `region_errors migrate_owner_device` under the option,
+  and `cuda/persistent`'s `test-messages`, `test-2nodes-messages` and
+  `test-mock-messages`.
 
 ## Quiescence detection
 

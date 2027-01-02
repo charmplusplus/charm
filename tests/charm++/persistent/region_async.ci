@@ -9,6 +9,11 @@ mainmodule region_async {
   readonly int noStop;
   readonly int prio;
   readonly int delKind;
+  readonly int device;
+  readonly int gateKind;
+  readonly CProxy_X xProxy;
+
+  initnode void useMockDevice(void);
 
   mainchare Main {
     entry Main(CkArgMsg *m);
@@ -18,6 +23,10 @@ mainmodule region_async {
     entry void quiet();
     entry void deletedDone();
     entry void destroyOrigins(CkArrayID o);
+    entry void gateEvent();
+    entry void heldReport(int moved, int pe);
+    entry void gateQuiet();
+    entry [reductiontarget] void gateCounted(CkReductionMsg *m);
     entry void mineDestroyed();
   };
 
@@ -28,6 +37,10 @@ mainmodule region_async {
     entry void reinsert(CkArrayID d, CkArrayID o);
     entry void spinGet();
     entry void watchGone(CkArrayID o);
+    entry void gateReport();
+    entry void deleteOwner();
+    entry void afterReply();
+    entry void openGate();
   };
 
   array [1D] E {
@@ -50,6 +63,36 @@ mainmodule region_async {
     entry D(CkArrayID o, int fresh);
     entry void got(CkDataMsg *m);
     entry void check();
+  };
+
+  // -async-held: elements that own device regions, joined with AtSync(0),
+  // whose ordered migrations leave after the step's resume.
+  array [1D] Y {
+    entry Y();
+    entry void start();
+    entry void leave();
+  };
+  readonly CProxy_Y yProxy;
+  readonly int heldLate;
+
+  // -gate: X[0] owns a device region whose origin is X[1].
+  array [1D] X {
+    entry X();
+    entry void takeTarget(CkTarget t);
+    entry void migrateNow();
+    entry void landed(CkDataMsg *m);
+    entry void srcDone(CkDataMsg *m);
+    entry void gotDone();
+    entry void srcDoneCb();
+    entry void again();
+    entry void zeroPut();
+    entry void zeroDone();
+    entry void zeroGetDone();
+    entry void afterPut();
+    entry void afterGet();
+    entry void joinStep();
+    entry void destroyAtStep();
+    entry void heldAtStep();
   };
 
   array [1D] O {

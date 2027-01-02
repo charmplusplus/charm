@@ -104,6 +104,15 @@ public:
   int resumeTo = -1;
   unsigned char holdKinds = 0;  // CkMigrationHoldKind bits raised since migrationHolds last rose from 0
   bool resumePosted = false;  // the resume message is on its way (noteMigrationRelease)
+  // The migration emigrate is making leaves from the element's own safe point:
+  // its ReadyMigrate(true) let a migration parked in nextPe go
+  // (checkBufferedMigration), or such a migration that holds deferred resumes
+  // (resumeDeferredMigration). Set just before emigrate, which reads and clears
+  // it (cell M122).
+  bool departsAtSafePoint = false;
+  // The migration holds deferred (pendingMigrateTo, then resumeTo) had left from
+  // the element's safe point; a request that replaces it clears it.
+  bool deferredAtSafePoint = false;
   // An arrival the balancer has not been told of yet: an owner of regions and
   // counters whose origins have not all acknowledged their access updates
   // (CkPersistentArrived), and the move ledger's source and step to ack then.
@@ -113,7 +122,9 @@ public:
   // The held arrival, which this record no longer reports, or null.
   CkHeldArrival *takeHeldArrival();
   void noteMigrationHold(CkMigrationHoldKind kind);
-  void deferMigration(int toPe);  // sets pendingMigrateTo, counted for a disk checkpoint
+  // sets pendingMigrateTo, counted for a disk checkpoint; atSafePoint: the
+  // migration left from the element's safe point (deferredAtSafePoint)
+  void deferMigration(int toPe, bool atSafePoint = false);
   // A later request replaces a pending one: one waiting for migration holds
   // (pendingMigrateTo) or one whose resume message is queued (resumeTo).
   void replacePendingMigration(int toPe);

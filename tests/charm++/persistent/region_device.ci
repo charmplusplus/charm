@@ -42,6 +42,7 @@ mainmodule region_device {
     entry void takeTarget(CkTarget c);
     entry void goC(int r);
     entry void putReady();
+    entry void stepPut();
     entry void putDone();
   };
 };

@@ -161,6 +161,8 @@ struct CkRegionImpl {
                                  // do not travel (without it they always do)
   bool uncountedTargets = false; // a target without a counter was made for it
   bool contentsLive = true;      // Moved: the pack found its contents live (contentsLive())
+  int msgCopies = 0;             // +region_messages: copies of messages into or out of it in
+                                 // flight (its destroy waits for them: regionLanded)
 };
 
 // +region_messages: an origin's get waiting for its reply (Message mode).
@@ -170,6 +172,7 @@ struct CkMsgGet {
   CkCounterImpl* local;          // .local's counter, or null
   CkCallback done;               // .done's callback
   CkTargetKey key;               // the target's entry (CkPersistentArrayGone)
+  int dstDev = -1;               // dst's device, for a get through a device region; or -1
 };
 
 // The owner's record of a target it made.
@@ -261,6 +264,16 @@ struct CkPersistentObj {
   // migration is held while one is (heldBy)
   std::unordered_map<uint64_t, CkMsgGet> msgGets;
   uint64_t nextGet = 1;
+  // +region_messages: device copies in flight whose completion needs this
+  // record on this PE (a put's source staged at the origin, an owner's copy
+  // into or out of a device region); the element's migration is held while
+  // one is (heldBy)
+  int msgCopies = 0;
+  // of those and of the copies of gets' replies into device memory, the
+  // origin's: they read the program's source or write its destination, so
+  // the destruction of the element's array aborts while one is in flight
+  // (CkPersistentElementDeleted), the program's .local or .done not yet fired
+  int originCopies = 0;
 };
 
 // For tests (tests/charm++/persistent), which check that the case under test
@@ -305,6 +318,10 @@ struct CkPersistentMigrationCounts {
   uint64_t packsAsync;        // owner: records packed by a migration outside a load-balancing step
   uint64_t msgToDestroying;   // owner: puts and signals applied through a region to a counter whose
                               // Converse destroy had begun (not contributed)
+  uint64_t msgDeviceCopies;   // device copies of message mode issued: a put's source or a get's wait at
+                              // the origin, the owner's copy into or out of a device region, a reply
+                              // into device memory
+  uint64_t msgCopiesParked;   // such copies whose completion the test gate held (CkPersistentGateCopiesForTest)
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 // Whether +region_messages is on (Message mode).
@@ -342,6 +359,17 @@ void CkPersistentUseDeviceOpsForTest(const CmiDeviceOps* ops);
 // sees no device; an owner's device regions migrate to that device. Call it
 // on every process (an initnode routine); aborts in a CUDA or HIP build.
 void CkPersistentSetPeDeviceForTest(int (*fn)());
+// For tests only (+region_messages, device regions): the kinds of message
+// mode's device copies, and a gate. The steps that follow the completion of
+// a copy of a kind in `kinds` (a bit per CkPersistentCopyKind) are held on
+// its PE (the copy itself has completed), and the hook is called for each,
+// on that PE, with the object whose record the copy belongs to (the origin
+// for a source or a get, the owner for a copy into or out of its region).
+// A later call releases those of the kinds it leaves out; 0 releases all.
+// They then run from the scheduler. Per PE.
+enum CkPersistentCopyKind { CkCopyPutSource, CkCopyGetWait, CkCopyOwnerPut, CkCopyOwnerGet, CkCopyGetDst };
+void CkPersistentGateCopiesForTest(unsigned kinds);
+extern void (*CkPersistentCopyParkedHookForTest)(const CkObjId& obj, int kind);
 
 // CHARM_PERSISTENT_STATS (doc/internals/persistent-family.md, Statistics):
 // one quantity's samples on one PE.

@@ -42,13 +42,17 @@
  *     the runtime: A, and Big for element 0).
  * Then the elements destroy their regions and counters and the run ends at
  * quiescence. Arguments: procs=N (checked), nodes=N (see below), -r N, -big MiB,
- * -ckmalloc, -elems N. Under -ckmalloc with +gpupool the elements own U only (no A,
+ * -ckmalloc, -elems N, -migrateme (under +region_messages: at each step
+ * round every element calls migrateMe to the next PE instead of AtSync, and
+ * goes on in ckJustMigrated as at ResumeFromSync; its device work is
+ * complete at the call, the rule for device regions). Under -ckmalloc with +gpupool the elements own U only (no A,
  * no Big): under +gpupool CkRegion::alloc of device memory aborts (refusal
  * P41). Device work the program queued on a region is complete at
  * AtSync (the rule for device regions). It prints "region_device_migrate:
- * skipped: <reason>" and exits 0 when a PE sees no device, when nodes=N is
- * given and the processes are on another number of hosts, and under
- * +region_messages (M94).
+ * skipped: <reason>" and exits 0 when a PE sees no device, and when nodes=N
+ * is given and the processes are on another number of hosts. Under
+ * +region_messages (make test-messages) the elements' transfers are messages,
+ * copied into and out of their device regions at the owner.
  */
 #include "region_device_migrate.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere; CkPersistentUseMockDeviceForTest
@@ -67,6 +71,7 @@
 /*readonly*/ int rounds;
 /*readonly*/ int ckMalloc;
 /*readonly*/ size_t bigBytes;
+/*readonly*/ int migrateMeMode;  // -migrateme
 
 static const size_t SU = 1 << 15;  // a piece of U
 static const size_t SA = 3000;     // a piece of A
@@ -149,12 +154,14 @@ public:
   Main(CkArgMsg* m) {
     rounds = 6;
     ckMalloc = 0;
+    migrateMeMode = 0;
     bigBytes = (size_t)256 << 20;
     for (int k = 1; k < m->argc; k++) {
       const char* a = m->argv[k];
       if (!strcmp(a, "-r") && k + 1 < m->argc) rounds = atoi(m->argv[++k]);
       else if (!strcmp(a, "-big") && k + 1 < m->argc) bigBytes = (size_t)atoi(m->argv[++k]) << 20;
       else if (!strcmp(a, "-ckmalloc")) ckMalloc = 1;
+      else if (!strcmp(a, "-migrateme")) migrateMeMode = 1;
       else if (!strcmp(a, "-elems") && k + 1 < m->argc) elems = atoi(m->argv[++k]);
       else if (!strncmp(a, "procs=", 6)) procs = atoi(a + 6);
       else if (!strncmp(a, "nodes=", 6)) nodes = atoi(a + 6);
@@ -190,12 +197,8 @@ public:
       CkExit();
       return;
     }
-    if (CkPersistentMessageMode()) {
-      CkPrintf("region_device_migrate: skipped: under +region_messages an array element's device region is refused "
-               "at its creation (M94, until stage S1b)\n");
-      CkExit();
-      return;
-    }
+    if (migrateMeMode && !CkPersistentMessageMode())
+      CkAbort("region_device_migrate: -migrateme needs +region_messages\n");
     CProxy_Info::ckNew();
   }
   void info(int pe, int ndev) {
@@ -439,11 +442,18 @@ public:
     contributed = true;
     if (stepAfter(round)) {
       atSync = true;
-      AtSync();
+      if (migrateMeMode) migrateMe((CkMyPe() + 1) % CkNumPes());  // as RotateLB migrates it
+      else AtSync();
     } else {
       contribute(CkCallback(CkReductionTarget(Main, roundDone), mainProxy));
     }
   }
+  // -migrateme: on at the new PE, once the element runs there
+  void ckJustMigrated() override {
+    ArrayElement::ckJustMigrated();
+    if (migrateMeMode) thisProxy[thisIndex].moved();
+  }
+  void moved() { ResumeFromSync(); }
   void ResumeFromSync() {
     if (!atSync) return;
     atSync = false;

@@ -3130,7 +3130,7 @@ extern "C" void _migrateResumeHandler(void* arg)
 // for a disk checkpoint (CkStartCheckpoint waits until none is), from its first
 // deferral until the resume message runs (_migrateResumeHandler) or the record
 // dies; migrateMe's own count has finished by then (ckEmigrateCounted).
-void CkLocRec::deferMigration(int toPe)
+void CkLocRec::deferMigration(int toPe, bool atSafePoint)
 {
   if (pendingMigrateTo == -1)
   {
@@ -3138,6 +3138,7 @@ void CkLocRec::deferMigration(int toPe)
     holdWaitBegins(this);
   }
   pendingMigrateTo = toPe;
+  deferredAtSafePoint = atSafePoint;
   // A later request replaces a pending one: a queued resume message is stale
   // (_migrateResumeHandler), and a move left for the safe point is not made.
   resumePosted = false;
@@ -3150,6 +3151,7 @@ void CkLocRec::replacePendingMigration(int toPe)
 {
   if (pendingMigrateTo != -1) pendingMigrateTo = toPe;
   if (resumePosted) resumeTo = toPe;
+  deferredAtSafePoint = false;  // the request is no longer the one that left from the safe point
 }
 
 void CkLocRec::requestStay()
@@ -3209,6 +3211,9 @@ void CkLocRec::noteMigrationRelease()
 
 void CkLocRec::resumeDeferredMigration(int toPe)
 {
+  // whether the deferred migration had left from the element's safe point
+  const bool atSafePoint = deferredAtSafePoint;
+  deferredAtSafePoint = false;
   // A request to stay replaced the deferred one (requestStay): the element
   // stays, as for a balancer's move dropped at its safe point.
   if (toPe == CkMyPe())
@@ -3240,9 +3245,11 @@ void CkLocRec::resumeDeferredMigration(int toPe)
     // checked again.
     if (migrationHolds > 0)
     {
-      deferMigration(toPe);
+      deferMigration(toPe, atSafePoint);
       return;
     }
+    // parked again: the migration counts as at the safe point only if it
+    // leaves from the element's next ReadyMigrate(true) (checkBufferedMigration)
     nextPe = toPe;
 #if CMK_GPU
     ckClearPendingPack(this);  // a safe-point move is not in the floor
@@ -3258,6 +3265,7 @@ void CkLocRec::resumeDeferredMigration(int toPe)
     return;
   }
 #endif
+  departsAtSafePoint = atSafePoint;
   myLocMgr->emigrate(this, toPe);  // defers again if a new hold was raised meanwhile
 }
 
@@ -3424,6 +3432,7 @@ void CkLocRec::recvMigrate(int toPe)
   lbOrderedTo = toPe;
   lbOrderedAsync = asyncMigrate;
   lbOrderedBy = lbmgr->currentLB();
+  myLocMgr->noteLBOrder(this);  // whether each element had joined (M122)
   // The one point every move a balancer orders passes through, before any
   // deferral (the readyMigrate buffer, the +LBAsync post, migration
   // holds). If a step is recording its moves, enter this one in its ledger and
@@ -3502,6 +3511,7 @@ bool CkLocRec::checkBufferedMigration()
 #if CMK_GPU
     lbMoveAtSafePoint = true;  // emigrate drops it if the device has no room
 #endif
+    departsAtSafePoint = true;  // the element's own safe point (M122)
     // don't migrate inside the object call
     migrateMe(toPe);
     // don't do anything
@@ -5371,6 +5381,23 @@ static void ckNotePackSource(void* ctx, const void* src, size_t bytes, void* str
 }
 #endif
 
+// At the balancer's order for rec (CkLocRec::recvMigrate): each element of
+// rec records whether it had joined the step (CkMigratable::lbOrderJoined,
+// which M122's check reads at the departure).
+void CkLocMgr::noteLBOrder(CkLocRec* rec)
+{
+#if CMK_LBDB_ON
+  for (auto itr = managers.begin(); itr != managers.end(); ++itr)
+  {
+    CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
+    if (el == nullptr) continue;
+    el->lbOrderJoined = el->AtSyncStepInFlight();
+  }
+#else
+  (void)rec;
+#endif
+}
+
 // The migration to toPe is the one a load-balancing step ordered for an
 // element whose every bound element joined that step with a blocking AtSync
 // (waitForMigration), outside +LBAsync: the only migration of an element with
@@ -5403,6 +5430,10 @@ bool CkLocMgr::migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& abs
 void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 {
   CK_MAGICNUMBER_CHECK
+  // whether this migration leaves from the element's own safe point (only
+  // checkBufferedMigration and the resume of such a migration set it)
+  const bool atSafePoint = rec->departsAtSafePoint;
+  rec->departsAtSafePoint = false;
   if (toPe == CkMyPe())
   {
     rec->requestStay();  // checked before the holds: a request to stay replaces a pending one
@@ -5462,9 +5493,13 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   // release drives it again (CkLocRec::noteMigrationRelease).
   if (rec->migrationHolds > 0)
   {
-    rec->deferMigration(toPe);
+    rec->deferMigration(toPe, atSafePoint);
     return;
   }
+  // The element departs now: an owner of a device region that the balancer
+  // migrates at a step it did not join is refused unless the migration leaves
+  // from its own safe point (cell M122)
+  if (rec->persistent != nullptr) CkPersistentDeparts(rec, toPe, atSafePoint);
 
   CkArrayIndex idx = rec->getIndex();
   CmiUInt8 id = rec->getID();

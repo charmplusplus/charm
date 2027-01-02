@@ -113,18 +113,21 @@
  * array there is allowed, and its destroys wait for every origin in another
  * array to have the new access.
  *
- * Under +region_messages the targets of an array element's host regions and
- * counters go as messages to the owner element (the manual's "Message Mode";
- * doc/internals/persistent-family.md, Message mode). Such an owner (one with
- * no device region), and an origin that holds no attachment, migrate at any
- * time (migrateMe, ckMigrate, +LBAsync, AtSync by one element); the
- * migration waits while a counter action is pending or queued, a get waits
- * for its reply, or (outside a step) a destroy is in progress. The step rules
- * above for owners whose targets other objects hold (ReadyMigrate(false) in
- * the step, no destroy and no use of their targets before ResumeFromSync) do
- * not apply to them, except the destroy in its unpacking pup (Q36: refused
- * until its arrival completes, at a step or outside one); +LBNoSyncResume
- * still aborts.
+ * Under +region_messages the targets of an array element's regions (host or
+ * device memory) and counters go as messages to the owner element (the
+ * manual's "Message Mode"; doc/internals/persistent-family.md, Message mode).
+ * Such an owner, and an origin that holds no attachment, migrate at any time
+ * (migrateMe, ckMigrate, +LBAsync, AtSync by one element), except an owner of
+ * a device region that the balancer migrates at a step it did not join, unless
+ * the migration leaves from its own ReadyMigrate(true) (M122);
+ * the migration waits while a counter action is pending or queued, a get
+ * waits for its reply (and its copy into device memory), a copy between host
+ * and device memory of one of its transfers is in flight, or (outside a
+ * step) a destroy is in progress. The step rules above for owners whose
+ * targets other objects hold (ReadyMigrate(false) in the step, no destroy and
+ * no use of their targets before ResumeFromSync) do not apply to them, except
+ * the destroy in its unpacking pup (Q36: refused until its arrival completes,
+ * at a step or outside one); +LBNoSyncResume still aborts.
  * An origin's targets travel with it and attach again at their first use; the
  * counts of its transfers travel too, so the owners' destroys wait for the
  * transfers it made before it left. A copy in its state of a target whose
@@ -424,13 +427,20 @@ void CkPersistentInit(char** argv);
 // or counters, or holds attachments, is migrating at a load-balancing step it
 // joined with a blocking AtSync (atSync, CkLocMgr::migratesAtSyncStep);
 // under +region_messages, also an owner whose targets all go by messages and
-// an origin with no attachment, at any time. At such a step, or for such a
-// migration outside one, raises a migration hold of rec while the element has
-// transfers, actions, rounds, gets or (outside a step) a destroy in progress
-// (emigrate then defers the migration). absent: the arrays whose element of
-// rec did not join the step with a blocking AtSync, when that is why atSync is
-// false.
+// an origin with no attachment, at any time (an owner of a device region that
+// the balancer migrates at a step it did not join, only from its own safe point:
+// CkPersistentDeparts, M122). At such a step, or for such a migration outside
+// one, raises a migration hold of rec while the element has transfers,
+// actions, rounds, gets or (outside a step) a destroy in progress (emigrate
+// then defers the migration). absent: the arrays whose element of rec did not
+// join the step with a blocking AtSync, when that is why atSync is false.
 void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent = nullptr, int nAbsent = 0);
+// CkLocMgr::emigrate, once the element's migration holds are released and the
+// element departs: under +region_messages an owner of a region of device
+// memory that the balancer migrates at a step it did not join aborts, unless
+// the migration leaves from its own safe point (atSafePoint: its
+// ReadyMigrate(true) let a migration parked by its closed window go; cell M122).
+void CkPersistentDeparts(CkLocRec* rec, int toPe, bool atSafePoint);
 // The number of regions and counters not yet destroyed, of attachments
 // (targets) held and of destroys in progress, of the objects on this PE; a
 // step postpones a rescale request while it is not 0 on some PE.

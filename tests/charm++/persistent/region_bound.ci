@@ -2,6 +2,8 @@ mainmodule region_bound {
   readonly CProxy_Main mainProxy;
   readonly CProxy_Spin spins;
 
+  initnode void useMockDevice(void);
+
   group Spin {
     entry Spin();
     entry void spin(double s);

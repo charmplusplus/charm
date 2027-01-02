@@ -55,11 +55,11 @@
  * Under +gpupool without -ckmalloc, B's CkRegion::alloc aborts with the
  * refusal P41's message (the Makefile's expect_abort line).
  * It prints "region_device: skipped: <reason>" and exits 0 under
- * +region_messages (M94), when a PE sees no device, when the devices a case
- * needs are not visible or not peers, when nodes=N is given and the processes
- * are on another number of hosts (a launcher that spreads them over the job's
- * nodes), or, for expect=ipc, when an origin process on the owner's host does
- * not see the owner's devices.
+ * +region_messages with expect= (a path of Converse's), when a PE sees no
+ * device, when the devices a case needs are not visible or not peers, when
+ * nodes=N is given and the processes are on another number of hosts (a
+ * launcher that spreads them over the job's nodes), or, for expect=ipc, when
+ * an origin process on the owner's host does not see the owner's devices.
  */
 #include "region_device.decl.h"
 #include "rdshim.h"
@@ -195,9 +195,9 @@ public:
       skip("reconverse has no device operations in this build (built without CUDA or HIP)");
       return;
     }
-    if (CkPersistentMessageMode()) {
-      skip("under +region_messages an array element's device region is refused at its creation (M94, until stage "
-           "S1b)");
+    if (CkPersistentMessageMode() && expectPath != ANY) {
+      skip("expect= names a path of Converse's; under +region_messages the transfers through an array element's "
+           "regions are messages");
       return;
     }
     pes.resize(CkNumPes());

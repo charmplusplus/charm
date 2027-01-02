@@ -41,6 +41,17 @@
  *                     step: the migration aborts with the message for an
  *                     owner migrating outside a step it joined (not naming
  *                     Own[0] as its own absent partner)
+ *   bound_owner_absent_device  (under +region_messages, mock device
+ *                     operations) as bound_owner_absent, with Own[0] also
+ *                     owning a region of device memory: the migration
+ *                     aborts (cell M122), since Own[0] cannot have finished
+ *                     its device work for a step it did not join; so it does
+ *                     under +LBAsync. Without the option (+LBAsync) the
+ *                     abort is M24's, whose remedy says the option would
+ *                     refuse this owner too
+ *   bound_absent_device  (the same) as bound_absent, with that device region:
+ *                     Own[0] joined, so its migration is not refused, and the
+ *                     pair's region and a round are checked at the new PE
  *   bound_array_gone  (3 PEs or more) as bound_step; in ckAboutToMigrate
  *                     Own[0] keeps the last PE busy for 1 s, so Org[0]'s
  *                     acknowledgement waits; in ckJustMigrated it destroys
@@ -67,6 +78,16 @@
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ CProxy_Spin spins;
+// bound_owner_absent_device: Own[0] owns a device region too (per process)
+static bool ownDevice = false;
+void useMockDevice() {
+  char** argv = CkGetArgv();
+  ownDevice = argv[1] != nullptr &&
+              (!strcmp(argv[1], "bound_owner_absent_device") || !strcmp(argv[1], "bound_absent_device"));
+#if !CMK_GPU
+  if (ownDevice) CkPersistentUseMockDeviceForTest();
+#endif
+}
 
 enum Mode { BOUND_KILL, BOUND_CARRY, BOUND_CARRY_USED, BOUND_STEP, BOUND_ABSENT, BOUND_ASYNC, BOUND_OWNER_ABSENT,
             BOUND_ARRAY_GONE, BOUND_ASYNC_REV, NMODES };
@@ -184,7 +205,7 @@ public:
 
 class Own : public CBase_Own {
   std::vector<char> buf, src;
-  CkRegion reg;
+  CkRegion reg, dreg;
   CkCounter ctr;
   CkTarget tgt;
 
@@ -198,6 +219,7 @@ public:
     p | buf;
     p | src;
     p | reg;
+    p | dreg;
     p | ctr;
     p | tgt;
     p | rounds;
@@ -236,6 +258,7 @@ public:
     buf.assign(B, 0);
     reg = CkRegion(buf.data(), B);
     reg.addPiece(0, B);
+    if (ownDevice) dreg = CkRegion::alloc(B, CkMem::Device, 0);
     ctr = CkCounter(1, CkCallback(CkIndex_Own::action(NULL), thisProxy[thisIndex]));
     org[0].takeTarget(reg.target(0, ctr, org[0]));
   }
@@ -307,6 +330,16 @@ class Main : public CBase_Main {
 public:
   Main(CkArgMsg* m) {
     std::string which = m->argc > 1 ? m->argv[1] : "all";
+    if (which == "bound_owner_absent_device" || which == "bound_absent_device") {
+#if CMK_GPU
+      CkPrintf("region_bound: %s skipped: it runs under the mock device operations\n", which.c_str());
+      CkExit();
+      return;
+#endif
+      if (which == "bound_absent_device" && !CkPersistentMessageMode())
+        CkAbort("region_bound: %s needs +region_messages\n", which.c_str());
+      which = which == "bound_absent_device" ? "bound_absent" : "bound_owner_absent";
+    }
     for (int k = 0; k < NMODES; k++)
       if ((which == "all" && !stepMode(k)) || which == modeNames[k]) modes.push_back(k);
     if (modes.empty()) CkAbort("region_bound: unknown mode %s\n", which.c_str());
