@@ -342,7 +342,9 @@ int CharmMpiMainStart(int serialized, int argc, char **argv) {
 // before any user code runs in the process. Closes the rendezvous socket. In
 // MPI interop, aborts (through the abort hook, which ends the MPI job) unless
 // Charm++ process i is rank i, and in main mode unless the MPI thread level
-// covers this process's PEs.
+// covers this process's PEs. Each process checks only its own number: under
+// a reordered numbering, a process whose number matches continues until
+// another process's abort ends the job.
 void _interopCheckStart() {
   _interopCloseRendezvous();
   if (_interopWho &&

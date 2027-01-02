@@ -13213,7 +13213,10 @@ MPI: ``CharmLibInit`` starts Charm++'s network layer (LCI) through LCI's
 own TCP bootstrap, with MPI rank 0 as the rendezvous point, so the
 launcher's PMI service is left to MPI. Setting ``LCT_PMI_BACKEND``
 selects a different LCI bootstrap backend instead; if that backend numbers
-the processes differently from MPI, the run aborts at startup. An example program to demonstrate the interoperation is available in
+the processes differently from MPI, the run aborts at startup. Each
+process checks its own number before any program code runs in it, so
+with a numbering that only reorders the processes, a process whose
+number matches may begin the program before the abort ends the job. An example program to demonstrate the interoperation is available in
 ``examples/charm++/mpi-coexist``. In the following text, we will refer to
 this example program for the ease of understanding.
 
