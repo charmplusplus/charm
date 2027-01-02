@@ -253,6 +253,7 @@ class Driver : public CBase_Driver {
   std::vector<std::pair<int, int>> pairs;
   std::vector<CaseSpec> cases;
   std::vector<Item> items;
+  int latFailed = 0;  // items that failed validation (the lat run's exit status)
   FILE *out = stdout;
   std::string started;
 
@@ -703,7 +704,7 @@ class Driver : public CBase_Driver {
       }
     }
     if (out != stdout) fclose(out);
-    CkExit();
+    CkExit(latFailed ? 1 : 0);  // make test relies on it
   }
 
   void makeChares() {
@@ -723,13 +724,18 @@ class Driver : public CBase_Driver {
   }
 
   // Validation, then calibration: 10 iterations set the count for all repeats.
+  // An item that fails validation is not timed, and the run exits with status 1.
   void prepare(Item &it) {
     if (validate) {
       step("validate", -1, it);
       Outcome o = sample(it, true, 1, 0);
       if (!o.ok) {
         it.live = false;
+        latFailed++;
         writeSkip(cases[it.cs], it.size, "validation failed: " + o.error);
+        const CaseSpec &c = cases[it.cs];
+        fprintf(stderr, "commbench: %s %s size %d: validation failed: %s\n", kEntityName[c.entity],
+                kMethods[c.method].name, it.size, o.error.c_str());
         return;
       }
       it.validated = true;

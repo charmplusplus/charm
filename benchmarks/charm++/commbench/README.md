@@ -182,10 +182,11 @@ payload is 8192 B and the marshal one 8208 B, both above the eager limit; an
 For each (case, size), before any timing: one validation round, in which both
 sides fill their send buffers with a pattern that depends on offset, role and
 size, prefill their receive buffers with its complement, and check every byte
-and the size of what arrives. A failure is a skip record and the case is not
-timed. Then one calibration run of 10 iterations sets the count so that a
-sample takes about `--sample-time`, clamped to [10, 100000]; the count is the
-same for all repeats. Each sample runs max(2, iters/10) untimed warmup
+and the size of what arrives. A failure is a skip record, the case is not
+timed, and the run exits with status 1 at the end. Then one calibration run
+of 10 iterations sets the count so that a sample takes about
+`--sample-time`, clamped to [10, 100000]; the count is the same for all
+repeats. Each sample runs max(2, iters/10) untimed warmup
 iterations, then `iters` timed round trips on side A with `CmiWallTimer`.
 The repeat loop is outermost and shuffles (case, size) each time.
 

@@ -57,17 +57,22 @@ region.o: cases/region.C $(HEADERS)
 patterns.o: patterns.C $(HEADERS)
 	$(CHARMC) -c patterns.C
 
-# A short smoke run: every case, two sizes, one repeat; then both patterns on
-# 6 PEs (a 3x2x1 grid: 3 wide, where a piece sent to the wrong neighbor shows;
-# 6 also divides into 2 processes, so both CI tiers run them), every
-# method, one size. A pattern run exits 1 if validation fails. (No commas inside
-# $(call run, ...): make would split the argument there.)
+# A short smoke run: every case, two sizes, one repeat; then array-element
+# regions under +region_messages, whose puts must go as messages (path
+# charm_message, region_msgs_sent counted); then both patterns on 6 PEs (a
+# 3x2x1 grid: 3 wide, where a piece sent to the wrong neighbor shows; 6 also
+# divides into 2 processes, so both CI tiers run them), every method, one
+# size. A run exits 1 if validation fails. (No commas inside $(call run, ...):
+# make would split the argument there.)
 test: all
 	$(call run, ./commbench +p2 --sizes 8 --extra-sizes 8097 --reps 1 --sample-time 0.001 --out test-run.jsonl)
+	$(call run, ./commbench +p2 --entities array --methods region --sizes 8 --reps 1 --sample-time 0.001 --out test-msg.jsonl +region_messages)
+	@grep -q '"region_path":"charm_message"' test-msg.jsonl && grep -q '"region_msgs_sent":[1-9]' test-msg.jsonl || \
+	  { cat test-msg.jsonl; echo "commbench +region_messages: no sample on path charm_message with puts sent as messages"; exit 1; }
 	$(call run, ./commbench +p6 --pattern halo3d --sizes 8 --reps 1 --sample-time 0.001 --out test-halo3d.jsonl)
 	$(call run, ./commbench +p6 --pattern transpose --sizes 8 --reps 1 --sample-time 0.001 --out test-transpose.jsonl)
 
 clean:
-	rm -f *.decl.h *.def.h *.o commbench charmrun build_info.h build_info.h.tmp test-run.jsonl test-halo3d.jsonl test-transpose.jsonl
+	rm -f *.decl.h *.def.h *.o commbench charmrun build_info.h build_info.h.tmp test-run.jsonl test-msg.jsonl test-halo3d.jsonl test-transpose.jsonl
 
 .PHONY: all test clean FORCE
