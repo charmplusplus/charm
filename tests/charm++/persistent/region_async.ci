@@ -91,6 +91,7 @@ mainmodule region_async {
     entry void afterPut();
     entry void afterGet();
     entry void joinStep();
+    entry void destroyAtStep();
     entry void heldAtStep();
   };
 

@@ -186,6 +186,8 @@ STREAM_HOST_MSG = a stream with a host region of another process.*\[combo P35\];
 else
 STREAM_HOST_MSG = a stream with a host region of an array element under +region_messages.*\[combo P35\]; give no stream and a host source
 endif
+# a destroy in progress at a step, waiting for a device copy: the destroy's text
+DESTROY_STEP_MSG = a destroy is in progress (of one of its regions or counters) \[combo M4\]
 ORIGIN_GONE_MSG = have not completed \[combo M123\]: their .local or .done had not fired
 REMEDY_M122_MSG = \[combo P3/M24/M40\]. .*at a step it did not join (it did not call AtSync) leaves only from its own ReadyMigrate(true) \[combo M122\]
 UNJOINED_DEVICE_MSG = which owns a region of device memory, at a load-balancing step it did not join .* \[combo M122\]
@@ -386,7 +388,9 @@ endif
 #                             migrating mid-round or at a step it keeps
 #                             computing through (M42; -gate nostop: an origin's
 #                             migration at such a step held for its device
-#                             put's copy), each hold on its device
+#                             put's copy; -gate destroy-step: a destroy in
+#                             progress at a step, waiting for a device copy,
+#                             aborts with its own text), each hold on its device
 #                             copies (the test gate), a put's wait for its
 #                             stream, M123's abort for an origin array
 #                             destroyed early, M122's refusal and the cases it
@@ -494,6 +498,7 @@ ifeq ($(GPU_BUILD),)
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate streamorder +region_messages )
 	$(call run, ./region_async +p4 -gate streamorder +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate nostop +balancer RotateLB +region_messages )
+	$(call expect_abort,region_async,-gate=destroy-step,$(DESTROY_STEP_MSG),$(STEP) +region_messages)
 	$(call expect_abort,region_async,-gate=origin-gone,$(ORIGIN_GONE_MSG),+region_messages)
 	$(call expect_abort,region_bound,bound_owner_absent_device,$(UNJOINED_DEVICE_MSG),$(STEP) $(MSGOPT))
 	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_absent_device $(STEP) $(MSGOPT) )

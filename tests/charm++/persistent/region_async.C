@@ -216,6 +216,12 @@
  *           Without the hold at a step the migration of X[1] leaves with
  *           the copy in flight, and its pack aborts ("transfers are in
  *           flight")
+ *   destroy-step  (run with +balancer RotateLB) X[1] puts; the owner's copy
+ *           is held on PE 0; X[0] then destroys its region, whose destroy
+ *           waits for the copy, and joins the step with AtSync(), as X[1]
+ *           does after its put. X[0]'s migration at the step aborts at its
+ *           pack with the text of a destroy in progress [combo M4], not
+ *           that of the transfer in flight the destroy waits for
  */
 #include "region_async.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere, the gate
@@ -243,10 +249,10 @@
 /*readonly*/ int heldLate;  // -async-held -late: each Y makes its region after the order
 static const int kHeld = 4;  // -async-held: elements
 enum { GateOwner, GateOrigin, GateGet, GateDelete, GateOwnerGet, GateOriginDone, GateStreamOrder, GateOriginGone,
-       GateOriginGoneGet, GateOriginAfter, GateSelfGone, GateNoStop, kGateKinds };
+       GateOriginGoneGet, GateOriginAfter, GateSelfGone, GateNoStop, GateDestroyStep, kGateKinds };
 static const char* kGates[] = {"owner",    "origin",      "get",         "delete",
                                "ownerget", "origin-done", "streamorder", "origin-gone",
-                               "origin-gone-get", "origin-after", "self-gone", "nostop"};
+                               "origin-gone-get", "origin-after", "self-gone", "nostop", "destroy-step"};
 
 static const int W = 64;  // ints per piece
 static const int K = 8;   // -delete: puts into the deleted owner
@@ -390,7 +396,8 @@ class Main : public CBase_Main {
     if (gateKind >= 0) {
       CkPrintf("region_async: -gate %s\n", kGates[gateKind]);
       // the owner's copy is held on its PE, PE 0 (this one)
-      if (gateKind == GateOwner || gateKind == GateDelete) CkPersistentGateCopiesForTest(1u << CkCopyOwnerPut);
+      if (gateKind == GateOwner || gateKind == GateDelete || gateKind == GateDestroyStep)
+        CkPersistentGateCopiesForTest(1u << CkCopyOwnerPut);
       if (gateKind == GateOwnerGet) CkPersistentGateCopiesForTest(1u << CkCopyOwnerGet);
       if (gateKind == GateSelfGone) CkPersistentGateCopiesForTest(1u << CkCopyPutSource);  // X[0]'s own put
       xProxy = CProxy_X::ckNew();
@@ -1093,7 +1100,7 @@ class X : public CBase_X {
   bool srcCompleted = false;  // X[1]: its put's .local or .done has run
 
   X() {
-    usesAtSync = gateKind == GateNoStop;
+    usesAtSync = gateKind == GateNoStop || gateKind == GateDestroyStep;
     if (thisIndex == 1) {
       dev = devAlloc(sizeof(src));
       return;
@@ -1196,6 +1203,10 @@ class X : public CBase_X {
         CmiDeviceOpsMock()->copyAsync(dev, src, sizeof(src), &strm);
         CkPut(t, dev, sizeof(src), CkPutOpts().stream(&strm).done(cbOf(CkIndex_X::srcDoneCb())));
         break;
+      case GateDestroyStep:  // the owner's copy is held (Main closed PE 0's gate); X[1] joins the step
+        CkPut(t, src, sizeof(src));
+        AtSync();
+        break;
       default:  // owner, delete: the owner's copy is held (Main closed PE 0's gate)
         CkPut(t, src, sizeof(src));
     }
@@ -1273,6 +1284,12 @@ class X : public CBase_X {
   }
   // -gate nostop, X[0]: joins the step with a blocking AtSync
   void joinStep() { AtSync(); }
+  // -gate destroy-step, X[0], from the hook: its region's destroy waits for
+  // the held copy, and its migration at the step aborts at the pack (M4)
+  void destroyAtStep() {
+    reg.destroy();
+    AtSync();
+  }
   // -gate nostop, X[1]: a message to itself until the balancer's order for it
   // is deferred, which only its put's copy in flight can do; then the gate opens
   void heldAtStep() {
@@ -1368,6 +1385,9 @@ static void parkedHook(const CkObjId&, int kind) {
       tally[0].deleteOwner();
       return;
     case GateNoStop:  // X[1] opens the gate once its migration is held
+      return;
+    case GateDestroyStep:
+      xProxy[0].destroyAtStep();
       return;
     case GateOrigin: {  // the put's .local waits for its source's copy
       X* x = xProxy[1].ckLocal();

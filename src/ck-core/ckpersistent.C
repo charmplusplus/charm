@@ -3960,6 +3960,9 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync) {
     if (po->live > 0) {
       hold = hold || hasOtherOrigins(po);
     }
+    // a destroy in progress at a step aborts with its own text (M4), also
+    // when it waits for device copies that heldBy counts
+    if (po->live > 0 && destroyInProgress(po)) abortIfNotQuiet(po, cell);
     // at a step, the hold waited for the transfers in flight there; checked
     // before packOwner, whose device copies poll and could complete them
     if (const int n = heldBy(po))
