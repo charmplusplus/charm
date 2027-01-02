@@ -6,7 +6,7 @@
 // 5 steps in a row.
 //
 //   ./quiet_step [-start reduce|qd] [-steps 5] [-hook 0|1] [-expect rotate|any]
-//                [-refuse atsync|twice|deliver|pupbuffer|insert] +balancer <LB>
+//                [-pinned 1] [-model 1] [-refuse atsync|twice|deliver|pupbuffer|insert] +balancer <LB>
 //
 // -start reduce: every element contributes to a reduction whose target is the
 //   Control group's branch on the last PE, which makes the call. -start qd:
@@ -15,7 +15,14 @@
 // is at that step and no quiet step is in flight; no element ran an entry
 // method while its PE's quiet step was in flight; with -expect rotate
 // (RotateLB) every element is on the next PE after each step; with -hook 1
-// every element's predictLBLoad ran once per step.
+// every element's predictLBLoad ran once per step. With -pinned 1 a third
+// array has one non-migratable element per PE, which runs an entry method
+// inside every step (a callback sent from the barrier's begin receiver, which
+// goes through the array's delivery path and its check): it must have run there
+// once per step on every PE, with no abort. With -model 1 the elements set
+// usesAutoMeasure false and their load with setObjTime in each iteration, with
+// no UserSetLBLoad (the runtime does not ask for it at a quiet step). Each step
+// that has not ended 120 s after it started aborts the run.
 // -refuse rows end in an abort: atsync (an AtSync client exists, M136), twice
 // (two calls for one step), deliver (a message to an element during the step;
 // error-checking builds only, otherwise the run says it skipped), pupbuffer
@@ -32,6 +39,9 @@
 /* readonly */ CProxy_Control controlProxy;
 /* readonly */ CProxy_Elem elemA;
 /* readonly */ CProxy_Elem elemB;
+/* readonly */ CProxy_Pin pinProxy;
+/* readonly */ int pinned;
+/* readonly */ int modelLoads;
 /* readonly */ int numSteps;
 /* readonly */ int hookMode;
 /* readonly */ int expectRotate;
@@ -39,9 +49,17 @@
 /* readonly */ int startMode;
 
 enum { REFUSE_NONE, REFUSE_ATSYNC, REFUSE_TWICE, REFUSE_DELIVER, REFUSE_PUPBUFFER, REFUSE_INSERT };
-enum { R_VIOLATIONS, R_ROTATE_BAD, R_HOOK_BAD, R_COUNT, R_POKED, R_N };
+enum { R_VIOLATIONS, R_ROTATE_BAD, R_HOOK_BAD, R_COUNT, R_POKED, R_PINNED, R_N };
 
 static bool inQuietStep() { return LBManager::Object()->quietStepInFlight(); }
+
+// A step that has not ended 120 s after it started aborts the run.
+static int watchGen = 0;
+static void watchdog(void* gen, double)
+{
+  if ((int)(intptr_t)gen == watchGen)
+    CkAbort("quiet_step: a quiet step's done did not arrive within 120 s\n");
+}
 
 class Main : public CBase_Main
 {
@@ -59,6 +77,8 @@ class Main : public CBase_Main
     expectRotate = 0;
     refuseMode = REFUSE_NONE;
     startMode = 0;
+    pinned = 0;
+    modelLoads = 0;
     int nA = CkNumPes() > 1 ? CkNumPes() / 2 : 1, nB = (CkNumPes() + 2) / 3;
     for (int i = 1; i + 1 < m->argc; i += 2)
     {
@@ -68,6 +88,8 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-hook")) hookMode = atoi(v);
       else if (!strcmp(o, "-expect")) expectRotate = !strcmp(v, "rotate");
       else if (!strcmp(o, "-n")) nA = nB = atoi(v);
+      else if (!strcmp(o, "-pinned")) pinned = atoi(v);
+      else if (!strcmp(o, "-model")) modelLoads = atoi(v);
       else if (!strcmp(o, "-refuse"))
       {
         const char* names[] = {"", "atsync", "twice", "deliver", "pupbuffer", "insert"};
@@ -80,10 +102,11 @@ class Main : public CBase_Main
     }
     delete m;
     mainProxy = thisProxy;
+    if (pinned) pinProxy = CProxy_Pin::ckNew(CkNumPes());
     controlProxy = CProxy_Control::ckNew();
     elemA = CProxy_Elem::ckNew(0, nA);
     elemB = CProxy_Elem::ckNew(1, nB);
-    elems = nA + nB;
+    elems = nA + nB + (pinned ? CkNumPes() : 0);
     if (refuseMode == REFUSE_ATSYNC) CProxy_Client::ckNew(1);
     if (refuseMode == REFUSE_INSERT) CProxy_Elem::ckNew(0, CkArrayOptions());  // no doneInserting()
     CkPrintf("quiet_step: %d PEs, %d + %d elements, %d steps, start by %s\n", CkNumPes(), nA, nB,
@@ -93,6 +116,7 @@ class Main : public CBase_Main
 
   void startIteration()
   {
+    CcdCallFnAfter(watchdog, (void*)(intptr_t)++watchGen, 120000);
     elemA.iterate(step);
     elemB.iterate(step);
     if (startMode == 1) CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
@@ -115,6 +139,7 @@ class Main : public CBase_Main
       CkAbort("quiet_step: done ran twice for step %d\n", step);
     waitingDone = true;
     step++;
+    watchGen++;  // this step's watchdog is void
     controlProxy.check(step);
   }
 
@@ -127,13 +152,14 @@ class Main : public CBase_Main
     {
       elemA.finish();
       elemB.finish();
+      if (pinned) pinProxy.finish();
     }
   }
 
   void report(int r[], int n)
   {
     for (int i = 0; i < R_N; i++) sums[i] += r[i];
-    if (++reports < 2) return;
+    if (++reports < (pinned ? 3 : 2)) return;
     if (sums[R_COUNT] != elems)
       CkAbort("quiet_step: %d of %d elements reported\n", sums[R_COUNT], elems);
     if (refuseMode == REFUSE_DELIVER)
@@ -153,6 +179,9 @@ class Main : public CBase_Main
     if (hookMode && sums[R_HOOK_BAD] != 0)
       CkAbort("quiet_step: %d elements' predictLBLoad did not run once per step\n",
               sums[R_HOOK_BAD]);
+    if (pinned && sums[R_PINNED] != numSteps * CkNumPes())
+      CkAbort("quiet_step: the non-migratable elements ran %d times inside a quiet step, "
+              "expected %d\n", sums[R_PINNED], numSteps * CkNumPes());
     CkPrintf("quiet_step: PASS, %d steps\n", numSteps);
     CkExit();
   }
@@ -169,6 +198,10 @@ class Control : public CBase_Control
     // first step, so the message runs while the step is in flight there.
     if (refuseMode == REFUSE_DELIVER && CkMyPe() == 0)
       CkSyncBarrier::object()->addBeginReceiver([] { elemA[0].poke(); });
+    // -pinned: this PE's non-migratable element runs inside the step.
+    if (pinned)
+      CkSyncBarrier::object()->addBeginReceiver(
+          [] { CkCallback(CkIndex_Pin::ping(), pinProxy[CkMyPe()]).send(); });
   }
 
   // -start reduce: both arrays' reductions end here, on the last PE.
@@ -204,10 +237,14 @@ class Elem : public CBase_Elem
   Elem(int w) : which(w)
   {
     usesAtSync = false;
+    if (modelLoads) usesAutoMeasure = false;
     if (refuseMode == REFUSE_PUPBUFFER && which == 0 && thisIndex == 0)
       buf = (char*)calloc(bufBytes, 1);
   }
-  Elem(CkMigrateMessage* m) : CBase_Elem(m) {}
+  Elem(CkMigrateMessage* m) : CBase_Elem(m)
+  {
+    if (modelLoads) usesAutoMeasure = false;  // not pupped
+  }
   ~Elem() { free(buf); }
 
   void pup(PUP::er& p) override
@@ -238,6 +275,7 @@ class Elem : public CBase_Elem
     if (inQuietStep()) violations++;
     if (step > 0 && lastPe >= 0 && CkMyPe() != (lastPe + 1) % CkNumPes()) rotateBad++;
     lastPe = CkMyPe();
+    if (modelLoads) setObjTime(1e-3 * (1 + thisIndex % 3));
     double t0 = CkWallTimer();
     while (CkWallTimer() - t0 < 1e-4 * (1 + thisIndex % 3)) {}
     if (startMode == 0)
@@ -257,6 +295,28 @@ class Elem : public CBase_Elem
     r[R_HOOK_BAD] = hookMode && hookCalls != numSteps;
     r[R_COUNT] = 1;
     r[R_POKED] = poked;
+    contribute(sizeof(r), r, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, report), mainProxy));
+  }
+};
+
+// -pinned: one non-migratable element per PE, which may run during a step.
+class Pin : public CBase_Pin
+{
+  int inside = 0;
+
+ public:
+  Pin() { setMigratable(false); }
+  Pin(CkMigrateMessage* m) : CBase_Pin(m) {}
+  void ping()
+  {
+    if (inQuietStep()) inside++;
+  }
+  void finish()
+  {
+    int r[R_N] = {0};
+    r[R_COUNT] = 1;
+    r[R_PINNED] = inside;
     contribute(sizeof(r), r, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, report), mainProxy));
   }

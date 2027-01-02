@@ -438,9 +438,8 @@ class LBManager : public CBase_LBManager
   // in either case, through CentralLB::RescaleStepDone.
   bool syncResumeStep() const { return _lb_args.syncResume(); }
   // This PE is inside a quiet step (CkStartQuietStep): from its start here until
-  // this PE's resume. doc/internals/async-lb.md, "Quiet steps".
-  bool quietStepInFlight() const { return quiet_step; }
-  void setQuietStepInFlight(bool q) { quiet_step = q; }
+  // this PE's resume (CkSyncBarrier keeps it). doc/internals/async-lb.md, "Quiet steps".
+  bool quietStepInFlight() const;
   // Where the balancer resumes the step: whether to resume it together.
   // Counts the balancing steps resumed together, except rescale steps under
   // +LBNoSyncResume, which resume together but are not counted.
@@ -922,9 +921,6 @@ class LBManager : public CBase_LBManager
  public:
   BaseLB** getLoadBalancers() { return loadbalancers.data(); }
   int getNLoadBalancers() { return loadbalancers.size(); }
-
- private:
-  bool quiet_step = false;  // quietStepInFlight()
 
  public:
   static bool manualOn;

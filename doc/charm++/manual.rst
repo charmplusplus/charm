@@ -4055,9 +4055,11 @@ The detailed APIs of these two methods are described as follows:
 
    once per step, from any object on any PE, at a point where the program
    knows that no migratable array element will run an entry method until
-   the callback runs: for example in the target of a reduction that every
-   element joins when its iteration is done, or in a quiescence detection
-   callback. The step starts on every PE, the balancer decides and
+   the callback runs: normally in the target of a reduction that every
+   element joins when its iteration is done. A quiescence detection
+   callback also works, for a program that cannot tell when its own
+   messages have been consumed, but costs more at scale. The step starts
+   on every PE, the balancer decides and
    migrates elements as at an ``AtSync`` step, every PE resumes together,
    and then the callback (``done``) runs once, after every PE has left the
    step. ``done`` may be any callback, a broadcast to an array included.
@@ -4065,9 +4067,16 @@ The detailed APIs of these two methods are described as follows:
    not resumed (no ``ResumeFromSync``); ``ckAboutToMigrate``, ``pup`` and
    ``ckJustMigrated`` still run for the elements that migrate. Groups,
    nodegroups and non-migratable array elements may run during the step,
-   but must not send to migratable array elements. A build with error
-   checking aborts an entry method delivered to a migratable array
-   element during the step.
+   but must not send to migratable array elements, create arrays or
+   insert elements; asynchronous CkIO sessions must have completed before
+   the call. The runtime system does not call ``UserSetLBLoad`` at a quiet
+   step: an element that sets ``usesAutoMeasure`` false sets its load with
+   ``setObjTime`` before the step, as an element that does not use
+   ``AtSync`` does at an ``AtSync`` step. A build
+   with error checking aborts a message delivered to a migratable array
+   element during the step; calls that bypass the array's delivery path
+   (``[inline]`` and ``[local]`` entry methods, TRAM's local delivery) are
+   not checked.
 
    A balancer must be loaded (``+balancer``). A pending rescale request is
    carried out at a quiet step. Refused, each with an abort that names its
@@ -4075,8 +4084,13 @@ The detailed APIs of these two methods are described as follows:
    or quiet steps, not both; M136), ``+LBAsync`` (M137), ``+MetaLB``
    (M138), ``+LBPeriod`` (M139), ``+LBNoSyncResume`` (M140), an element
    whose pup uses ``pup_buffer`` (M141), an array still being inserted
-   into (call ``doneInserting()`` first; M142), and a second call for the
-   same step.
+   into (``doneInserting()`` must have reached every PE: start the first
+   step after an insertion from that array's own reduction or from
+   quiescence detection; M142), and a second call for the same step. Do
+   not start a quiet step while a step started with ``CkStartLB`` is in
+   flight. If the step carries a rescale, ``done`` must not name a PE that
+   the rescale removes (a broadcast or an array element never does); a PE
+   that is kept is renumbered.
 
 .. _lbmigobj:
 

@@ -2186,6 +2186,7 @@ void LBManager::rescaleReset()
 
   rescale_pending.reply.rescaleRenumber();
   rescale_in_point.reply.rescaleRenumber();
+  if (CkSyncBarrier* b = CkSyncBarrier::object()) b->rescaleReset();
   for (auto* list : {CkpvAccess(_rescaleOnRequest), CkpvAccess(_rescaleOnExpired)})
   {
     for (CkCallback& cb : *list) cb.rescaleRenumber();
@@ -2193,6 +2194,12 @@ void LBManager::rescaleReset()
                                [](const CkCallback& cb) { return cb.type == CkCallback::invalid; }),
                 list->end());
   }
+}
+
+bool LBManager::quietStepInFlight() const
+{
+  const CkSyncBarrier* b = CkSyncBarrier::object();
+  return b != nullptr && b->quietStepInFlight();
 }
 
 int LBManager::rescalePointJoining() const
