@@ -12509,7 +12509,12 @@ be deleted, from the step's ``done`` callback on. From the call until
 counter, an element's ``ckAboutToMigrate``, ``pup`` and ``ckJustMigrated``
 included; a build with error checking aborts such a call on a PE whose
 quiet step is in flight, naming the quiet step ``[combo M146]``. Under
-``+region_messages`` nothing changes.
+``+region_messages`` nothing changes. A write still in flight at the call
+may complete a counter's round during the step, and the counter's action
+then runs: if that action is an entry method of a migratable array
+element, it breaks the promise. So call ``CkStartQuietStep`` only after
+every such round has fired, or give those counters an action on another
+object, such as the chare that starts the step.
 
 **At the step, work in progress delays the element's migration.** The element
 need not wait, before calling ``AtSync``, for its own transfers, for its
