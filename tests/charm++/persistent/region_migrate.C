@@ -464,7 +464,9 @@ class Main : public CBase_Main {
              "ackwait_us=%.1f reattach_us=%.1f round_us=%.1f step_round_us=%.1f\n",
              CkNumPes(), CkNumNodes(), st.origins.mean(), mBytes, mig.size(), 1e6 * st.countWait.mean(),
              1e6 * st.countWait.max, 1e6 * st.ackWait.mean(), 1e6 * st.reattach.mean(), med, migMean);
-    // message mode: no access update, so nothing to measure
+    // message mode: no count requests and no access update
+    if (CkPersistentMessageMode() && st.countWait.n != 0)
+      CkAbort("region_migrate: measure: %" PRIu64 " count waits under +region_messages\n", st.countWait.n);
     if (CkNumPes() > 1 && mMigs > 0 && !CkPersistentMessageMode()) {
       if (st.origins.n == 0)
         CkAbort("region_migrate: measure: no statistics were recorded; run with CHARM_PERSISTENT_STATS=1\n");
