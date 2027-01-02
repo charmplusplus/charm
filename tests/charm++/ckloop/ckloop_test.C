@@ -153,7 +153,7 @@ public:
     if (CkMyRank() != 0) return;
     while (CkMyNodeSize() > 1 && !busy) std::this_thread::yield();
     CkLoop_SetSchedPolicy(CKLOOP_LIST);  // a notice to every rank
-    LoopData data(CkMyNodeSize() * INDICES_PER_CHUNK);
+    LoopData data(CkMyNodeSize() * INDICES_PER_CHUNK, 0);
     CkLoop_Parallelize(body, CKLOOP_NONE, &data, CkMyNodeSize(), 0,
                        (int)data.visits.size() - 1, 1);
     CkLoop_DestroyHelpers();
