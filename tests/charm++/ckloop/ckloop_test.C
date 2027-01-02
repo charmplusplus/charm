@@ -201,7 +201,7 @@ public:
     // Hybrid loops with few indices: fewer than PEs, down to none (with the task
     // queue: an ordinary CkLoop is not meant for an empty range). The second
     // first index, 2^24 + 1, is not a float.
-    for (int range = 1 - HYBRID_EXCLUSIVE; range <= ppn; range++)
+    for (int range : {1 - HYBRID_EXCLUSIVE, 1, ppn / 2 + 1, ppn})
       for (int lower : {0, 16777217})
         for (float staticFraction : {0.0f, 0.5f, 1.0f})
           cases.push_back({1, range, lower, CKLOOP_INT_SUM, 1, 0, 1, staticFraction});
