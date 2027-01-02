@@ -19,6 +19,8 @@ int exitNumElems;
 class ExitMain : public CBase_ExitMain {
 public:
   ExitMain(CkArgMsg *m) {
+    // The first user code of the run; testnumbering requires this line absent.
+    CkPrintf("exitcode: mainchare ExitMain created on %d PEs\n", CkNumPes());
     code = m->argc > 1 ? atoi(m->argv[1]) : 0;
     useMpi = m->argc > 2 && strcmp(m->argv[2], "mpi") == 0;
     doAbort = m->argc > 2 && strcmp(m->argv[2], "abort") == 0;

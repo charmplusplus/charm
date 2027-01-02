@@ -93,11 +93,13 @@ testabort: all
 # rank i. LCT_PMI_BACKEND=local (LCI only; not with TESTOPTS="+backend lcw")
 # makes every rank a 1-process Charm++ job, so each must abort through CmiAbort
 # ("Reason:") with the check's message naming the variable, and the hook must
-# end the MPI job. Without a bootstrap backend +pe counts the PEs of each
-# process, so run it with PES=2 and, under mpirun, --bind-to none.
-testnumbering: mpi_interop mpi_main_exit
-	@for prog in mpi_interop mpi_main_exit; do \
-	  case $$prog in mpi_interop) who=CharmLibInit args="$(NP)";; *) who=CharmMpiMain args=0;; esac; \
+# end the MPI job. mpi_exitcode (library mode) and mpi_main_exit (main mode)
+# have a mainchare whose constructor prints a line, which must not appear: the
+# check runs before any mainchare. Without a bootstrap backend +pe counts the
+# PEs of each process, so run it with PES=2 and, under mpirun, --bind-to none.
+testnumbering: mpi_interop mpi_exitcode mpi_main_exit
+	@for prog in mpi_interop mpi_exitcode mpi_main_exit; do \
+	  case $$prog in mpi_interop) who=CharmLibInit args="$(NP)";; mpi_exitcode) who=CharmLibInit args=0;; *) who=CharmMpiMain args=0;; esac; \
 	  $(TIMEOUT) $(LAUNCH) env LCT_PMI_BACKEND=local ./$$prog $$args +pe $(PES) > numbering.out 2>&1; rc=$$?; \
 	  cat numbering.out; \
 	  if [ -n "$(TIMEOUT)" ] && [ $$rc -eq 124 ]; then \
@@ -107,6 +109,8 @@ testnumbering: mpi_interop mpi_main_exit
 	    echo "testnumbering: $$prog: no numbering abort from $$who"; exit 1; fi; \
 	  if ! grep -q "MPI interop: ending the MPI job with MPI_Abort" numbering.out; then \
 	    echo "testnumbering: $$prog: the job did not end through $$who's abort hook"; exit 1; fi; \
+	  if grep -q "exitcode: mainchare ExitMain created" numbering.out; then \
+	    echo "testnumbering: $$prog: the mainchare ran before $$who's numbering check"; exit 1; fi; \
 	done; \
 	echo "mpi-interop testnumbering passed"
 
