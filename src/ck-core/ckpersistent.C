@@ -3371,7 +3371,7 @@ void requestCounts(CkPersistentObj* po) {
 }
 
 // CHARM_PERSISTENT_STATS: the count requests' wait ends where the migration
-// may go on (its hold released, or none raised).
+// may go on, at the release of its hold.
 void countWaitEnd(CkPersistentObj* po) {
   if (po->countsAskedAt == 0) return;
   pe().stats.countWait.add(CkWallTimer() - po->countsAskedAt);
@@ -3619,8 +3619,6 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, in
     if (k != StepHold::None) {
       raiseStepHold(rec, po, k);
       po->heldAsync = !atSync;
-    } else if (g_stats) {
-      countWaitEnd(po);
     }
   }
 }

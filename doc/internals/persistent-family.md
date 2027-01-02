@@ -1871,7 +1871,7 @@ is on the path of a transfer through an `Attached` entry.
 
 | quantity, per | recorded | the check |
 |---|---|---|
-| count requests to the hold's release, per owner migration at a step (direct mode) | `requestCounts` keeps its `CkWallTimer` in the record (`countsAskedAt`); `recheckStepHold`, releasing the step hold, or `CkPersistentBeforeMigrate` when no hold is raised, records now less it on the owner's old PE (`countWaitEnd`) | `requestCounts`, `recheckStepHold`, `CkPersistentBeforeMigrate` |
+| count requests to the hold's release, per count request whose hold was released (an owner migrating at a step, direct mode) | `requestCounts` keeps its `CkWallTimer` in the record (`countsAskedAt`); `recheckStepHold`, releasing the step hold, records now less it on the owner's old PE (`countWaitEnd`) | `requestCounts`, `recheckStepHold` |
 | origin objects updated, per owner arrival | in `sendUpdates`: the size of `acksWaiting` | `sendUpdates` |
 | acknowledgement wait, per owner arrival | `CkPersistentArrived` keeps its `CkWallTimer` in the record (`arrivedAt`); `handleUpdateAck`, removing the last of `acksWaiting`, records now less it | `CkPersistentArrived`, `handleUpdateAck` |
 | re-attach, per origin entry and access update | `CkPersistentArrived` puts the owner's `CkWallTimer` in each `OpUpdate` (`CtlHdr::t`); `handleUpdate` keeps it and the update's arrival in each entry that takes the new access (`statArrived`, `statUpdated`); `prepare`, attaching an `Unattached` entry, records now less each, and clears them | `handleUpdate`, per entry; `prepare`'s `Unattached` case, which a transfer reaches only through an entry that is not `Attached` |
