@@ -6,6 +6,7 @@
 #  include "LBManager.h"
 #  include "ckpersistent.h"
 #endif
+#include "ckrescale.h"
 
 CkGroupID _syncBarrier;
 
@@ -198,7 +199,9 @@ void CkStartQuietStep(const CkCallback& done)
   CkSyncBarrier* b = CkSyncBarrier::object();
   if (b == nullptr)
     CkAbort("CkStartQuietStep: called on PE %d before the runtime started\n", CkMyPe());
-  if (b->stepInFlight() || LBManager::Object()->quietStepInFlight())
+  if (done.type == CkCallback::invalid)
+    CkAbort("CkStartQuietStep: called on PE %d with an empty done callback\n", CkMyPe());
+  if (b->stepInFlight())
     CkAbort("CkStartQuietStep: called on PE %d while a load balancing step is in flight there. Make "
             "one call per quiet step, after the previous quiet step's done callback has run\n",
             CkMyPe());
@@ -212,10 +215,10 @@ void CkStartQuietStep(const CkCallback& done)
 void CkSyncBarrier::quietStart(int epoch, const CkCallback& done)
 {
   LBManager* lbm = LBManager::Object();
-  if (startedAtSync || lbm->quietStepInFlight() || epoch != curEpoch)
+  if (stepInFlight() || epoch != curEpoch)
     CkAbort("CkStartQuietStep: a second call for one quiet step reached PE %d (it is at step %d, the "
             "call was made at step %d%s). Make exactly one call per quiet step\n",
-            CkMyPe(), curEpoch, epoch, startedAtSync ? ", and a step is in flight here" : "");
+            CkMyPe(), curEpoch, epoch, stepInFlight() ? ", and a step is in flight here" : "");
   const char* refused = nullptr;
   const char* cell = nullptr;
   if (!clients.empty())
@@ -232,8 +235,9 @@ void CkSyncBarrier::quietStart(int epoch, const CkCallback& done)
   else if (lbm->getNLoadBalancers() == 0)
     refused = "no balancer is loaded (give +balancer)", cell = nullptr;
   else if (!on)
-    refused = "an array on this PE is still being inserted into (call doneInserting() before the "
-              "quiet step)", cell = "M142";
+    refused = "an array on this PE is still being inserted into: doneInserting() must have reached "
+              "every PE before the quiet step (start the first step after an insertion from that "
+              "array's own reduction or from quiescence detection)", cell = "M142";
   if (refused != nullptr)
   {
     if (cell != nullptr)
@@ -241,7 +245,7 @@ void CkSyncBarrier::quietStart(int epoch, const CkCallback& done)
     CkAbort("CkStartQuietStep on PE %d: %s\n", CkMyPe(), refused);
   }
   quietDone = done;
-  lbm->setQuietStepInFlight(true);
+  quietStep = true;
   _TRACE_END_PHASE();
   startedAtSync = true;
   curEpoch++;
@@ -312,11 +316,14 @@ void CkSyncBarrier::resumeClients()
 #if CMK_LBDB_ON
   // The end of this PE's quiet step: done runs once every PE has left its step,
   // so no message the program sends after done reaches a PE still inside it.
-  LBManager* lbm = LBManager::Object();
-  if (lbm->quietStepInFlight())
+  if (quietStep)
   {
+    if (quietDone.type == CkCallback::invalid)
+      CkAbort("CkStartQuietStep: the quiet step's done callback named a PE that the step's rescale "
+              "removed. Give done a broadcast, an array element, or an entry method on a PE that "
+              "the rescale keeps\n");
     CkPersistentQuietStepResumed();
-    lbm->setQuietStepInFlight(false);
+    quietStep = false;
     contribute(quietDone);
   }
 #endif
@@ -333,6 +340,20 @@ void CkSyncBarrier::resumeClients()
   for (const auto& c : clients) c->fn();
 }
 
-void CkSyncBarrier::pup(PUP::er& p) { IrrGroup::pup(p); }
+void CkSyncBarrier::pup(PUP::er& p)
+{
+  IrrGroup::pup(p);
+  // A PE that joins at a quiet step's rescale point is inside the step: it gets
+  // PE 0's done, and joins the reduction to it at its resume.
+  p | quietStep;
+  p | quietDone;
+  // A restart from a disk checkpoint is in no step.
+  if (p.isUnpacking() && !_ckRescaleJoining()) quietStep = false;
+}
+
+#if CMK_LBDB_ON
+// At a rescale point on a kept PE: done names PEs in the new numbering.
+void CkSyncBarrier::rescaleReset() { quietDone.rescaleRenumber(); }
+#endif
 
 #include "CkSyncBarrier.def.h"

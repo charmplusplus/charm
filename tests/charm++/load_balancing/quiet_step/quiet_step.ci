@@ -3,6 +3,9 @@ mainmodule quiet_step {
   readonly CProxy_Control controlProxy;
   readonly CProxy_Elem elemA;
   readonly CProxy_Elem elemB;
+  readonly CProxy_Pin pinProxy;
+  readonly int pinned;
+  readonly int modelLoads;
   readonly int numSteps;
   readonly int hookMode;
   readonly int expectRotate;
@@ -33,5 +36,11 @@ mainmodule quiet_step {
 
   array [1D] Client {
     entry Client();
+  };
+
+  array [1D] Pin {
+    entry Pin();
+    entry void ping();
+    entry void finish();
   };
 };

@@ -31,6 +31,8 @@ test: quiet_step
 	$(call run, ./quiet_step +p4 -start qd -hook 1 +balancer GreedyRefineLB)
 	$(call run, ./quiet_step +p4 -hook 1 +balancer GreedyRefineCentralLB)
 	$(call run, ./quiet_step +p4 +balancer TreeLB)
+	$(call run, ./quiet_step +p4 -pinned 1 -expect rotate +balancer RotateLB)
+	$(call run, ./quiet_step +p4 -model 1 +balancer GreedyRefineCentralLB)
 	$(call run, ./quiet_step +p4 +balancer DistributedLB)
 	$(call run, ./quiet_step +p4 -start qd +balancer DiffusionLB)
 	$(call run, ./quiet_step +p6 -expect rotate -hook 1 +balancer RotateLB +randomized_msgq)

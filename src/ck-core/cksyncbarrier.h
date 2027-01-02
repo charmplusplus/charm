@@ -65,7 +65,8 @@ private:
   bool receivedFromRight = false;
   bool receivedFromRank0 = false;
   bool startedAtSync = false;
-  CkCallback quietDone;  // the running quiet step's done callback
+  bool quietStep = false;  // from quietStart until this PE's resume
+  CkCallback quietDone;    // the running quiet step's done callback
 
   void init()
   {
@@ -107,6 +108,7 @@ public:
   void checkBarrier();
   void kick(int kickEpoch, int sourceNode, int sourcePe);
   void quietStart(int epoch, const CkCallback& done);
+  void rescaleReset();
 
   LDBarrierClient addClient(Chare* chare, std::function<void()> fn, int epoch = -1);
   template <typename T>
@@ -168,7 +170,9 @@ public:
   void turnOff() { on = false; };
   // The barrier fired on this PE and the step it started has not resumed its
   // clients yet.
-  bool stepInFlight() const { return startedAtSync; }
+  // A PE that joined at a quiet step's rescale point is in that step without a fire.
+  bool stepInFlight() const { return startedAtSync || quietStep; }
+  bool quietStepInFlight() const { return quietStep; }
 
   void resumeClients();
 
