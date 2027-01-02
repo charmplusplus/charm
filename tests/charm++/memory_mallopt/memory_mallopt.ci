@@ -1,0 +1,5 @@
+mainmodule memory_mallopt {
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+  };
+};

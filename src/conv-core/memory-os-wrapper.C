@@ -37,6 +37,7 @@ extern void (*mm_impl_cfree)(void*);
 struct mallinfo;
 extern struct mallinfo (*mm_impl_mallinfo)(void);
 #endif
+extern int (*mm_impl_mallopt)(int,int);
 
   
 extern char initialize_memory_wrapper_status;
@@ -67,6 +68,7 @@ void initialize_memory_wrapper() {
 #if CMK_HAS_MALLINFO
   auto os_mallinfo = (struct mallinfo (*)(void)) dlsym(RTLD_NEXT, "mallinfo");
 #endif
+  auto os_mallopt = (int (*)(int,int)) dlsym(RTLD_NEXT, "mallopt");
 
   mm_impl_malloc = os_malloc;
   mm_impl_calloc = os_calloc;
@@ -89,6 +91,7 @@ void initialize_memory_wrapper() {
 #if CMK_HAS_MALLINFO
   mm_impl_mallinfo = os_mallinfo;
 #endif
+  mm_impl_mallopt = os_mallopt;
 }
 
 #endif

@@ -152,6 +152,8 @@ void (*mm_impl_cfree)(void*) = initialize_memory_wrapper_cfree;
 struct mallinfo;
 struct mallinfo (*mm_impl_mallinfo)(void) = NULL;
 #endif
+// The OS allocator's mallopt, or NULL if it has none. Set with the others.
+int (*mm_impl_mallopt)(int,int) = NULL;
 
 static char fake_malloc_buffer[1024];
 static char* fake_malloc_buffer_pos = fake_malloc_buffer;
@@ -1096,8 +1098,19 @@ void *(*__morecore)(ptrdiff_t) = __default_morecore;
 
 #if defined CMI_MEMORY_GNU && defined _LIBC
 CLINKAGE int mallopt (int param_number, int value) CMK_THROW { return __libc_mallopt(param_number, value); }
+#elif CMK_MEMORY_BUILD_OS_WRAPPED
+// Allocations the module does not serve itself (under Isomalloc, those made
+// outside a thread's heap) go to the OS allocator, so its mallopt is the one
+// that applies. 0 (failure) if it has none.
+CLINKAGE int mallopt (int param_number, int value) CMK_THROW
+{
+  if (!initialize_memory_wrapper_status)
+    initialize_memory_wrapper();
+  return mm_impl_mallopt ? (*mm_impl_mallopt)(param_number, value) : 0;
+}
 #elif !defined CMI_MEMORY_GNU || defined _LIBC
-CLINKAGE int mallopt (int param_number, int value) CMK_THROW { return 1; }
+// No allocator here takes mallopt's settings: report failure.
+CLINKAGE int mallopt (int param_number, int value) CMK_THROW { return 0; }
 #endif
 
 CLINKAGE void __malloc_fork_lock_parent (void) { }
