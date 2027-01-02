@@ -342,6 +342,34 @@ the destination check is what tests a balancer's arrival counts (DiffusionLB's
 it starts its own quiescence detection inside the step, and one detection
 runs every pending callback.
 
+The kick reaches the PEs without a client in two parts. Each PE that fires
+before the epoch's broadcast reached it sends the epoch to rank 0 of its
+process (`propagateKick`), and rank 0 passes the first one up the process
+spanning tree rooted at process 0 that reconverse's node reductions use
+(`CmiNodeSpanTreeParent`, children `4n+1` to `4n+4`, `CMK_SPANTREE_MAXSPAN`),
+once per epoch (`kickUp`). Process 0 then broadcasts the kick to every PE
+(`thisProxy.kick`), which reconverse sends down the same tree. `curKickEpoch`
+is the only state: a rank 0 that has passed an epoch up, or received its
+broadcast, drops a later `kickUp` for it, and a PE that fires after the
+broadcast reached it sends nothing. Passing up does not depend on rank 0's own
+barrier, so a process that has not fired (its clients still running, its
+barrier off, or its previous step still in flight) does not hold the kick
+back. The longest path is the tree's depth up and the same down, at most
+2 ceil(log4 P) process hops, and only the way down from process 0, where
+SpECTRE's trigger sits. An empty PE waits for process 0's broadcast even when
+the other PEs of its process fired on their own. Nothing waits for the kick
+to finish. A PE joins the
+balancer's step only after its barrier fired, and the step cannot go on
+without it: CentralLB's counts and DistBaseLB's `barrierDone` are reductions
+over every PE, and TreeLB gathers the statistics up its own tree, each level
+waiting for all its children (`sendStatsUp`). A TreeLB step that stops below
+the root takes part only in that subtree; a PE the next step's kick reached
+while it was still in the previous one keeps the newest epoch
+(`curKickEpoch`) and fires at its resume. Under `+LBDebug 3` each PE prints
+when its barrier fires, and process 0 prints how many hops the epoch took up;
+lbsweep's `-trigger 2` rows check both (`kickup.awk`), with the one trigger
+moved one PE on at every step.
+
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the
 memory contract cannot stage all its moves at once (`LBBatchPlanner`), and

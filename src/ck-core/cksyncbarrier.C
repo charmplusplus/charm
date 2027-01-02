@@ -2,6 +2,10 @@
 
 #include "cksyncbarrier.h"
 
+#if CMK_LBDB_ON
+#  include "LBManager.h"
+#endif
+
 CkGroupID _syncBarrier;
 
 CkpvDeclare(bool, CkSyncBarrierInited);
@@ -19,19 +23,7 @@ CkSyncBarrierInit::CkSyncBarrierInit(CkArgMsg* m)
   delete m;
 }
 
-void CkSyncBarrier::reset()
-{
-  startedAtSync = false;
-
-  if (isRank0pe)
-  {
-    std::fill(rankNeedsKick.begin(), rankNeedsKick.end(), true);
-    receivedFromLeft = false;
-    receivedFromRight = false;
-  }
-  else
-    receivedFromRank0 = false;
-}
+void CkSyncBarrier::reset() { startedAtSync = false; }
 
 // Since AtSync() is global across all registered objects, the epoch is valid across PEs.
 // The incoming client might have called AtSync() before it gets migrated in, so track it
@@ -123,66 +115,45 @@ void CkSyncBarrier::atBarrier(LDBarrierClient c)
   checkBarrier();
 }
 
-// Whenever a PE triggers the barrier, send a kick through the system to tell PEs without
-// any AtSync elements on them to also trigger the barrier.
-// Without this, PEs devoid of AtSync elements would never trigger their receivers, which
-// would cause a hang if the receiver uses group reductions (as load balancing does, for
-// example).
+// Whenever a PE triggers the barrier, tell the PEs without any AtSync elements to
+// trigger theirs too. Without this, PEs devoid of AtSync elements would never trigger
+// their receivers, which would cause a hang if the receiver uses group reductions (as
+// load balancing does, for example). The epoch goes up the process spanning tree to
+// process 0 (kickUp), which broadcasts the kick to every PE (doc/internals/async-lb.md).
 void CkSyncBarrier::propagateKick()
 {
-  const int myPe = CkMyPe();
-  const int myNode = CkNodeOf(myPe);
-  if (!isRank0pe)
-  {  // Propagate kick to rank 0 if we haven't received from it
-    if (!receivedFromRank0)
-    {
-      const int rank0Pe = CkNodeFirst(myNode);
-      thisProxy[rank0Pe].kick(curEpoch, myNode, myPe);
-    }
-  }
+  if (curKickEpoch >= curEpoch) return;  // this epoch's kick reached this PE, or went up
+  if (CkMyRank() == 0)
+    kickUp(curEpoch, 0);
   else
-  {  // Rank 0 PE
-    // Propagate kick to the rest of the ranks on this node
-    for (int i = 1; i < rankNeedsKick.size(); ++i)
-    {
-      if (rankNeedsKick[i])
-      {
-        thisProxy[myPe + i].kick(curEpoch, myNode, myPe);
-      }
-    }
-    if (!receivedFromLeft && myNode > 0)
-    {  // Kick left node
-      const int pe = CkNodeFirst(myNode - 1);
-      thisProxy[pe].kick(curEpoch, myNode, myPe);
-    }
-    if (!receivedFromRight && myNode < CkNumNodes() - 1)
-    {  // Kick right node
-      const int pe = CkNodeFirst(myNode + 1);
-      thisProxy[pe].kick(curEpoch, myNode, myPe);
-    }
+    thisProxy[CkNodeFirst(CkMyNode())].kickUp(curEpoch, 0);
+}
+
+// Rank 0 of a process: pass the epoch up to the parent process once; process 0
+// broadcasts it. It does not depend on this PE's barrier, so a process that has not
+// fired does not hold the kick back.
+void CkSyncBarrier::kickUp(int kickEpoch, int hops)
+{
+  if (kickEpoch <= curKickEpoch) return;  // passed up already, or its broadcast is here
+  curKickEpoch = kickEpoch;
+  const int parent = CmiNodeSpanTreeParent(CkMyNode());
+  if (parent >= 0)
+    thisProxy[CkNodeFirst(parent)].kickUp(kickEpoch, hops + 1);
+  else
+  {
+#if CMK_LBDB_ON
+    if (_lb_args.debug() >= 3)
+      CkPrintf("[CkSyncBarrier] epoch %d: broadcast after %d hop(s) up\n", kickEpoch, hops);
+#endif
+    thisProxy.kick(kickEpoch);  // to every PE, this one included
   }
 }
 
-void CkSyncBarrier::kick(int kickEpoch, const int sourceNode, const int sourcePe)
+// checkBarrier ignores a kick for an epoch this PE has completed, or one that
+// arrives during its step (the resume checks again).
+void CkSyncBarrier::kick(int kickEpoch)
 {
   curKickEpoch = std::max(kickEpoch, curKickEpoch);
-
-  // Ignore the kick if it's for an epoch we've already completed or we're currently
-  // triggered
-  if (kickEpoch <= curEpoch || startedAtSync)
-    return;
-
-  const int myPe = CkMyPe();
-  const int myNode = CkNodeOf(myPe);
-  if (sourceNode < myNode)
-    receivedFromLeft = true;
-  else if (sourceNode > myNode)
-    receivedFromRight = true;
-  else if (isRank0pe)  // myNode = sourceNode, so convert incoming pe number to local rank
-    rankNeedsKick[sourcePe - myPe] = false;
-  else
-    receivedFromRank0 = true;
-
   if (clients.empty())
     checkBarrier();  // Empty PE invokes barrier on self on receiving a kick
 }
@@ -219,6 +190,11 @@ void CkSyncBarrier::checkBarrier()
       _TRACE_END_PHASE();
       startedAtSync = true;
       curEpoch++;
+#if CMK_LBDB_ON
+      if (_lb_args.debug() >= 3)
+        CkPrintf("[CkSyncBarrier] PE %d epoch %d: fired by %s\n", CkMyPe(), curEpoch,
+                 clientCount > 0 ? "its clients" : "a kick");
+#endif
       // Propagate kick message to trigger barrier on PEs that don't have any AtSync
       // elements on them
       propagateKick();

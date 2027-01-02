@@ -10,7 +10,8 @@ module CkSyncBarrier {
     entry void resumeClients();
 
     // Only for internal use
-    entry void kick(int kickStep, int sourceNode, int sourcePe);
+    entry void kick(int kickStep);
+    entry void kickUp(int kickStep, int hops);
     entry void checkBarrier();
   };
 

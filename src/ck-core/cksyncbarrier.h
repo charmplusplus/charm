@@ -47,8 +47,6 @@ private:
   std::list<LBReceiver*> beginReceivers;
   std::list<LBReceiver*> endReceivers;
 
-  std::vector<bool> rankNeedsKick;
-
   int atCount = 0;
   int curEpoch = 0;
   int curKickEpoch = 0;
@@ -60,20 +58,9 @@ public:
 
 private:
   bool on = false;
-  bool isRank0pe = CkMyRank() == 0;
-  bool receivedFromLeft = false;
-  bool receivedFromRight = false;
-  bool receivedFromRank0 = false;
   bool startedAtSync = false;
 
-  void init()
-  {
-    CkpvAccess(CkSyncBarrierInited) = true;
-    if (isRank0pe)
-    {
-      rankNeedsKick.resize(CkNodeSize(CkMyNode()), true);
-    }
-  }
+  void init() { CkpvAccess(CkSyncBarrierInited) = true; }
 
   void propagateKick();
   void reset();
@@ -104,7 +91,8 @@ public:
   }
 
   void checkBarrier();
-  void kick(int kickEpoch, int sourceNode, int sourcePe);
+  void kick(int kickEpoch);
+  void kickUp(int kickEpoch, int hops);
 
   LDBarrierClient addClient(Chare* chare, std::function<void()> fn, int epoch = -1);
   template <typename T>
