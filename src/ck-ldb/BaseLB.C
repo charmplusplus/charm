@@ -52,11 +52,6 @@ void BaseLB::pup(PUP::er &p) {}
 void BaseLB::flushStates() {}
 #endif
 
-void BaseLB::printDecisionToLanding(int step, double decisionTime, int migrations) {
-  CkPrintf("CharmLB> %s step %d: decision to landing %.3f ms, %d migrations\n", lbname, step,
-           (CkWallTimer() - decisionTime) * 1e3, migrations);
-}
-
 void BaseLB::turnOn()
 {
 #if CMK_LBDB_ON

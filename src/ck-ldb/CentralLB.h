@@ -290,11 +290,6 @@ private:
   int lbdone;
   double start_lb_time;
   double strat_start_time;
-  // +LBDebug, on the deciding PE: when ApplyDecision started, or -1 outside a
-  // step, and the migrations the step's resume waits for.
-  double decisionTime = -1.0;
-  int decisionMigrations = 0;
-  void reportLanding();
   LBMigrateMsg   *storedMigrateMsg;
   LBScatterMsg   *storedScatterMsg;
   bool  reduction_started;

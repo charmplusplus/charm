@@ -284,14 +284,15 @@ define loopback
 	rm -f loop.out
 endef
 
-# lbsweep $(1) with +LBDebug 1: the deciding PE prints one decision-to-landing
-# line per step, and its migration count is the one lbsweep counts for that
-# step.
+# lbsweep $(1) with +LBDebug 1: PE 0 prints one orders-to-landing line per
+# step, whose steps and balancer names, in step order, are $(2). With $(3)
+# (a CentralLB balancer deciding on PE 0), each time must also be at most the
+# step's duration that PE 0 prints (landing.awk).
 define landing
 	$(call run, ./lbsweep +p4 +LBDebug 1 $(1)) > landing.out 2>&1 || { cat landing.out; exit 1; }
 	cat landing.out
-	test "$$(sed -n 's/^CharmLB> .* step \([0-9]*\): decision to landing [0-9.]* ms, \([0-9]*\) migrations.*/\1 \2/p' landing.out | sort -n | tr '\n' ' ')" = "$$(sed -n 's/^lbsweep: step \([0-9]*\) .*, migrations \([0-9]*\) of .*/\1 \2/p' landing.out | sort -n | tr '\n' ' ')"
-	grep -q "decision to landing" landing.out
+	test "$$(sed -n 's/^CharmLB> \([A-Za-z]*\) step \([0-9]*\): orders to landing [0-9]*\.[0-9]* ms.*/\2 \1/p' landing.out | sort -n | tr '\n' ' ')" = "$(2) "
+	$(if $(3),awk -f landing.awk landing.out)
 	rm -f landing.out
 endef
 
@@ -425,14 +426,17 @@ endif
 	# +LBLoop back to a DistBaseLB balancer.
 	$(call loopback,-expect distlb/rotate/distlb/rotate -steps 4 +balancer DistributedLB +balancer RotateLB +LBLoop,DistributedLB)
 	$(call loopback,-expect improve/rotate/improve/rotate -steps 4 -tol 1.5 +balancer DiffusionLB +balancer RotateLB +LBLoop,DiffusionLB)
-	# The decision-to-landing line of each balancer family: CentralLB in
-	# batches, TreeLB with its root on PE 3 and with three levels, and the two
-	# DistBaseLB balancers.
-	$(call landing,-expect improve -maxmig 0.5 +LBForceBatches 3 +balancer GreedyRefineCentralLB)
-	$(call landing,-expect improve -tol 1.5 +balancer TreeLB +TreeLBFile 2level.json)
-	$(call landing,-expect improve -localfreq 2 +balancer TreeLB +TreeLBFile 3level.json)
-	$(call landing,-expect improve -tol 1.5 +balancer DiffusionLB)
-	$(call landing,-expect distlb +balancer DistributedLB)
+	# The orders-to-landing line under each balancer family: CentralLB in
+	# batches, whose times are also held to the step's duration (the one PE 0
+	# line whose interval contains the landing line's), TreeLB with its root on
+	# PE 3 and with three levels, the two DistBaseLB balancers, and a chain,
+	# whose line names each step's balancer.
+	$(call landing,-expect improve -maxmig 0.5 +LBForceBatches 3 +balancer GreedyRefineCentralLB,0 GreedyRefineCentralLB 1 GreedyRefineCentralLB 2 GreedyRefineCentralLB,time)
+	$(call landing,-expect improve -tol 1.5 +balancer TreeLB +TreeLBFile 2level.json,0 TreeLB 1 TreeLB 2 TreeLB)
+	$(call landing,-expect improve -localfreq 2 +balancer TreeLB +TreeLBFile 3level.json,0 TreeLB 1 TreeLB 2 TreeLB)
+	$(call landing,-expect improve -tol 1.5 +balancer DiffusionLB,0 DiffusionLB 1 DiffusionLB 2 DiffusionLB)
+	$(call landing,-expect distlb +balancer DistributedLB,0 DistributedLB 1 DistributedLB 2 DistributedLB)
+	$(call landing,-expect distlb/rotate +balancer DistributedLB +balancer RotateLB,0 DistributedLB 1 TreeLB 2 TreeLB)
 	# Batches decided off PE 0: on PE 1 (+LBCentPE 1), with and without
 	# +LBAsync, and by the concurrent search of the GPU greedy-refine
 	# balancer, where the PE with the best solution decides.

@@ -211,9 +211,6 @@ public:
   // Arrivals this PE still waits for before its share of the step ends, for
   // the stall report (LBManager::arrivalWaitBegin).
   virtual int outstandingArrivals() const { return 0; }
-  // +LBDebug: the time from decisionTime to now and the step's migrations, on
-  // the PE that decided (doc/internals/async-lb.md, "Decision to landing").
-  void printDecisionToLanding(int step, double decisionTime, int migrations);
 
   CkGroupID getGroupID() {return thisgroup;}
 };

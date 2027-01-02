@@ -25,9 +25,7 @@ public:
   // for this round exist (immediately on a non-CUDA build).
   void gpuLoadsReady();
   void LoadBalance();
-  // Reduction target of a step resumed together: the sum of every PE's
-  // migrations.
-  void StepLanded(int migrations);
+  void ResumeClients();
   void ResumeClients(int balancing);
   // Migrated-element callback
   void Migrated(int waitBarrier);
@@ -70,8 +68,7 @@ private:
 	bool lb_started;
   double start_lb_time;
   double strat_start_time;
-  double strat_end_time;  // when this PE's decisions were final
-  int step_migrations = 0;  // this PE's migrations in the step
+  double strat_end_time;
 
   int migrates_completed;
   LBMigrateMsg** mig_msgs;

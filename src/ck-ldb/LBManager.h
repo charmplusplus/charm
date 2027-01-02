@@ -574,6 +574,12 @@ class LBManager : public CBase_LBManager
   int arrivalWaitStep = -1;
   bool arrivalWaitReported = false;
   void arrivalWatch();
+  // +LBDebug, PE 0: when it received its orders for the current step, or -1,
+  // and the balancer that gave them (doc/internals/async-lb.md, "Orders to
+  // landing").
+  double stepOrdersAt = -1.0;
+  const char* stepOrdersLb = nullptr;
+  void stampStepOrders(double t);
 
  public:
   LBDatabase* getLBDB() { return lbdb_obj; }
@@ -638,6 +644,7 @@ class LBManager : public CBase_LBManager
     arrivalWaitSince = CkWallTimer();
     arrivalWaitStep = mystep;
     arrivalWaitReported = false;
+    stampStepOrders(arrivalWaitSince);
   }
 
   void UnregisterOM(LDOMHandle omh) { lbdb_obj->UnregisterOM(omh); }

@@ -11,7 +11,7 @@ group [migratable] DistBaseLB: BaseLB {
   // Sent to every PE of a process by the PE that built the GPU loads of the round;
   // see the arrival check in barrierDone.
   entry [expedited] void gpuLoadsReady();
-  entry [reductiontarget] void StepLanded(int migrations);
+  entry [reductiontarget] void ResumeClients();
   entry void ResumeClients(int balancing);
 };
 
