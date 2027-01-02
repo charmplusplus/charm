@@ -10,7 +10,7 @@ name: reconverse-hip
 
 on:
   push:
-    branches: [reviewed-with-reconverse, recharm, objid-redesign]
+    branches: [reviewed-with-reconverse, recharm, next, objid-redesign]
     paths:
       - 'src/arch/common/conv-mach-hip.*'
       - 'src/arch/cuda/**'
@@ -38,7 +38,7 @@ on:
       - '.github/workflows/reconverse-hip.yaml'
   pull_request:
     # objid-pr*: the PRs stacked on objid-redesign (their base is the previous PR's branch)
-    branches: [reviewed-with-reconverse, recharm, objid-redesign, 'objid-pr*']
+    branches: [reviewed-with-reconverse, recharm, next, objid-redesign, 'objid-pr*']
     paths:
       - 'src/arch/common/conv-mach-hip.*'
       - 'src/arch/cuda/**'
@@ -240,6 +240,11 @@ jobs:
         # +gpumap none with devices selected by the program.
         run: |
           make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/gpumapnone \
+            GPU=hip OPTS="-g"
+      - name: gpumapblock compiles
+        # +gpumap block and roundrobin as the PEs see them.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/gpumapblock \
             GPU=hip OPTS="-g"
       - name: persistent (device regions) compiles
         # Device regions and streams on the native device operations, and

@@ -143,6 +143,23 @@ env:
   # keep broadcasts while elements migrate; CI builds check that a
   # [threaded, nokeep] thread's release of its reference is not taken for the
   # entry freeing its message.
+  # load_balancing/resume_once: an element is resumed once per step it joins
+  # when it joins the next step on a PE still in a step that already resumed
+  # it elsewhere (also as that PE's only AtSync element, and with AtSync(0)),
+  # under CentralLB, DistBaseLB and TreeLB, and when another element inserts it
+  # during a resume.
+  # load_balancing/array_destroy: a step starts and completes after an array
+  # was destroyed on a PE during a step there, or before its doneInserting();
+  # of several such destructions, only the release of the last starts it.
+  # load_balancing/resume_recheck: under TreeLB, a PE that lost every
+  # registration during a step fires the next step after its resume, when it
+  # recorded that step's kick (its location managers deleted, or an array bound
+  # to them created during the step) or its only element joined that step early.
+  # load_balancing/resume_direct_move: an element migrated or destroyed directly
+  # while its own ResumeFromSync runs aborts naming [combo M129], inside the
+  # barrier's loop and outside it (no balancer); a deletion sent there as a
+  # message (ckDestroy, ckDestroyLater) works and a second step completes with
+  # exactly the survivors; CkExit after ckDestroyLater there exits 0.
   # readonly_zc: readonlies of at least 1 MiB are broadcast at startup by gets
   # down the node spanning tree; every byte checked on every PE, small ones
   # still in the message; 2 and 6 processes cross the network.
@@ -172,6 +189,7 @@ env:
     tests/charm++/objid_loctable
     tests/charm++/objid_recreate
     tests/charm++/objid_detour
+    tests/charm++/objid_heldmsg
     tests/charm++/objid_bindasync
     tests/charm++/objid_boundmany
     tests/charm++/objid_homebuffer
@@ -204,6 +222,10 @@ env:
     tests/charm++/load_balancing/async_arrival
     tests/charm++/load_balancing/ckpt_async
     tests/charm++/load_balancing/model_load
+    tests/charm++/load_balancing/resume_once
+    tests/charm++/load_balancing/array_destroy
+    tests/charm++/load_balancing/resume_recheck
+    tests/charm++/load_balancing/resume_direct_move
     tests/charm++/xarray_section_reduction
     tests/charm++/jacobi3d-coro
     tests/charm++/ckcoro
@@ -224,6 +246,8 @@ env:
     tests/charm++/zerocopy/zc_post_async
     tests/charm++/zerocopy/pup_buffer
     tests/charm++/zerocopy/pup_buffer_empty
+    tests/charm++/zerocopy/pup_buffer_destroy
+    tests/charm++/zerocopy/pup_buffer_step
     tests/charm++/zerocopy/chare_post
     tests/charm++/zerocopy/zc_send_noleak
     tests/charm++/zerocopy/zc_post_noleak
@@ -235,6 +259,7 @@ env:
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority
     tests/util/rangeheap
+    tests/util/gpumap
     tests/util/gpu_rows
     tests/charm++/persistent
     tests/charm++/array_destroy_qd
@@ -363,7 +388,7 @@ jobs:
           submodules: true
       # libfftw3-dev: the fft-trans miniapp, once it is no longer excluded.
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libfftw3-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev libfftw3-dev
       - name: build
         id: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
@@ -377,7 +402,8 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_VA_RANDOMIZATION=1 .github/ci/run-tests.sh test 1p
       # Every region test again with +region_messages (the manual's "Message
-      # Mode"); the pull request tier runs a few lines of it inside make test.
+      # Mode"), except the lines make test runs with it already (some of them
+      # in the pull request tier).
       - name: tests/charm++/persistent in message mode (single process)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
         run: TESTRUN_VA_RANDOMIZATION=1 timeout 1200 make -C tests/charm++/persistent test-messages CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
@@ -459,7 +485,7 @@ jobs:
         with:
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         id: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
@@ -535,7 +561,7 @@ jobs:
         with:
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         run: ./build AMPI reconverse-linux-x86_64 syncft -j4 -g
       - name: test (single process)
@@ -559,7 +585,7 @@ jobs:
   # RECONVERSE_SHRINK_EXPAND): the same lists as the other platforms in both
   # steps, because the option adds handler-registration bookkeeping to the
   # first pass of every program, and tests/charm++/rescale, which in this build carries out
-  # no-op rescales in 1, 2 and 3 processes (see doc/internals/rescale.md).
+  # rescales in 1 to 6 processes (see doc/internals/rescale.md).
   reconverse-linux-x86_64-shrinkexpand:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
@@ -576,7 +602,7 @@ jobs:
         with:
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         id: build
         run: ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand -j4 -g
@@ -588,6 +614,19 @@ jobs:
       - name: test (2 processes, lcrun)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_PROCS=2 .github/ci/run-tests.sh test 2p
+      # As users build it: no assertions and no tracing. The top-level bin,
+      # lib and include then point to this build.
+      - name: production build, rescale tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          ./build AMPI reconverse-linux-x86_64 --enable-shrinkexpand --with-production --suffix=prod -j4
+          for d in tests/charm++/rescale examples/charm++/shrink_expand; do
+            make -C $d clean
+            make -C $d all CHARMC=$PWD/reconverse-linux-x86_64-prod/bin/charmc
+          done
+          TEST_TIER=pr timeout 900 make -C tests/charm++/rescale test
+          TESTRUN_PROCS=2 TEST_TIER=full timeout 300 make -C examples/charm++/shrink_expand test
+          timeout 300 make -C tests/ampi/rescale_refused test CHARMC=$PWD/reconverse-linux-x86_64-prod/bin/ampicxx
       - name: keep the results
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -609,7 +648,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libopenmpi-dev openmpi-bin
+        run: .github/ci/apt-install.sh cmake libfabric-dev libopenmpi-dev openmpi-bin
       - name: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
       - name: build test
@@ -644,7 +683,8 @@ jobs:
 
   # --build-shared: libreconverse and LCI's libraries are in lib_so/. Links one
   # program against the static Charm++ libraries and once with -charm-shared,
-  # and runs both without LD_LIBRARY_PATH.
+  # and runs both without LD_LIBRARY_PATH. Also builds the shared library of the
+  # charm4py target and starts it with each balancer.
   reconverse-linux-x86_64-shared:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.code != 'false' && needs.plan.outputs.shared != 'false' }}
@@ -656,7 +696,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g --build-shared
       - name: pingpong (static Charm++ libraries; 1 and 2 processes)
@@ -670,6 +710,32 @@ jobs:
           make -C benchmarks/charm++/pingpong OPTS=-charm-shared
           ldd benchmarks/charm++/pingpong/pingpong | grep -E 'libck\.so.*lib_so'
           TESTRUN_VA_RANDOMIZATION=1 timeout 600 make -C benchmarks/charm++/pingpong test OPTS=-charm-shared
+      - name: lb_test linked with -module EveryLB
+        # The other load balancing tests link CommonLBs.
+        run: timeout 600 make -C tests/charm++/load_balancing/lb_test test_every
+      - name: libcharm (charm4py target) loads and starts with each balancer
+        # As a Python or Julia program opens it. An unknown balancer name must
+        # fail, and the balancers that read the communication graph, and only
+        # they, turn its recording on.
+        # +traceoff: with tracing on, CkExit outside an entry method fails an
+        # assertion of trace-summary.C (#4668).
+        run: |
+          ./build charm4py reconverse-linux-x86_64 -j4 -g --suffix=charm4py
+          cc -Wall -Werror -Isrc/ck-core tests/charm++/ckdyn/libcharm/start.c -o start -ldl
+          run() { timeout 60 ./start $PWD/reconverse-linux-x86_64-charm4py/lib/libcharm.so +pe 2 +traceoff +balancer $1 > start.log 2>&1; }
+          for lb in $(sed -n 's/.*extern module \(.*\);/\1/p' src/ck-ldb/CommonLBs.ci); do
+            run $lb && grep "main chare ran" start.log || { cat start.log; echo "::error::libcharm does not start with +balancer $lb"; exit 1; }
+            case $lb in MetisLB|RecBipartLB) want=0 ;; *) want=1 ;; esac
+            test $(grep -c "instrumentation for communication is off" start.log) = $want ||
+              { cat start.log; echo "::error::$lb: wrong setting of the recording of communication"; exit 1; }
+          done
+          if run NoSuchLB || ! grep "Unknown load balancer: 'NoSuchLB'" start.log; then
+            cat start.log; echo "::error::an unknown balancer was not refused"; exit 1
+          fi
+          if nm -D --defined-only reconverse-linux-x86_64-charm4py/lib/libcharm.so | grep -E ' (METIS_|libmetis__|gk_)'; then
+            echo "::error::libcharm.so exports METIS symbols, which can clash with a METIS of the program"
+            exit 1
+          fi
 
   # ARM64 Linux (Grace-class systems). Replaces the coverage CircleCI's
   # arm.medium jobs provided on the classic line; -Werror=vla carried over
@@ -689,7 +755,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         # --enable-tracing: tests/charm++/objloads needs libtrace-utilization.
         id: build
@@ -955,7 +1021,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build (error checking on)
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g --enable-error-checking
       - name: build stress tests
@@ -1029,7 +1095,9 @@ jobs:
             relink.script \
             src/scripts/commitid.sh \
             src/scripts/testrun \
-            .github/ci/run-tests.sh
+            tests/site/weekly.sh \
+            .github/ci/run-tests.sh \
+            .github/ci/apt-install.sh
 
   # AMPI tier: TCharm and AMPI on reconverse, with migratable threads and
   # isomalloc. tests/ampi is driven by its own Makefile, which on reconverse
@@ -1060,7 +1128,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libjpeg-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev libjpeg-dev
       - name: build LIBS (Charm++, TCharm, AMPI and the libraries)
         run: ./build LIBS reconverse-linux-x86_64 -j4 -g
       - name: tests/ampi (single process)

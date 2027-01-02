@@ -117,16 +117,16 @@ struct CkCounterImpl {
   bool convDestroying = false;   // CmiCounterDestroy called: conv may be freed any time
   int repliesPending = 0;        // detach replies the destroy waits for
   uint64_t token = 0;            // the destroy's entry in the PE's teardown table
-  uint64_t expected = 0;         // transfers the origins reported (detach and count replies)
+  uint64_t expected = 0;         // transfers the origins reported (detach and count replies),
+                                 // and messages applied here (+region_messages)
   uint64_t localIssued = 0;      // transfers that named it in .local; CmiCounterLanded counts
                                  // their completions, and its destroy and migration wait for them
   uint32_t queued = 0;           // QueuedActions of its rounds not yet handled; its owner's
                                  // migration aborts while one is
-  // +region_messages (Message mode): messages its origins reported and not yet
-  // applied here (CkPersistentObj::msgBal), which travel with the owner, and the
-  // contributions CmiCounterContribute made since this PE's CmiCounterCreateFrom
+  // +region_messages (Message mode): messages its origins reported in detach
+  // replies and not yet applied here (CkPersistentObj::msgBal); 0 at every pack,
+  // which a destroy in progress refuses or delays
   int64_t stagedOwed = 0;
-  int64_t stagedHere = 0;
   CkCallback destroyCb;
   CkPersistentObj* obj = nullptr;
   CmiCounterState migrated;      // written by CmiCounterMove at the pack
@@ -244,10 +244,12 @@ struct CkPersistentObj {
   // owner side
   std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;
   // +region_messages (Message mode): per origin object and target, the messages
-  // applied here minus those the origin reported (detach or count reply); a
+  // applied here minus those the origin reported (in its detach replies); a
   // negative balance is owed by the counter, or the region for a target
   // without one (stagedOwed). Kept apart per origin, so that messages of an
   // origin no destroy asked cannot make up for another's. Travels with the owner.
+  // An array's destruction erases its elements' positive balances
+  // (CkPersistentArrayGone).
   std::unordered_map<CkOriginRec, int64_t, CkOriginRecHash, CkOriginRecEq> msgBal;
   // Message mode: it stopped waiting for the origins of an array that was
   // destroyed (CkPersistentArrayGone, sendDetaches), so a late message is
@@ -316,8 +318,6 @@ struct CkPersistentMigrationCounts {
   uint64_t packsAsync;        // owner: records packed by a migration outside a load-balancing step
   uint64_t msgToDestroying;   // owner: puts and signals applied through a region to a counter whose
                               // Converse destroy had begun (not contributed)
-  uint64_t countsUnasked;     // owner: count replies that answered no request (an origin deleted with
-                              // its array)
   uint64_t msgDeviceCopies;   // device copies of message mode issued: a put's source or a get's wait at
                               // the origin, the owner's copy into or out of a device region, a reply
                               // into device memory
@@ -326,6 +326,12 @@ struct CkPersistentMigrationCounts {
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 // For tests: whether +region_messages is on (Message mode).
 bool CkPersistentMessageMode();
+// For tests: the bytes of the header of a put or get by message, which one
+// message's limit leaves room for, with 1 KiB more (M121).
+size_t CkPersistentMsgHeaderBytes();
+// For tests: the message balances (msgBal entries) of the records on the
+// calling PE (Message mode).
+size_t CkPersistentMsgBalancesHere();
 // For tests: called on the origin's PE once an origin object has answered an
 // owner's count request, with the object and the owner (CkTarget::ready is
 // then false for the owner's targets).

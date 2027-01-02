@@ -165,9 +165,10 @@ typedef enum{
 	CkArray_IfNotThere_buffer = 0,     // Wait for it to be created
 	CkArray_IfNotThere_createhere = 1, // Make it on sending Pe
 	CkArray_IfNotThere_createhome = 2, // Make it on (a) home Pe
-	CkArray_IfNotThere_abortdeleted = 3 // Abort if its home knows it was deleted, else wait.
-	                                    // Internal to the runtime system (the persistent family's
-	                                    // control messages, ckpersistent.C); not for programs.
+	CkArray_IfNotThere_abortdeleted = 3 // If its home knows it was deleted: the entry's ifDeleted
+	                                    // hook sees the message, which is then dropped (no hook:
+	                                    // abort). Else wait. Internal to the runtime system (the
+	                                    // persistent family's messages, ckpersistent.C); not for programs.
 } CkArray_IfNotThere;
 
 /** A "call function" to invoke a method on an object. See EntryInfo */

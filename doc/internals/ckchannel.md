@@ -152,8 +152,10 @@ deep; a second one aborts (`a put is already queued behind the credit`).
 
 `deviceChannelLateInit`, at the first channel use on a PE (the host topology
 is not known when `CkDeviceChannelInit` runs), maps one segment per host when
-other processes share the host: `charm-chan-<host>-<job>[-<step>]` from
-`SLURM_JOB_ID` and `SLURM_STEP_ID` (the parent pid without Slurm), created or
+other processes share the host: `charm-chan-<host>` and the launch suffix of
+`hapi_map::shmLaunchSuffix` (hapi_mapping.h: `-<id>` for each of
+`SLURM_JOB_ID`, `SLURM_STEP_ID`, `PMIX_NAMESPACE` and the last component of
+`LCT_PMI_FILE_DIR` that is set; the parent pid when none is), created or
 opened with `shm_open`, sized with `ftruncate`, unlinked at exit. Zero is the
 empty state of everything in it, so no process waits for another. Each PE of
 the host owns a `ChanShmArea`:
@@ -432,8 +434,8 @@ replaces it in each, and a request to stay is a request:
   `orderedMoveWaiting` is false by then, so that resume hands the element
   back while the stay may still wait for its holds; the drop hooks then run
   after `ResumeFromSync`, and origins and channel senders wait longer for the
-  cancel or the reopen. `zc_post_rules` `stale_resume -lb_here` tests the
-  first order, `-lb_here +LBSyncResume` the second.
+  cancel or the reopen. `zc_post_rules` `stale_resume -lb_here +LBNoSyncResume`
+  tests the first order, `-lb_here` (default synchronized resume) the second.
 
 A message that finds `resumePosted` cleared still counts its deferral as
 finished (`CkMigrationFinished`) and its quiescence count, as for a gone

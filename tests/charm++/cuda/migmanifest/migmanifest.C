@@ -38,7 +38,8 @@
 //
 // -leave MB fills each device, after the elements are built and before round
 // 0 (with -dropmove: after the step's moves are buffered), with a raw
-// allocation outside the device pool until only MB megabytes are free, so that
+// allocation outside the device pool until only MB megabytes are free (up to
+// 16 MB more where the driver refuses the exact size, see Ballast), so that
 // arrivals have to wait in the admission check for the memory departures free.
 // The PEs take it one after another, so a PE that shares a device with an
 // earlier one finds it filled and takes nothing. The ballast is kept until exit,
@@ -99,9 +100,10 @@
 // -chan 1 without -dropmove (with a balancer, not with -migrateme, -rebuild or
 // -leave): ChanSender's branch on PE 1 puts into every channel before each
 // step, so each move the balancer orders (RotateLB: every element, every step)
-// first waits for its channel's closing ack, and the element's PE can resume
-// the step while it waits. Such an element must get the step back where it
-// lands, never on the PE it is leaving; the check below catches the latter.
+// first waits for its channel's closing ack. Under +LBNoSyncResume the
+// element's PE can resume the step while it waits (under the default no PE
+// resumes before the move lands). Such an element must get the step back where
+// it lands, never on the PE it is leaving; the check below catches the latter.
 //
 // -putback 1 (with -dropmove 1 -chan 1, without -leave): each ordered move is
 // put back for the element's next safe point (CkLocRec::resumeDeferredMigration
@@ -298,10 +300,11 @@ class Main : public CBase_Main {
       if (CkNumPes() != 2 || CkNodeOf(0) == CkNodeOf(1))
         CkAbort("migmanifest: -rebuild needs two processes with one PE and one GPU each; in "
                 "one process the movers' frees at PE 1 land in the pool PE 0 takes from");
-      if (leaveMB <= 0 || ((size_t)leaveMB << 20) >= kRebuildBytes)
+      // The ballast may leave up to 16 MB more than -leave (Ballast::fill).
+      if (leaveMB <= 0 || ((size_t)(leaveMB + 16) << 20) >= kRebuildBytes)
         CkAbort("migmanifest: -rebuild needs -leave MB with 0 < MB < %zu: PE 0's device must "
                 "have room neither for a new arena nor for a block from the vendor's allocator",
-                kRebuildBytes >> 20);
+                (kRebuildBytes >> 20) - 16);
       nElems = kRebuildStay + 2;
       elemKB = 0;
       rounds = 0;
@@ -1240,11 +1243,19 @@ class Ballast : public CBase_Ballast {
     const size_t leave = (size_t)leaveMB << 20;
     size_t take = 0;
     if (freeBytes > leave) {
-      take = freeBytes - leave;
-      const hapiError_t err = hapiMallocRaw(&block, take);
+      // The driver can refuse a request this close to the free size, and
+      // grant one a few MB smaller: take 2 MB less at a time, up to 16 MB.
+      const size_t step = (size_t)2 << 20, maxBack = (size_t)16 << 20;
+      hapiError_t err = hapiSuccess;
+      for (size_t back = 0; back <= maxBack && freeBytes > leave + back; back += step) {
+        take = freeBytes - leave - back;
+        err = hapiMallocRaw(&block, take);
+        if (err == hapiSuccess) break;
+        (void)hapiGetLastError();
+      }
       if (err != hapiSuccess)
         CkAbort("migmanifest: PE %d could not allocate %zu MB of ballast (%zu MB free on its "
-                "device, -leave %d): %s",
+                "device, -leave %d, also tried up to 16 MB less): %s",
                 CkMyPe(), take >> 20, freeBytes >> 20, leaveMB, hapiGetErrorString(err));
       hapiCheck(hapiMemGetInfo(&freeBytes, &totalBytes));
     }

@@ -91,6 +91,14 @@ struct CkLocEntry {
 };
 PUPbytes(CkLocEntry);
 
+bool _ckRescaleMoved();  // ckrescale.h
+extern bool _restarted;  // ckcheckpoint.h
+// The PE a map names. After a rescale that changed the PEs, or a restart, a map may
+// still name one that is not there any more; every PE wraps it to the same one.
+inline int _ckRescaleWrapPe(int pe)
+{
+  return pe >= CkNumPes() && (_ckRescaleMoved() || _restarted) ? pe % CkNumPes() : pe;
+}
 #include "cklocnode.h"
 #include "CkLocation.decl.h"
 
@@ -131,6 +139,7 @@ public:
   // arrival: the destination reports the arrival to the balancer (and acks the
   // ledger) only once they have acknowledged them (CkLocRec::reportHeldArrival).
   bool persistentArrival = false;
+  bool demandCreated = false;  // CkLocRec::demandCreated
   int length;          // Size in bytes of the packed data
   int epoch;
   CmiUInt8 life;       // the element's life tag (CkLocEntry::life)
@@ -190,6 +199,11 @@ public:
 
   virtual void pup(PUP::er& p);
 
+  // The number of PEs changed: recompute what depends on it, the same on every
+  // PE. Called once per array, so more than once for a map that arrays share.
+  // CkLocMgr wraps the answers of a map that does not.
+  virtual void rescaleReset() {}
+
   CkArrayOptions storeOpts;
   std::unordered_map<int, bool> dynamicIns;
 };
@@ -212,6 +226,10 @@ void CkTakePostedLBMoves();
 // safe point on this PE since its previous resume, and resets the count.
 // LBManager::ResumeClients calls it with the step it resumes.
 void CkReportDroppedLBMoves(int step);
+// The elements on this PE whose balancer-ordered move has not left yet; prints
+// one line for each of the first maxLines. *waited, if given, gets those the
+// step waits for (not joined with AtSync(0)). LBManager's stall report calls it.
+int CkReportHeldLBMoves(int maxLines, int* waited = nullptr);
 
 #include "cklocrec.h"
 
@@ -490,6 +508,11 @@ public:
     return e;
   }
   int getPe(const CmiUInt8 id) const { return ck::objid::locTable().pe(key(id)); }
+  bool isHereOrLanding(const CmiUInt8 id) const
+  {
+    const ck::objid::LocTable::Value v = ck::objid::locTable().lookup(key(id));
+    return v.pe() == CkMyPe() && !v.byMessage();
+  }
   int getEpoch(const CmiUInt8 id) const { return ck::objid::locTable().epoch(key(id)); }
   int homePe(const CmiUInt8 id) const;  // via the manager; defined after CkLocMgr
 
@@ -526,7 +549,6 @@ private:
   using LocationRequestBuffer =
       std::unordered_map<CkArrayIndex, std::vector<int>, IndexHasher>;
   using LocRecHash = std::unordered_map<CmiUInt8, CkLocRec*>;
-  using ElemMap = std::unordered_map<CmiUInt8, CkMigratable*>;
 
   // Map of an index to a location record, which only exists for local elements
   LocRecHash hash;
@@ -560,7 +582,8 @@ private:
   // earlier is cleared and it is not applied.
   bool homeNoteLocation(const CkArrayIndex& idx, const CkLocEntry& e);
   // The home learns that the life `died` ended where `died` says.
-  void homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died);
+  // False if no update of the life that died had come.
+  bool homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died);
   // The entry is empty but another life of the element is known: install it.
   void homeReinstall(const CkArrayIndex& idx, CmiUInt8 id);
 
@@ -676,6 +699,7 @@ private:
     CkArrayMessage* msg;
     CkArrayIndex idx;
     int listenerData[CK_ARRAYLISTENER_MAXLEN];
+    bool homeApproved;
   };
   std::vector<DeferredInsertion> deferredInsertions;  // this PE's, waiting for a tranche
 
@@ -741,6 +765,9 @@ private:
 
 public:
   MsgBuffer bufferedActiveRgetMsgs;
+  // Ids of bufferedActiveRgetMsgs whose arrival work has begun
+  // (processAfterActiveRgetsCompleted; cell M124 zcPupWindow)
+  std::unordered_set<CmiUInt8> zcPupArrivalsBegun;
 
   CkLocMgr(CkArrayOptions opts);
   CkLocMgr(CkMigrateMessage* m);
@@ -748,6 +775,10 @@ public:
 
   // TODO: This is currently only needed for checkpointing, but should be removed
   bool isLocMgr(void) { return true; }
+
+  // After a rescale point: forgets what this PE recorded as a home and tells every
+  // local element's home, under the current PE count, where it is.
+  void rescaleReset();
 
   CkGroupID getLocationCache() const { return cacheID; }
 
@@ -791,7 +822,9 @@ public:
   int homePe(const CkArrayIndex& idx) const
   {
     if (compressor)
-      return CMK_RANK_0(map->homePe(mapHandle, idx));
+    {
+      return CMK_RANK_0(_ckRescaleWrapPe(map->homePe(mapHandle, idx)));
+    }
     return hashedHomePe(ck::objid::indexHashKey(idx));
   }
   int homePe(const CmiUInt8 id) const
@@ -802,10 +835,13 @@ public:
   }
   int procNum(const CkArrayIndex& idx) const
   {
-    return CMK_RANK_0(map->procNum(mapHandle, idx));
+    return CMK_RANK_0(_ckRescaleWrapPe(map->procNum(mapHandle, idx)));
   }
   bool isHome(const CkArrayIndex& idx) const { return homePe(idx) == CkMyPe(); }
   int whichPe(const CmiUInt8 id) const { return cache->getPe(id); }
+  /// This process's own write (not a received update) names this PE: the element is
+  /// here or its migration message is on the way here.
+  bool isHereOrLanding(const CmiUInt8 id) const { return cache->isHereOrLanding(id); }
   int whichPe(const CkArrayIndex& idx) const
   {
     CmiUInt8 id;
@@ -894,6 +930,8 @@ public:
   /// knows of no later element of its index, here or anywhere
   /// (CkArray_IfNotThere_abortdeleted).
   bool homeKnowsDeleted(CmiUInt8 id) const;
+  /// At the home: a life of id has reported here and its death notice has not come.
+  bool homeRecordsLife(CmiUInt8 id) const { return homeLives.count(id) != 0; }
 
   /// The migration of rec to toPe is ordered by a load-balancing step that
   /// every element of rec joined with a blocking AtSync (ckpersistent.C);
@@ -902,15 +940,6 @@ public:
   /// The balancer orders rec's move (CkLocRec::recvMigrate): records in each
   /// element of rec whether it had joined the step (CkMigratable::lbOrderJoined).
   void noteLBOrder(CkLocRec* rec);
-
-  /// Ask the home of idx for its location by index, whether or not this PE already
-  /// holds an id for it. The home buffers the request until the element exists, so
-  /// this is the request to pair with a demand-creation request.
-  void requestLocationAtHome(const CkArrayIndex& idx)
-  {
-    const int home = homePe(idx);
-    if (home != CkMyPe()) thisProxy[home].requestLocation(idx, CkMyPe());
-  }
 
   int getMapHandle() const { return mapHandle; }
   CkGroupID getMap() const { return mapID; }
@@ -970,10 +999,6 @@ public:
   // If this returns n, and there are k associated arrays, that
   // means k*n elements are living here
   unsigned int numLocalElements();
-
-  // Map stores the CkMigratable elements that have active Rgets
-  // ResumeFromSync is not called for these elements until the Rgets have completed
-  ElemMap toBeResumeFromSynced;
 
   // Advisories:
   /// Tell the home that idx lives where e says (unless the home is this PE or e.pe).
@@ -1039,6 +1064,9 @@ public:
   void requestLocation(const CkArrayIndex& idx);
   bool requestLocation(const CkArrayIndex& idx, int peToTell);
   void updateLocation(const CkArrayIndex& idx, const CkLocEntry& e);
+  // rescaleReset's notices to a home, and the home's answer.
+  void rescaleInformHome(int from, int n, const CkArrayIndex* idx, const CkLocEntry* e);
+  void rescaleHomeInformed();
 #if CMK_LBDB_ON && CMK_GLOBAL_LOCATION_UPDATE
   /// A migration the load balancer decided (UpdateLocation): record, by id, that the
   /// element is about to live on pe, before the move is acted on.
@@ -1046,7 +1074,7 @@ public:
 #endif
   // The element (idx, id) died on deletedOnPe at that epoch, in life `life`.
   void reclaimRemote(const CkArrayIndex& idx, CmiUInt8 id, int deletedOnPe, int epoch,
-                     CmiUInt8 life);
+                     CmiUInt8 life, bool demandCreated);
   void noteDead(const CkArrayIndex& idx, CmiUInt8 id);
 
   // Tranche allocator (design section 3.1). The allocator is this group's branch on
@@ -1056,7 +1084,7 @@ public:
   void resumeDeferredInsertions();                       // on a PE that deferred insertions
   // Hold an insertion until this process has a tranche again (see mintUnique).
   void deferInsertion(CkArray* mgr, CkArrayMessage* msg, const CkArrayIndex& idx,
-                      const int listenerData[CK_ARRAYLISTENER_MAXLEN]);
+                      const int listenerData[CK_ARRAYLISTENER_MAXLEN], bool homeApproved);
   void dummyAtSync(void);
 
   /// return a list of migratables in this local record
@@ -1083,5 +1111,10 @@ inline CmiUInt8 CkLocCache::key(const CmiUInt8 id) const
   CkAssert(mgr != nullptr);
   return mgr->makeID(id).getID();
 }
+
+/// After a rescale point, on every PE: the process's location table keeps only the
+/// elements that are here, and every location manager resets (rescaleReset). See
+/// doc/internals/rescale.md, "Location managers".
+void CkLocationRescaleReset();
 
 #endif /*def(thisHeader)*/

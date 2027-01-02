@@ -52,6 +52,13 @@ private:
   int atCount = 0;
   int curEpoch = 0;
   int curKickEpoch = 0;
+
+public:
+  // For a PE that joins a running job (ckrescale.C): the epoch of the others.
+  int epoch() const { return curEpoch; }
+  void setEpoch(int e) { curEpoch = curKickEpoch = e; }
+
+private:
   bool on = false;
   bool isRank0pe = CkMyRank() == 0;
   bool receivedFromLeft = false;
@@ -148,6 +155,13 @@ public:
   {
     on = true;
     checkBarrier();
+  };
+  // As turnOn, with the check sent to this PE (as removeClient does): for a
+  // caller inside a deletion, which the barrier's receivers must not run in.
+  void turnOnFromScheduler()
+  {
+    on = true;
+    if (!startedAtSync) thisProxy[thisIndex].checkBarrier();
   };
   void turnOff() { on = false; };
   // The barrier fired on this PE and the step it started has not resumed its

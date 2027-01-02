@@ -24,9 +24,6 @@ class TreeLBMessage
 {
  public:
   uint8_t level;
-  // Stats: some PE below asked to resume the step on every PE together
-  // (LBManager::stepSyncBit); decisions: the step is resumed so.
-  uint8_t syncResume;
   // WARNING: don't add any virtual methods here
 };
 
@@ -100,7 +97,7 @@ class LevelLogic
    * On other levels, if outgoing > 0, do nothing. Tokens will be sent on a
    * separate code path (see below)
    */
-  virtual void processDecision(TreeLBMessage* decision, int& incoming, int& outgoing)
+  virtual void processDecision(TreeLBMessage* decision, CmiInt8& incoming, CmiInt8& outgoing)
   {
     CkAbort("LevelLogic::processDecision not implemented\n");
   }
@@ -108,15 +105,15 @@ class LevelLogic
   virtual bool makesTokens() { return false; }
 
   /// return nominal load that is being transferred in the tokens
-  virtual int getTokenSets(TreeLBMessage* transferMsg,
-                           std::vector<TreeLBMessage*>& token_sets,
-                           std::vector<int>& destinations)
+  virtual CmiInt8 getTokenSets(TreeLBMessage* transferMsg,
+                               std::vector<TreeLBMessage*>& token_sets,
+                               std::vector<int>& destinations)
   {
     CkAbort("LevelLogic::getTokenSets not implemented\n");
   }
 
   /// IMPORTANT: logic must delete msg when done
-  virtual int tokensReceived(TreeLBMessage* token_set)
+  virtual CmiInt8 tokensReceived(TreeLBMessage* token_set)
   {
     CkAbort("LevelLogic::tokensReceived not implemented\n");
   }
@@ -162,6 +159,11 @@ class TreeLB : public CBase_TreeLB
   // since they are also used in non-AtSync mode
   virtual void InvokeLB();  // Start load balancing at this PE
   void Migrated(int waitBarrier = 1);
+  int outstandingArrivals() const override
+  {
+    if (!decision_received || numLevels == 0) return 0;
+    return expected_incoming[0] > load_received[0] ? expected_incoming[0] - load_received[0] : 0;
+  }
   void ProcessAtSync();  // Receive a message from AtSync to avoid making projections
                          // output look funny
                          // TODO: do we still need this?
@@ -173,7 +175,7 @@ class TreeLB : public CBase_TreeLB
 
   void recvLoadTokens(CkMessage* tokens);
 
-  void multicastIDM(const IDM& idm, int num_pes, int* _pes, bool syncResume);
+  void multicastIDM(const IDM& idm, int num_pes, int* _pes);
 
   // called by LBManager when an actual chare migrates into this PE, and by
   // BaseLB::MissMigrate for a move ordered to this PE that will not be made.
@@ -241,15 +243,14 @@ class TreeLB : public CBase_TreeLB
       comm_children;  // level -> my children PEs in comm-tree connecting level to level+1
   std::vector<LevelLogic*> comm_logic;  // level -> comm logic object for this level
 
-  std::vector<int> expected_incoming;
-  std::vector<int> expected_outgoing;
-  std::vector<int> load_sent;
-  std::vector<int> load_received;
+  // Nominal loads (load x FLOAT_TO_INT_MULT, or object counts at level 0); 64-bit,
+  // since under +LBTestPESpeed a load is time x speed.
+  std::vector<CmiInt8> expected_incoming;
+  std::vector<CmiInt8> expected_outgoing;
+  std::vector<CmiInt8> load_sent;
+  std::vector<CmiInt8> load_received;
   // std::vector<int> notify_after_transfer;
   std::vector<bool> awaitingLB;
-  // Per level: the OR of the syncResume bits of the stats deposited in the
-  // comm tree and at the level, and the bit of the step's decision there.
-  std::vector<uint8_t> commSync, levelSync, stepSync;
   // The level-0 decision of the current step has arrived, so expected_incoming[0]
   // is final and arrivals beyond it can be recognized.
   bool decision_received = false;
@@ -259,9 +260,8 @@ class TreeLB : public CBase_TreeLB
 
   int step_report_lb_times = -1;
   std::vector<double> lb_times;  // lb time of this PE for each step
-  // a barrier before/after lb helps to obtain consistent load balancing times between PEs
+  // a barrier before lb helps to obtain consistent load balancing times between PEs
   bool barrier_before_lb = false;
-  bool barrier_after_lb = false;
   json config;
 };
 

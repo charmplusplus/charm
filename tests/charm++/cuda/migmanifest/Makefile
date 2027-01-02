@@ -67,10 +67,12 @@ clean:
 # needs two processes with one GPU each, are by hand; see migmanifest.C.
 # -chan 1 with RotateLB and no -dropmove puts into every element's channel
 # before each step, so every move the balancer orders waits for its channel's
-# closing ack; no element may get the step back on the PE it is leaving. In
-# the default order the kick that drives such a move runs before the PE's
-# resume, so the step handed back on the source PE shows only under
-# +randomized_msgq: the same check runs there, 32 elements for 8 steps, in one
+# closing ack; no element may get the step back on the PE it is leaving. Under
+# synchronized resume (the default) no PE resumes before the move lands, so
+# that order cannot occur; one row runs it. Under +LBNoSyncResume the kick
+# that drives such a move runs before the PE's resume in the default message
+# order, so the step handed back on the source PE shows only under
+# +randomized_msgq: the CHANROT rows run that, 32 elements for 8 steps, in one
 # process and, through testrun, in two. -window 1 checks inside that window
 # in any order: from a put's source-done, called right after the kick is
 # posted, the element's ordered migration must still count as waiting.
@@ -78,7 +80,7 @@ clean:
 # node has them), whatever TESTRUN_PROCS the caller sets.
 ONE_PROC = TESTRUN_PROCS=1
 RUN_PROCS = TESTRUN_PROCS=2
-CHANROT = -n 32 -rounds 8 -chan 1 -expectmoves 1 +balancer RotateLB +randomized_msgq
+CHANROT = -n 32 -rounds 8 -chan 1 -expectmoves 1 +balancer RotateLB +randomized_msgq +LBNoSyncResume
 LEAVE_MB = 128
 test: all
 	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -expectmoves 1 +balancer RotateLB )
@@ -86,6 +88,7 @@ test: all
 	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -kb 0 -expectmoves 1 +balancer RotateLB )
 	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -kb 0 -expectmoves 1 +balancer RotateLB +gpupool )
 	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 16 -chan 1 -expectmoves 1 +balancer RotateLB )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 16 -chan 1 -expectmoves 1 +balancer RotateLB +LBNoSyncResume )
 	$(ONE_PROC) $(call run, ./$(TARGET) +p2 $(CHANROT) )
 	$(RUN_PROCS) $(call run, ./$(TARGET) +p2 $(CHANROT) )
 	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 8 -window 1 -expectmoves 1 +balancer RotateLB )

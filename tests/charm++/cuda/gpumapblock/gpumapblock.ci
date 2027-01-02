@@ -1,0 +1,23 @@
+mainmodule gpumapblock {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Probe probeProxy;
+  readonly int roundRobin;
+  readonly int checkShm;
+  readonly int noPeer;
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry void report(int pe, int node, int rank, int host, int device, int rep, int shm,
+                      int slice, int slices, int commOk, int n, char bus[n]);
+    entry void peersChecked(int pe, int checked, int notEnabled);
+    entry void sent(int pe, int ipc, int fallbacks);
+    entry void received(int pe, int srcPe, int bad);
+  };
+
+  group Probe {
+    entry Probe();
+    entry void checkPeers(int n, int devs[n]);
+    entry void sendAll(int firstDst, int nDst);
+    entry void recv(int srcPe, int n, nocopydevice int data[n]);
+  };
+};

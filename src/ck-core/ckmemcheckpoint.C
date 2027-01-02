@@ -114,21 +114,6 @@ bool killFlag;
 double killTime=0.0;
 #endif
 
-#ifdef CKLOCMGR_LOOP
-#undef CKLOCMGR_LOOP
-#endif
-// loop over all CkLocMgr and do "code"
-#define  CKLOCMGR_LOOP(code)	{	\
-  int numGroups = CkpvAccess(_groupIDTable)->size(); 	\
-  for(int i=0;i<numGroups;i++) {	\
-    IrrGroup *obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();	\
-    if(obj->isLocMgr())  {	\
-      CkLocMgr *mgr = (CkLocMgr*)obj;	\
-      code	\
-    }	\
-  }	\
- }
-
 /// checkpoint buffer for processor system data, remove static to make icpc 10.1 pass with -O
 //make procChkptBuf an array of two to store both previous and current checkpoint
 CpvDeclare(CkProcCheckPTMessage**, procChkptBuf);
@@ -701,13 +686,13 @@ static inline void _handleProcData(PUP::er &p)
     // save readonlys, and callback BTW
     CkPupROData(p);
 
-    // save mainchares 
-    if(CkMyPe()==0) CkPupMainChareData(p, (CkArgMsg*)NULL);
-	
 #ifndef CMK_CHARE_USE_PTR
     // save non-migratable chare
     CkPupChareData(p);
 #endif
+
+    // save mainchares, after the singleton chares as in CkRestartMain
+    if(CkMyPe()==0) CkPupMainChareData(p, (CkArgMsg*)NULL);
 
     // save groups into Groups.dat
     //std::vector<GroupInfo> groupMetadata = CkPupGroupMetadata(p);
@@ -1004,6 +989,7 @@ void CkMemCheckPT::resetReductionMgr()
   for(int i=0;i<numGroups;i++) {
     CkGroupID gID = (*CkpvAccess(_groupIDTable))[i];
     IrrGroup *obj = CkpvAccess(_groupTable)->find(gID).getObj();
+    if (obj == nullptr) continue;  // destroyed
     obj->flushStates();
     obj->ckJustMigrated();
   }
@@ -1378,17 +1364,21 @@ void CkMemCheckPT::rollback()
   if (moved != 0)
     CkAbort("CharmFT> rollback refused: %d array elements migrated on PE %d since the last "
             "in-memory checkpoint; load balancing between a checkpoint and its rollback is "
-            "not supported", moved, CkMyPe());
+            "not supported [combo P9]: take a new in-memory checkpoint after the migration "
+            "(from ResumeFromSync, for example) and before the rollback", moved, CkMyPe());
   int inserted = CpvAccess(insertionsSinceCheckpoint);
   if (inserted != 0)
     CkAbort("CharmFT> rollback refused: %d array elements inserted on PE %d since the last "
             "in-memory checkpoint; inserting array elements between a checkpoint and its "
-            "rollback is not supported", inserted, CkMyPe());
+            "rollback is not supported [combo P9]: take a new in-memory checkpoint after the "
+            "insertion and before the rollback", inserted, CkMyPe());
   int deleted = CpvAccess(deletionsSinceCheckpoint);
   if (deleted != 0)
     CkAbort("CharmFT> rollback refused: %d array elements deleted on PE %d since the last "
             "in-memory checkpoint; deleting array elements between a checkpoint and its "
-            "rollback is not supported", deleted, CkMyPe());
+            "rollback is not supported [combo P9]: take a new in-memory checkpoint after the "
+            "deletion has completed on every PE (at quiescence after ckDestroy, for example) "
+            "and before the rollback", deleted, CkMyPe());
   // counted before the restore, so it is current when the callback runs
   rollbacksSinceCheckpoint++;
   restart(-1);

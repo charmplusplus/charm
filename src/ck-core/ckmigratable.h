@@ -30,10 +30,17 @@ private:
     LOAD_BALANCE
   } local_state;
   bool can_reset;
+  // This element's ResumeFromSync calls now running (ckResumeFromSync); one can
+  // nest in another when, with no balancer, a step finishes inside it.
+  // ~CkMigratable refuses the element's removal while it is above 0 (M129).
+  // Not pupped: the element cannot move while it is above 0.
+  int resumeFromSyncDepth = 0;
+  friend void ckResumeFromSync(CkMigratable* el);
   // +LBAsync state. lbStepPending is set when AtSyncStart joins a step and
   // cleared when that step resumes clients here; waitParked records that
   // AtSyncWait found the step still running and stopped the element. lbWaitEpoch
-  // is the LBManager resume epoch the element is waiting past, which lets an
+  // is the LBManager resume epoch the element is waiting past, set at the join
+  // to the larger of its PE's resume epoch and lbResumedEpoch; it lets an
   // element migrated by the very step it waits on notice, on arrival, that its
   // destination has already resumed. All three are pupped across migration.
   bool lbStepPending;
@@ -43,7 +50,8 @@ private:
   bool waitParked;
   int lbWaitEpoch;
   // The resume epoch at which this element's last step ended (it was handed
-  // back, or AtSyncWait was left to), or -1. Pupped across migration: an
+  // back, or AtSyncWait was left to), its PE's resume epoch when it was
+  // created, or -1 when restored from a checkpoint. Pupped across migration: an
   // element handed back on one PE and moved, by a move it made at its own safe
   // point, to a PE still in the same step must not be resumed for it again
   // there (ResumeFromSyncHelper).
@@ -68,6 +76,10 @@ private:
   int lbIterNo;
   bool lbStepBlocked;
   int lbStepBlockedWait;
+  // This PE's resume came while the element's zero-copy pup data was still
+  // arriving: the arrival hands the step back (resumeIfParked). Not pupped: a
+  // migration while it is set aborts (cell M124 zcPupWindow).
+  bool resumeParked;
 protected:
   bool usesAtSync;//You must set this in the constructor to use AtSync().
   bool usesAutoMeasure; //You must set this to use auto lb instrumentation.
@@ -231,6 +243,7 @@ public:
 
 private:
   void ResumeFromSyncHelper();
+  void resumeIfParked();
   AtSyncStatus lbStart(int waitForMigration, bool split);
   void lbJoinStep(int waitForMigration);
   void recordLBSizes();

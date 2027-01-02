@@ -6,6 +6,7 @@ mainmodule region_async {
   readonly int nRounds;
   readonly int every;
   readonly int lbAsync;
+  readonly int noStop;
   readonly int prio;
   readonly int delKind;
   readonly int device;
@@ -26,6 +27,7 @@ mainmodule region_async {
     entry void heldReport(int moved, int pe);
     entry void gateQuiet();
     entry [reductiontarget] void gateCounted(CkReductionMsg *m);
+    entry void mineDestroyed();
   };
 
   group Tally {
@@ -46,6 +48,7 @@ mainmodule region_async {
     entry void takeTargets(int side, CkTarget put, CkTarget sig, CkTarget get);
     entry void start();
     entry void go(int side, int r);
+    entry void landed(int side);
     entry void gotPub();
     entry void getDone(int r);
     entry void putsDone(CkDataMsg *m);
@@ -93,7 +96,11 @@ mainmodule region_async {
     entry O();
     entry void takeTarget(CkTarget t, CkArrayID d);
     entry void gotLate();
+    entry void gotLateLocal(CkDataMsg *m);
     entry void gotGone();
     entry void getGone(CkArrayID d);
+    entry void afterSignals();
+    entry void checkHeld();
+    entry void mineDone();
   };
 };

@@ -1023,11 +1023,14 @@ if(${TARGET} STREQUAL "charm4py")
   # the CCS builtins, and isomalloc the init hook that
   # _registerConverseInitHooks installs
   # (-standalone means charmc adds none of these itself).
-  set(CHARM4PY_RUNTIME_TARGETS reconverse charm_cxx_utils isomalloc)
+  # moduleCommonLBs and the METIS copy it uses: init.C registers these
+  # balancers in a CMK_LIBCHARM_SHARED build.
+  set(CHARM4PY_RUNTIME_TARGETS moduleCommonLBs ckmetis reconverse charm_cxx_utils isomalloc)
   if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(charm ck ${CHARM4PY_RUNTIME_TARGETS} "-Llib/ -standalone -all_load -c++stl -shared")
   else()
-    target_link_libraries(charm ck ${CHARM4PY_RUNTIME_TARGETS} "-Llib/ -standalone -whole-archive -c++stl -shared")
+    # A program that loads libcharm may load a METIS of its own: keep ours hidden.
+    target_link_libraries(charm ck ${CHARM4PY_RUNTIME_TARGETS} "-Llib/ -standalone -whole-archive -Wl,--exclude-libs,libckmetis.a -c++stl -shared")
   endif()
 
   if (${BUILD_CUDA})
@@ -1271,7 +1274,15 @@ if(GIT AND EXISTS ${CMAKE_SOURCE_DIR}/.git)
     set(CHARM_REL "(release)")
   endif()
 else()
+  # A release archive has no .git; package-tarball.sh records the version in
+  # charm-version.txt at the top of the tree.
   set(CHARM_VERSION_GIT "v${CHARM_VERSION}")
+  if(EXISTS ${CMAKE_SOURCE_DIR}/charm-version.txt)
+    file(STRINGS ${CMAKE_SOURCE_DIR}/charm-version.txt charm_archive_version LIMIT_COUNT 1)
+    if(charm_archive_version)
+      set(CHARM_VERSION_GIT "${charm_archive_version}")
+    endif()
+  endif()
 endif()
 
 # Print configuration

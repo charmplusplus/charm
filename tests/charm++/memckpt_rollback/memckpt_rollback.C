@@ -51,9 +51,35 @@
 // records, and the runtime must still count them as insertions and refuse the
 // rollback (testrestriction target); restoring the records from a checkpoint
 // taken without the bound array would abort in addElementToRec.
+//
+// With -destroyarray Main creates a second array (Buddy elements, not bound,
+// so it has its own location manager) at startup, before the workers, and
+// destroys it whole at step 5; at quiescence, when every PE has destroyed it,
+// Main takes the checkpoint, and the run continues as with no option. Its 8
+// elements are inserted unevenly: three per PE from PE 0, the rest on the
+// second-to-last PE, none on the last PE (+p2: 8, 0; +p4: 3, 3, 2, 0; +p6:
+// 3, 3, 2, 0, 0, 0, so in 2 processes of 1 PE or 3 of 2 PEs the last process
+// holds none).
+// ~IrrGroup sets the group table entries of the array and its location
+// manager to NULL, and the checkpoint's pack and the rollback's restart chain
+// loop over every entry; the workers' entries come after the NULL ones.
+//
+// With -destroybound Main creates, at startup, an array of Buddy elements
+// bound to the workers, destroys it whole after step 6 and rolls back at
+// once. Its elements' records stay (the workers hold them), and the runtime
+// must still count the destroyed elements as deletions and refuse the
+// rollback (testrestriction target); the checkpoint names elements of an
+// array that no longer exists.
+//
+// With -destroyafter Main creates, at startup, an array of one Buddy element
+// (on PE 0), destroys it whole after step 6 and rolls back at once. PE 0
+// refuses the rollback; the other PEs hold no element of it and go into the
+// restart chain with its group table entries NULL until the refusal ends the
+// run (testrestriction target).
 
 #include "memckpt_rollback.decl.h"
 #include "LBManager.h"
+#include <algorithm>
 #include <cstdlib>
 #include <map>
 #include <string>
@@ -64,7 +90,8 @@ CProxy_Tally tallyProxy;
 CProxy_Worker workerProxy;
 int numElements;
 int lbMode;      // 0: no load balancing; 1: -lb; 2: -lbfirst; 3: -meta
-int changeMode;  // 0: none; 1: -insert; 2: -delete; 3: -bind
+int changeMode;  // 0: none; 1: -insert; 2: -delete; 3: -bind; 4: -destroybound; 5: -destroyafter
+bool destroyArray;  // -destroyarray: destroy a whole array before the checkpoint
 int numRollbacks;  // -rollbacks N: roll back to the same checkpoint N times (default 1)
 bool emptyLast;    // -emptype: no element on the last PE
 std::vector<int> roBig;
@@ -95,6 +122,7 @@ static bool atSyncStep(int step)
 
 class Main : public CBase_Main {
   CProxy_Worker workers;
+  CProxy_Buddy spare;  // -destroyarray, -destroybound, -destroyafter
   int stepRuns[kMaxStep + 1] = {0};
   int lastStepDone = 0;
   int callbacks = 0;
@@ -108,6 +136,7 @@ class Main : public CBase_Main {
     changeMode = 0;
     numRollbacks = 1;
     emptyLast = false;
+    destroyArray = false;
     roBig.resize(kRoBigLen);
     for (size_t i = 0; i < kRoBigLen; i++) roBig[i] = roBigValue(i);
     for (int i = 1; i < m->argc; i++) {
@@ -118,11 +147,22 @@ class Main : public CBase_Main {
       if (std::string(m->argv[i]) == "-insert") changeMode = 1;
       if (std::string(m->argv[i]) == "-delete") changeMode = 2;
       if (std::string(m->argv[i]) == "-bind") changeMode = 3;
+      if (std::string(m->argv[i]) == "-destroybound") changeMode = 4;
+      if (std::string(m->argv[i]) == "-destroyafter") changeMode = 5;
+      if (std::string(m->argv[i]) == "-destroyarray") destroyArray = true;
       if (std::string(m->argv[i]) == "-rollbacks" && i + 1 < m->argc) numRollbacks = atoi(m->argv[++i]);
     }
     delete m;
     mainProxy = thisProxy;
     tallyProxy = CProxy_Tally::ckNew();
+    // before the workers, so its NULL group table entries precede theirs
+    if (destroyArray) {
+      spare = CProxy_Buddy::ckNew();
+      for (int i = 0; i < numElements; i++)
+        spare[i].insert(CkNumPes() == 1 ? 0 : std::min(i / 3, CkNumPes() - 2));
+      spare.doneInserting();
+    }
+    if (changeMode == 5) spare = CProxy_Buddy::ckNew(1);  // element 0, on PE 0
     CkArrayOptions opts(numElements);
     if (changeMode == 1) opts.setBounds(numElements + 1);  // room for the inserted element
     if (emptyLast && CkNumPes() > 1 && changeMode == 0) {
@@ -133,6 +173,11 @@ class Main : public CBase_Main {
       workers = CProxy_Worker::ckNew(opts);
     }
     workerProxy = workers;
+    if (changeMode == 4) {
+      CkArrayOptions bopts(numElements);
+      bopts.bindTo(workers);
+      spare = CProxy_Buddy::ckNew(bopts);
+    }
     if (lbMode == 3) CcdCallFnAfter(watchdog, this, 60000);
     workers.doStep(1);
   }
@@ -156,8 +201,13 @@ class Main : public CBase_Main {
     lastStepDone = step;
     if (step == kCheckpointStep && !checkpointed) {
       checkpointed = true;
-      CkCallback cb(CkIndex_Main::afterCheckpoint(), thisProxy);
-      CkStartMemCheckpoint(cb);
+      if (destroyArray) {
+        CkPrintf("memckpt_rollback: destroying a whole array, then checkpointing\n");
+        CProxy_CkArray(spare.ckGetArrayID()).ckDestroy();
+        CkStartQD(CkCallback(CkIndex_Main::startCheckpoint(), thisProxy));
+        return;
+      }
+      startCheckpoint();
       return;
     }
     if (step == kCheckpointStep + 1 && changeMode != 0) {
@@ -167,11 +217,15 @@ class Main : public CBase_Main {
       } else if (changeMode == 2) {
         CkPrintf("memckpt_rollback: deleting element %d, then rolling back\n", numElements - 1);
         workers[numElements - 1].ckDestroy();
-      } else {
+      } else if (changeMode == 3) {
         CkPrintf("memckpt_rollback: creating an array bound to the workers, then rolling back\n");
         CkArrayOptions bopts(numElements);
         bopts.bindTo(workers);
         CProxy_Buddy::ckNew(bopts);
+      } else {
+        CkPrintf("memckpt_rollback: destroying the %s array whole, then rolling back\n",
+                 changeMode == 4 ? "bound" : "one-element");
+        CProxy_CkArray(spare.ckGetArrayID()).ckDestroy();
       }
       CkRollbackMemCheckpoint();  // waits for quiescence, so the change is done
       return;
@@ -204,6 +258,13 @@ class Main : public CBase_Main {
               numRollbacks + 1);
     // every location update from the migrations has landed once nothing is in flight
     CkStartQD(CkCallback(CkIndex_Main::checkHomes(), thisProxy));
+  }
+
+  void startCheckpoint() {
+    if (destroyArray && spare.ckLocalBranch() != nullptr)
+      CkAbort("memckpt_rollback: the destroyed array still has a branch on PE %d", CkMyPe());
+    CkCallback cb(CkIndex_Main::afterCheckpoint(), thisProxy);
+    CkStartMemCheckpoint(cb);
   }
 
   void checkHomes() {
@@ -404,7 +465,8 @@ class Worker : public CBase_Worker {
   }
 };
 
-// -bind: an array bound to the workers, created after the checkpoint
+// -bind: an array bound to the workers, created after the checkpoint;
+// -destroyarray: an array of its own, destroyed before the checkpoint
 class Buddy : public CBase_Buddy {
   int value = 0;
 

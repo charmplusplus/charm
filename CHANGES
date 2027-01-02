@@ -1,6 +1,36 @@
 This file describes the most significant changes. For more detail, use
 'git log' on a clone of the charm repository.
 ================================================================================
+What's new after Charm++ 9.0 (unreleased)
+================================================================================
+
+Changes on the 'recharm' branch for the release after 9.0.
+
+- Incompatible: every load-balancing step resumes all PEs together, in
+  every mode (AtSync, CkStartLB, +LBPeriod) and with every balancer,
+  including TreeLB steps that balance within a subtree (#4609). Through
+  9.0 each PE resumed once its own incoming migrations had landed,
+  unless +LBSyncResume was given. A program in which one element
+  starts the next step after its ResumeFromSync, or that has migratable
+  elements that do not use AtSync, no longer sees an element in the
+  middle of a move. The cost, per balancing step: one global reduction
+  and broadcast; every PE waits for the slowest PE's migrations;
+  DistributedLB and DiffusionLB have each moved element acknowledged to
+  its source (the move ledger); and TreeLB's subtree steps synchronize
+  globally. A move the step counts must now be able to leave without any
+  ResumeFromSync running: an element that calls ReadyMigrate(false)
+  after its AtSync returns, and opens the window again only from a
+  ResumeFromSync, keeps the step from finishing. +LBSyncResume is
+  accepted and does nothing. +LBNoSyncResume gives per-PE resume back.
+  It is unsupported for programs with a single AtSync trigger or with
+  migratable elements that do not use AtSync: the program must be
+  correct when elements on one PE run after ResumeFromSync while
+  elements on other PEs are still stopped or in transit. It aborts if
+  combined with +LBAsync, CkLBSetAsync(true), or persistent regions and
+  counters, and on a restart from a checkpoint taken in asynchronous
+  mode.
+
+================================================================================
 What's new in Charm++ 9.0.0-beta2
 ================================================================================
 
@@ -41,7 +71,8 @@ Since beta1:
   (#4312). The charm4py 1.x Ext API is removed and CMK_CHARM4PY is
   renamed CMK_LIBCHARM_SHARED (#4248). CK_PE_ALL and CK_PE_ALL_BUT_ME
   are removed (#4502). set_avail_vector is called on PE 0 only (#4449).
-  The restart-based shrink/expand code is removed (#4419).
+  The restart-based shrink/expand code is removed (#4419). The unused
+  macro CK_RUNTIME_API and its class SystemLoad are removed (#4728).
 
 - Incompatible: a run that asks for CPU binding (+setcpuaffinity,
   +pemap) on a build without hwloc aborts at startup instead of running
@@ -53,6 +84,11 @@ Since beta1:
   ckCopyDelegateData are removed; sizeof(CProxy) changed. A CkMulticast
   section's root stays on the PE where the section was delegated, and
   resetSection does nothing.
+
+- Incompatible (#4717): applications and libraries built with an earlier
+  9.0 pre-release must be compiled again, in every build of Charm++, not
+  only relinked: classes they derive from have new virtual functions.
+  Every build now takes the options +coordinator and +newcomer.
 
 - Rule (#4562): after an array's initial population, only
   elements of the same array insert new elements, and a new element
@@ -102,11 +138,20 @@ Since beta1:
   program inside an MPI job (#4335). The code given to CkExit reaches
   every process, and CharmLibExit returns it (#4333).
 
-- New, experimental: the no-op rescale, the first part of a
-  shrink/expand without restarting processes: --enable-shrinkexpand,
-  +rescalable, CkRescaleOrderPoint, CkRescaleRequest, and a CCS handler
-  of that name for requests from outside the job (#4458, #4482, #4491,
-  #4510; reconverse #371, #376, #382).
+- New, experimental: shrink/expand without restarting processes:
+  --enable-shrinkexpand, +rescalable, CkRescaleOrderPoint,
+  CkRescaleRequest, and a CCS handler of that name for requests from
+  outside the job (#4458, #4482, #4491, #4510; reconverse #371, #376,
+  #382). A request can remove PEs, and add processes started later with
+  +newcomer, which register with charm_coordinator (+coordinator
+  host:port; reconverse #368, #370). Not in a program that has made
+  sections (CkMulticast, CkDyn). In every build the runtime now takes the
+  options +coordinator and +newcomer: a program that uses one of these
+  names for an option of its own stops at startup.
+  Builds with --enable-shrinkexpand fetch LCI from charmplusplus/lci, a
+  fork with functions that LCI's own repository does not have yet and
+  that LCI's maintainers have not reviewed; every other build keeps
+  LCI's.
 
 - New: Windows on ARM64, the target reconverse-win-arm8 (#4554,
   reconverse #403). sshrun, a launcher for machines reached by ssh with
@@ -162,17 +207,71 @@ Since beta1:
   after its step's arrivals have landed (#4566). After a restart from a
   disk checkpoint, DistributedLB and DiffusionLB start from the state
   their constructors set; before, the first step after +restart could
-  hang, and +LBDebug named the balancer "Unknown" (fixes #4565).
+  hang, and +LBDebug named the balancer "Unknown" (fixes #4565). Under
+  +LBTestPESpeed, TreeLB's GreedyRefine and Refine strategies
+  (GreedyRefineLB, RefineLB) compare an object's load with PE loads in
+  seconds; they compared the load scaled by the measured speed, so
+  GreedyRefine kept no object on its PE and Refine moved none. On a
+  4-level TreeLB tree (the default on 128 or more physical nodes), the
+  root's transfer between process groups is now a 64-bit integer: under
+  +LBTestPESpeed it overflowed, so the step hung on x86-64. A transfer
+  that rounds to 0 is no longer sent; with four or more groups and very
+  small loads, its empty token set could end a group's count before the
+  group's decision arrived, and the step hung. The test option
+  +LBTestPESpeedValue gives every PE a fixed speed (#4675).
   An element with usesAutoMeasure = false is timed like
   any other; balancers no longer count its time twice, as PE background
-  and as its set load (#4563).
+  and as its set load (#4563). With PEs that resume each on their own
+  (no +LBSyncResume), an element handed a step back on one PE, then
+  moved to a PE still in that step (a balancer's move held past
+  ResumeFromSync by ReadyMigrate(false), TCharm's async_migrate, or
+  migrateMe), that joined the next step there before that PE's resume,
+  was resumed by that resume too and ran one iteration ahead; it is now
+  resumed once, at the end of the step it joined. An element inserted
+  from another element's ResumeFromSync on the same PE no longer
+  receives a ResumeFromSync before its first AtSync (#4652; test:
+  load_balancing/resume_once). The last array of a location manager
+  (an array with no bound arrays left), destroyed on a PE during a
+  load-balancing step there or before its doneInserting() reached the
+  PE, no longer leaves that PE's AtSync barrier off, which hung every
+  later step (test: load_balancing/array_destroy). Under a balancer
+  that holds no registration through a step (TreeLB, HybridBaseLB), a
+  PE that lost its last such registration during a step, by that
+  destruction or by an array created bound to its arrays, fires the
+  next step after its resume when that step's kick reached it, or an
+  element joined it there, during the step; before, it never fired
+  it, and the step hung (test: load_balancing/resume_recheck). An
+  element migrated or destroyed directly while its own ResumeFromSync
+  runs (ckMigrate, ckEmigrate, ckDestroy, or Charm.jl's migrate and
+  Charm.finish in Charm.resume) aborts with a message that names
+  thisProxy[thisIndex].ckDestroy() and ckDestroyLater(), messages, as
+  the way to delete it there; before, the barrier's resume of the PE's
+  other elements could read freed memory and crash (test:
+  load_balancing/resume_direct_move).
+
+- New rule: a pup method or a migration constructor must not create a
+  chare, group, nodegroup, chare array or array element; the program
+  aborts at the creation and names the class (#4734). Create the object
+  in an entry method or in ckJustMigrated. A group, nodegroup or chare
+  array must not be created while a restart from disk restores objects,
+  also not in ckJustMigrated: create it in the restart callback. A mainchare's migration constructor may still create
+  singleton chares, as ChaNGa's does.
 
 - Fixed, checkpoint: PEs that write later keep the directory name
   (#4324); a disk checkpoint waits for a zero-copy migration's gets
   (#4351); a message to a mainchare or singleton chare that a restart
   did not restore aborts with a message (#4475); a restart no longer
   crashes when a mainchare's migration constructor creates a singleton
-  chare, as ChaNGa's does (#4593).
+  chare, as ChaNGa's does (#4593); a group or nodegroup created after a
+  restart on a PE other than 0 no longer takes the id, and the place, of
+  one created there before the checkpoint (#4734). With the syncft build
+  option, an in-memory checkpoint or rollback after a whole array was
+  destroyed no longer crashes, and a rollback after a bound array was
+  destroyed whole is refused as a deletion, as other deletions are (it
+  crashed); each refusal of a rollback names its remedy, a new in-memory
+  checkpoint after the change. A disk checkpoint after a group without a
+  migration constructor was deleted on every PE, as CkIO deletes one
+  when a read session is closed, no longer aborts.
 
 - Fixed, arrays and groups: reductions after out-of-order inactive
   messages and after insertion (#4476, #4479); a multicast tree freed
@@ -209,6 +308,29 @@ Since beta1:
   known location (#4309); pup_buffer with an empty buffer, and a
   duplicate device ack (#4540).
 
+- Fixed, zero-copy pup (#4687): an array element that migrates with
+  pup_buffer data to a PE of another process is complete there only once
+  that PE's zero-copy gets have landed. Destroying the whole array in
+  that time crashed, or aborted with the regions' message ([combo M4])
+  for an owner of regions; it now aborts with a message that names the
+  remedy (destroy the array after the step's ResumeFromSync, or at
+  quiescence). Migrating the element again in that time (a periodic or
+  joined-ahead load balancing step, ckMigrate by a direct call, or a
+  migration before the ResumeFromSync of the step that migrated it) packed
+  unfilled buffers or lost that ResumeFromSync; it now aborts likewise,
+  as does deleting the element by a direct call (an [inline] or [local]
+  entry method, ckLocal(), an inline callback, TRAM's local delivery).
+  Inserting an element of a bound array at that index on that PE in
+  that time, also by a [createhere] or [createhome] message that creates
+  it, aborts too ([combo M95]). Every bound element whose
+  ResumeFromSync came in that time gets it; only one per index did
+  before. Quiescence is no longer detected between the gets and the
+  element's arrival. AMPI: a one-sided call (put, get, accumulate,
+  get-accumulate, compare-and-swap) to a rank on the same PE that is
+  still arriving goes by message instead of reading the rank, and under
+  -pieglobals the lookup of a user-defined reduction operator skips such
+  ranks.
+
 - Fixed, regions: after the origins' array was destroyed and the owner
   migrated at a load-balancing step, destroying a counter before its
   region read freed memory and aborted; a region is now paired with its
@@ -226,6 +348,26 @@ Since beta1:
   Under +gpumap none, HAPI uses the device the program selected on each
   PE for completion flags, not device 0; a callback whose event cannot
   be recorded aborts instead of running before its work ends (#4559).
+  Under +gpumap block, a process with two or more devices drives that
+  many distinct devices (with 2 processes on a host with 4 GPUs, each
+  drove one), and each device of a process has one representative PE
+  (the first device had them all, so the others got no +gpushm
+  communication buffer). Each device's representative enables peer
+  access to the other devices of its process, not to devices numbered
+  by their local index. +gpushm aborts
+  when a process drives two or more devices on a host that runs two or
+  more processes [combo M130] (a receiver on its second device could
+  not record the sender's IPC event); run one process per device, or
+  leave out +gpushm. The +gpushm
+  and CkChannel segments are named per launch (Slurm job and step,
+  PMIx namespace, lcrun directory), so jobs and launches on one host no
+  longer share them; a +gpushm process that cannot open its host's
+  segment, or finds another size, aborts with the name instead of
+  waiting for ever. +gpumap block and +gpushm abort when hosts run
+  different numbers of processes, which gave device numbers and
+  segment offsets past the end. The device, representative, slice
+  and peer fixes and the per-job segment name come from Aditya
+  Bhosale's branch rate-aware-gpu-lb.
 
 - Fixed, SDAG: a message buffered for a when keeps its three
   references when the element migrates. Before, the when body's delete
@@ -1346,9 +1488,10 @@ Checkpoint and fault tolerance:
   0 after startup, asks for a rescale that is carried out at the end of
   a CentralLB step. Only the no-op rescale is accepted. A request is
   refused with a message for a run that cannot rescale, an in-memory
-  checkpoint build, +MetaLB, +LBAsync, +LBPeriod, a balancer that is not
-  a CentralLB, or live regions, counters, targets or device channels
-  (#4491, reconverse #387).
+  checkpoint build, +MetaLB, +LBAsync, +LBPeriod, or a balancer that is
+  not a CentralLB. A step that finds live regions, counters, targets,
+  device channels or persistent channels postpones it (#4491, reconverse
+  #387).
 
 - Since 9.0.0-beta1: a program started with ++server takes rescale
   requests from a client outside the job through the CCS handler
@@ -1657,6 +1800,11 @@ Removed:
   element proxy with a negative index now aborts; to reach every
   branch, call the entry method on the group (nodegroup) proxy
   (#4502). CK_PE_ANY remains, as the default PE of chare creation.
+
+- The macro CK_RUNTIME_API and its class SystemLoad (LBManager.h),
+  which nothing used. Since 2021 its constructor no longer recorded the
+  running element, and its destructor read an uninitialized pointer
+  (#4728).
 
 Known gaps in the beta:
 

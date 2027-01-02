@@ -3,3 +3,9 @@ log/
 ref.chk
 ckpt_plain_main
 ckpt_singleton
+ckpt_ckio
+ckpt_groupid
+create_in_pup
+ckpt_ckloop
+ckio.log/
+ckpt_ckio.dat

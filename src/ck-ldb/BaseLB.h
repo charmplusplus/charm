@@ -188,6 +188,11 @@ public:
   virtual int  useMem()  { return 0; }
   virtual void pup(PUP::er &p);
   virtual void flushStates();
+  // The number of PEs changed between two steps (doc/internals/rescale.md):
+  // forget what is sized by it.
+  virtual void rescaleReset() {}
+  // This PE joined while the others wait at the end of a step.
+  virtual void rescaleJoined() {}
 //  virtual void AtSync(void) {  CmiAbort("AtSync not implemented"); } // Everything is at the PE barrier
   virtual void InvokeLB(void) { CmiAbort("InvokeLB not implemented"); }
   virtual void Migrated(int waitBarrier=1) { CmiAbort("Migrated not implemented"); }
@@ -203,6 +208,9 @@ public:
     thisProxy[toPe].MissMigrate(waitBarrier);
   }
   void MissMigrate(int waitBarrier) { Migrated(waitBarrier); }
+  // Arrivals this PE still waits for before its share of the step ends, for
+  // the stall report (LBManager::arrivalWaitBegin).
+  virtual int outstandingArrivals() const { return 0; }
 
   CkGroupID getGroupID() {return thisgroup;}
 };
@@ -263,8 +271,8 @@ public:
   int lb_batch;
   int lb_nbatches;
   int lb_batch_pe;
-  bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
   int rescale_seq;   // the rescale request the step carries, or 0 (LBManager::setStepRescale)
+  int rescale_kind = 0;  // LBManager::rescaleKindForStep
   // The decision's availability vector has CkNumPes() entries, or none when it
   // equals the previous decision's.
   int avail_len;
@@ -282,7 +290,6 @@ public:
     lb_batch = 0;
     lb_nbatches = 1;
     lb_batch_pe = 0;
-    sync_resume = false;
     rescale_seq = 0;
     avail_len = 0;
   }
@@ -310,12 +317,12 @@ public:
   int lb_batch;
   int lb_nbatches;
   int lb_batch_pe;
-  bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
   int rescale_seq;   // the rescale request the step carries, or 0 (LBManager::setStepRescale)
+  int rescale_kind = 0;  // LBManager::rescaleKindForStep
 
 public:
   LBMigrateMsg(): level(0), n_moves(0), lb_batch(0), lb_nbatches(1),
-                  lb_batch_pe(0), sync_resume(false), rescale_seq(0) {}
+                  lb_batch_pe(0), rescale_seq(0) {}
   void pup(PUP::er &p) {
     int i;
     p | level;

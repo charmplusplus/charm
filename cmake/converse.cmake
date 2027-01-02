@@ -59,7 +59,15 @@ if(GIT AND EXISTS ${CMAKE_SOURCE_DIR}/.git)
              )
   endif()
 else()
+  # A release archive has no .git; package-tarball.sh records the version in
+  # charm-version.txt at the top of the tree.
   set(CHARM_VERSION_GIT "v${CHARM_VERSION}")
+  if(EXISTS ${CMAKE_SOURCE_DIR}/charm-version.txt)
+    file(STRINGS ${CMAKE_SOURCE_DIR}/charm-version.txt charm_archive_version LIMIT_COUNT 1)
+    if(charm_archive_version)
+      set(CHARM_VERSION_GIT "${charm_archive_version}")
+    endif()
+  endif()
 endif()
 
 file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/include/commitid.C CONTENT
