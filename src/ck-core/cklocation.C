@@ -2947,26 +2947,38 @@ static void printHeldRecord(CkLocRec* rec, double waited)
         CkPostHoldEntries(rec, entries, sizeof(entries)) > 0)
       len += snprintf(kinds + len, sizeof(kinds) - len, " to entry %s", entries);
   }
-  const bool post = rec->holdKinds & (unsigned char)CkMigrationHoldKind::PostTransfer;
-  bool chanSync = false;
+  bool post = rec->holdKinds & (unsigned char)CkMigrationHoldKind::PostTransfer;
+  bool chanSync = false, quiet = false;
 #if CMK_LBDB_ON
+  // At a quiet step the hold is something still outstanding at CkStartQuietStep
+  // (cell M147: a lookup a receiver keeps until its reopen), and the AtSync
+  // remedies below do not apply.
+  const LBManager* lbm = LBManager::Object();
+  quiet = lbm != nullptr && lbm->quietStepInFlight();
   // A balancer's move the step waits for, under synchronized resume: no receiver
   // runs ResumeFromSync before it lands. The step waits for a move in a
   // DistBaseLB move ledger, and for any move but one of an element that joined
   // with AtSync(0) under CentralLB (TreeLB refuses those).
-  chanSync = (rec->holdKinds & (unsigned char)CkMigrationHoldKind::DeviceChannel) &&
+  chanSync = !quiet && (rec->holdKinds & (unsigned char)CkMigrationHoldKind::DeviceChannel) &&
              rec->lbOrderedTo >= 0 && (rec->lbLedgerStep >= 0 || !rec->lbOrderedAsync) &&
              _lb_args.syncResume();
+  if (quiet) post = false;
 #endif
   CkPrintf("[%d] Warning: the migration of %s to PE %d has waited %.0f s for %d migration hold%s (%s); it "
-           "proceeds when they are released%s%s\n",
+           "proceeds when they are released%s%s%s\n",
            CkMyPe(), describeHeldRecord(rec, who, sizeof(who)), rec->pendingMigrateTo, waited,
            rec->migrationHolds, rec->migrationHolds == 1 ? "" : "s", kinds[0] ? kinds : "unknown",
            post ? ". Pause zero-copy messages to an element before its AtSync() or migrateMe()" : "",
            chanSync ? ". No PE resumes this step until the move lands, so a receiver that releases "
                       "the channel only in ResumeFromSync() never does; release before AtSync(), or "
                       "run with +LBNoSyncResume"
-                    : "");
+                    : "",
+           quiet ? ". No PE resumes this quiet step until the migration lands: call CkStartQuietStep only "
+                   "once nothing is outstanding (every put landed and released, every attach answered, "
+                   "every region write landed); at a quiet step a receiver that other elements may attach "
+                   "or put to reopens in its pup. +LBNoSyncResume is refused with quiet steps (M140 "
+                   "quietNoSyncResume)"
+                 : "");
 }
 
 // The waits due a line: first after the warning's time, then every
