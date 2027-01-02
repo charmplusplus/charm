@@ -116,9 +116,13 @@
  * A quiet step (CkStartQuietStep) counts as such a step for every element,
  * whether or not it uses AtSync: its migrations follow the rules above, and an
  * owner that migrated at it may destroy and be deleted again from the step's
- * done callback on. From the call until done, no object writes, reads,
- * signals, destroys or makes a region or counter (error-checking builds
- * abort on a PE whose quiet step is in flight).
+ * done callback on. The program calls it once every write, signal and get has
+ * landed, every counter's round has fired and each put's and get's done
+ * callback has run. From the call until done, no object writes, reads,
+ * signals, destroys or makes a region or counter. Error-checking builds abort
+ * such a call on a PE whose quiet step is in flight, and under
+ * +region_messages a put, signal or get request by message that reaches its
+ * owner during the step.
  *
  * Under +region_messages the targets of an array element's host regions and
  * counters go as messages to the owner element (the manual's "Message Mode";

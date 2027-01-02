@@ -201,9 +201,10 @@ void CkStartQuietStep(const CkCallback& done)
     CkAbort("CkStartQuietStep: called on PE %d before the runtime started\n", CkMyPe());
   // PE 0 stays in every rescale with its number (P25), so done needs no renumbering.
   if (done.rescalePe() != 0)
-    CkAbort("CkStartQuietStep: called on PE %d with a done callback that does not run on PE 0: "
-            "give done an entry method of the main chare or of a group element on PE 0, or a C "
-            "function callback made on PE 0, and broadcast from there\n",
+    CkAbort("CkStartQuietStep: called on PE %d with a done callback that does not run on PE 0 "
+            "(the callback must name PE 0, or node 0 for a nodegroup): give done an entry method of "
+            "the main chare or of a group element on PE 0, or a C function callback made on PE 0, "
+            "and broadcast from there\n",
             CkMyPe());
   if (b->stepInFlight())
     CkAbort("CkStartQuietStep: called on PE %d while a load balancing step is in flight there. Make "

@@ -4068,7 +4068,8 @@ The detailed APIs of these two methods are described as follows:
    and then the callback (``done``) runs once, after every PE has left the
    step. ``done`` runs on PE 0, which stays in every rescale: an entry
    method of the main chare or of a group element on PE 0, or a C function
-   callback made on PE 0. The call aborts for any other callback; a program
+   callback made on PE 0. The call checks the PE the callback names and
+   aborts unless it is PE 0 (node 0 for a nodegroup's callback); a program
    that wants ``done`` at its array broadcasts from there.
    Elements set ``usesAtSync`` to false, do not call ``AtSync``, and are
    not resumed (no ``ResumeFromSync``); ``ckAboutToMigrate``, ``pup`` and
@@ -4082,8 +4083,8 @@ The detailed APIs of these two methods are described as follows:
    ``AtSync`` does at an ``AtSync`` step. A build
    with error checking aborts a message delivered to a migratable array
    element during the step; calls that bypass the array's delivery path
-   (``[inline]`` and ``[local]`` entry methods, TRAM's local delivery) are
-   not checked.
+   (``[inline]`` and ``[local]`` entry methods, TRAM's local delivery, C++
+   calls on an element through ``ckLocal()``) are not checked.
 
    A balancer must be loaded (``+balancer``). A pending rescale request is
    carried out at a quiet step. Refused, each with an abort that names its

@@ -156,6 +156,13 @@ struct CkChannelEvent {
 // call starts the same teardown, with no callback. A sender learns of the
 // destroy from that closing, or from the answer to its next attach; a put
 // after it aborts.
+//
+// At a quiet step (CkStartQuietStep, the manual's "Quiet steps") channels stay
+// open and receivers migrate as above; the program calls it once every put has
+// landed, been released and had its done callback run, and makes no channel
+// call until done (error-checking builds abort put, attach, release, destroy,
+// the constructor and an owner's destructor; reopen and arriving in the
+// receiver's pup are part of the migration).
 class CkChannel;
 // Sender side: write bytes of src into the channel's buffer.
 CkDeviceStatus CkPut(CkChannel& ch, const void* src, size_t bytes, const CkPutOpts& opts = CkPutOpts());
