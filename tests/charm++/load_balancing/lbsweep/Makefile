@@ -478,7 +478,10 @@ endif
 	# Two balancers in turn: the deciding PE follows the vector across them.
 	$(call deciders,-expect improve -steps 4 -nonmig 0 -leave 1 +LBCentPE 1 +balancer GreedyCentralLB +balancer GreedyRefineCentralLB +LBLoop,1 1 0 0)
 	rm -f lbdump.* lbsim.out
-	$(call run, ./lbsweep +p4 -expect improve -tol 1.5 +balancer MetisLB +LBDump 1 +LBDumpSteps 1 +LBDumpFile lbdump)
+	# The dump holds the communication graph whichever balancer writes it.
+	$(call run, ./lbsweep +p4 -expect improve -tol 1.5 +balancer GreedyCentralLB +LBDump 1 +LBDumpSteps 1 +LBDumpFile lbdump) > lbsim.out 2>&1 || { cat lbsim.out; exit 1; }
+	cat lbsim.out
+	! grep "instrumentation for communication is off" lbsim.out
 	test -s lbdump.1
 	$(call run, ./lbsweep +p4 -expect improve -tol 1.5 +balancer MetisLB +LBSim 1 +LBSimSteps 1 +LBDumpFile lbdump) > lbsim.out 2>&1 || { cat lbsim.out; exit 1; }
 	cat lbsim.out

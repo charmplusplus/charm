@@ -4164,12 +4164,14 @@ Below are the descriptions about the compiler and runtime options:
        used Charm++ built-in load balancers. This set includes the
        following commonly used load balancers: *TreeLB (usable with
        Greedy, GreedyRefine, RefineA, RefineB, Dummy, Random, and
-       Rotate), DistributedLB and DiffusionLB*.
+       Rotate), GreedyCentralLB, GreedyRefineCentralLB,
+       GreedyRefineCentralGPULB, MetisLB, RecBipartLB, DistributedLB
+       and DiffusionLB*.
 
    - | *-module EveryLB*
      | links a special module EveryLB which includes all Charm++ load
-       balancers built by default. This set includes everything
-       specified in CommonLBs plus *MetisLB and RecBipartLB*.
+       balancers built by default: at present the same set as
+       CommonLBs.
 
    - | *-balancer MetisLB*
      | links the given load balancer *and activates* it for use at
@@ -4312,10 +4314,15 @@ Below are the descriptions about the compiler and runtime options:
       | This option turns off load balancing instrumentation of both CPU
         and communication usage at startup time.
 
-   -  | *+LBCommOff*
-      | This option turns off load balancing instrumentation of
-        communication at startup time. The instrument of CPU usage is
-        left on.
+   -  | *+LBCommOn*
+      | This option turns on the recording of communication between
+        objects, which costs a little on every send to an array element.
+        It is off by default. The balancers that use the communication
+        graph turn it on themselves: MetisLB, RecBipartLB and, with
+        several processes, DiffusionLB; so do *+LBDump*,
+        *+LBPrintSummary* and *+MetaLBModelDir*. Give this option for a balancer of your own
+        that reads the graph and does not call ``LBTurnCommOn()`` in its
+        constructors.
 
 .. _seedlb:
 
@@ -14053,7 +14060,9 @@ Figure :numref:`fig:ckgraph` explains the two data structures
 available to the strategy: ProcArray and ObjGraph. Using them, the
 strategy should assign objects to new processors where it wants to be
 migrated through the setNewPe() method. ``src/ck-ldb/GreedyLB.C`` can be
-referred.
+referred. If the strategy reads the communication graph, call
+``LBTurnCommOn()`` in both constructors of the balancer: recording is off
+by default (see ``+LBCommOn``).
 
 .. figure:: fig/ckgraph.png
    :name: fig:ckgraph
