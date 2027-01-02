@@ -12984,7 +12984,10 @@ Charm++ runs on every MPI rank of the job, with Charm++ process *i* on
 MPI: ``CharmLibInit`` starts Charm++'s network layer (LCI) through LCI's
 own TCP bootstrap, with MPI rank 0 as the rendezvous point, so the
 launcher's PMI service is left to MPI. Setting ``LCT_PMI_BACKEND``
-selects a different LCI bootstrap backend instead. An example program to demonstrate the interoperation is available in
+selects a different LCI bootstrap backend instead. Leave
+``LCT_PMI_BACKEND`` unset for MPI interop: with a backend that numbers
+the processes differently from MPI, library mode may run the program's
+Charm++ part on every rank before the job aborts. An example program to demonstrate the interoperation is available in
 ``examples/charm++/mpi-coexist``. In the following text, we will refer to
 this example program for the ease of understanding.
 
