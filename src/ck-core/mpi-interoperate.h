@@ -161,8 +161,6 @@ static inline void CharmInteropBootstrap(MPI_Comm userComm, const char *who,
   MPI_Comm_rank(local, &local_rank);
   MPI_Comm_size(local, &local_size);
   MPI_Comm_free(&local);
-  // Before CharmInteropSetTcpBootstrap, which records a user-set
-  // LCT_PMI_BACKEND for the check's message.
   CharmInteropExpectNumbering(who, rank, size);
   // Before Charm++ starts, so that an abort during startup ends the job too.
   CmiSetAbortHook(CharmInteropAbortHook);

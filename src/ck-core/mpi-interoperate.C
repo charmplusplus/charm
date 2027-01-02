@@ -195,7 +195,8 @@ static bool _interopMasterFdEnv = false;
 // names the caller; nullptr outside MPI interop.
 static const char *_interopWho = nullptr;
 static int _interopRank = -1, _interopSize = 0;
-// The LCT_PMI_BACKEND the user had set, if LCI uses it ("" if none).
+// The LCT_PMI_BACKEND the user had set, as CharmInteropSetTcpBootstrap recorded
+// it; "" if unset, or if that function was not called (LCW backend).
 static char _interopUserPmi[32] = "";
 // Main mode (CharmMpiMain): whether MPI provides less than MPI_THREAD_SERIALIZED.
 static bool _mpiMainBelowSerialized = false;
@@ -281,16 +282,16 @@ int CharmInteropPickRendezvous(char *host, int hostlen) {
 // client and no MPI in LCI: the caller supplies rank, size and the rendezvous
 // endpoint (rank 0 listens there, on the socket CharmInteropPickRendezvous
 // left open, if any, passed in LCT_MASTER_FD). An LCT_PMI_BACKEND set by the
-// user is left alone and recorded for _interopCheckStart's message, and the
-// socket is closed.
+// user is left alone, and the socket is closed. Records the user's value, or
+// "" if the variable is unset, for _interopCheckStart's message.
 void CharmInteropSetTcpBootstrap(int rank, int size, int local_rank,
                                  int local_size, const char *host, int port) {
 #if defined(_WIN32)
   CmiAbort("MPI interop is not supported on Windows");
 #else
   const char *userPmi = getenv("LCT_PMI_BACKEND");
-  if (userPmi)
-    snprintf(_interopUserPmi, sizeof(_interopUserPmi), "%s", userPmi);
+  snprintf(_interopUserPmi, sizeof(_interopUserPmi), "%s",
+           userPmi ? userPmi : "");
   if (userPmi || rank != 0) _interopClearRendezvous();
   if (!userPmi) {
     char buf[32];
@@ -323,13 +324,11 @@ void CharmLibInitWorldTcp(int rank, int size, int local_rank, int local_size,
 }
 
 // MPI interop: Charm++ process i must be rank i of size ranks; who, a string
-// literal, names the caller. Clears the LCT_PMI_BACKEND recorded by
-// CharmInteropSetTcpBootstrap, which the LCI start calls after this.
+// literal, names the caller.
 void CharmInteropExpectNumbering(const char *who, int rank, int size) {
   _interopWho = who;
   _interopRank = rank;
   _interopSize = size;
-  _interopUserPmi[0] = '\0';
 }
 
 // Starts Charm++ as an ordinary run, in a process whose MPI thread level is at
