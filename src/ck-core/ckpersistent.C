@@ -1488,8 +1488,8 @@ void dispatch(CkPersistentObj* po, const CtlHdr* h) {
 void handleUpdateAck(const CtlHdr* h);
 void handleCountReply(const CtlHdr* h, const CkTargetCount* counts);
 
-void releaseRegion(CkRegionImpl* r);
-void releaseCounter(CkCounterImpl* c);
+void releaseRegion(CkRegionImpl* r, bool forwarded = false);
+void releaseCounter(CkCounterImpl* c, bool forwarded = false);
 void checkLiveRegion(const CkRegionImpl* r, bool restored, const char* call);
 void checkLiveCounter(const CkCounterImpl* c, bool restored, const char* call);
 
@@ -1504,8 +1504,8 @@ void ctlHandler(void* msg) {
     case OpUpdateAck: handleUpdateAck(h); break;
     case OpCountReply: handleCountReply(h, counts); break;
     case OpRelease:
-      if (h->aux == 1) releaseRegion((CkRegionImpl*)(uintptr_t)h->token);
-      else releaseCounter((CkCounterImpl*)(uintptr_t)h->token);
+      if (h->aux == 1) releaseRegion((CkRegionImpl*)(uintptr_t)h->token, true);
+      else releaseCounter((CkCounterImpl*)(uintptr_t)h->token, true);
       break;
     case OpDestroy: {
       CkCallback cb;
@@ -2280,19 +2280,23 @@ void forwardRelease(int ownerPe, void* impl, int what) {
 }
 
 // A CkCounter or CkRegion handle goes: a live object starts its teardown with
-// no callback, on the owner's PE, and is freed once destroyed.
-void releaseCounter(CkCounterImpl* c) {
+// no callback, on the owner's PE, and is freed once destroyed. The program's
+// release is checked for a quiet step on its own PE, before a nodegroup's
+// release is forwarded; the forwarded one (ctlHandler) is not, as a forwarded
+// destroy is not.
+void releaseCounter(CkCounterImpl* c, bool forwarded) {
   if (c == nullptr || g_exited.load(std::memory_order_relaxed)) return;
   if (c->state == CkPersistentState::Moved) {  // the copy a migration left behind
     deleteCounterImpl(c);
     return;
   }
+  if (!forwarded && c->state == CkPersistentState::Live && !c->destroySent)
+    checkNotQuiet("CkCounter (its handle released: assigned over or destroyed)");
   if (!ofThisPe(c->ownerPe)) {
     forwardRelease(c->ownerPe, c, 2);
     return;
   }
   if (c->state == CkPersistentState::Live && !c->destroySent) {
-    checkNotQuiet("CkCounter (its handle released: assigned over or destroyed)");
     checkNotArriving(c->obj, "CkCounter (its handle released: assigned over or destroyed)");
     counterStartDestroy(c, CkCallback(CkCallback::ignore));
   }
@@ -2302,18 +2306,19 @@ void releaseCounter(CkCounterImpl* c) {
     c->handleGone = true;
 }
 
-void releaseRegion(CkRegionImpl* r) {
+void releaseRegion(CkRegionImpl* r, bool forwarded) {
   if (r == nullptr || g_exited.load(std::memory_order_relaxed)) return;
   if (r->state == CkPersistentState::Moved) {
     deleteRegionImpl(r);
     return;
   }
+  if (!forwarded && r->state == CkPersistentState::Live && !r->destroySent)
+    checkNotQuiet("CkRegion (its handle released: assigned over or destroyed)");
   if (!ofThisPe(r->ownerPe)) {
     forwardRelease(r->ownerPe, r, 1);
     return;
   }
   if (r->state == CkPersistentState::Live && !r->destroySent) {
-    checkNotQuiet("CkRegion (its handle released: assigned over or destroyed)");
     checkNotArriving(r->obj, "CkRegion (its handle released: assigned over or destroyed)");
     regionStartDestroy(r, CkCallback(CkCallback::ignore));
   }

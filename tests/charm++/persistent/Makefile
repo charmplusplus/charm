@@ -208,7 +208,9 @@ NOT_READY_MSG = and ResumeFromSync) and before its new access came
 BOUND_ABSENT_MSG = bound to it, did not join the step with a blocking AtSync.*\[combo M40\]
 DELETE_ARRIVING_MSG = an owner is not deleted between its arrival at the step and its ResumeFromSync
 # M146: a use of a region, counter or target during a quiet step (error-checking builds)
-QUIET_USE_MSG = CkPut: called on PE [0-9]* during a quiet step \[combo M146\]
+QUIET_CALL_MSG = called on PE [0-9]* during a quiet step \[combo M146\]
+QUIET_USE_MSG = CkPut: $(QUIET_CALL_MSG)
+QUIET_RELEASED = (its handle released: assigned over or destroyed)
 DEFERRED_NEVER_MSG = destroy(s) of regions or counters of array [0-9]* element (0), whose array was destroyed, have waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 
 # $(1) $(2): a program and a mode that must exit nonzero and print $(3); $(4):
@@ -392,7 +394,12 @@ endif
 #                             reduction on the last PE, and with writes in
 #                             flight at the call (inflight); -device: device
 #                             regions (mock device); a group's write during
-#                             the step aborts (M146, error-checking builds)
+#                             the step aborts (M146, error-checking builds),
+#                             and so does each other call the check covers,
+#                             a nodegroup's release on the calling PE;
+#                             ngrelease: a release forwarded into the owner
+#                             PE's step passes; datahold: a write held back
+#                             runs inside the step (+region_messages)
 #   refusals: a target used by another origin, a chare origin named by
 #     ckNew, migration outside a step, a region made in ckAboutToMigrate, a
 #     nodegroup origin, every use after a checkpoint restart (and a new setup
@@ -663,6 +670,18 @@ endif
 	$(call run, ./region_quiet +p4 -device -start group $(STEP) +randomized_msgq )
 	$(call run, ./region_quiet +p6 -nx 3 -ny 3 -start group $(STEP) )
 	$(call expect_abort,region_quiet,justmigrated,$(QUIET_USE_MSG),$(STEP))
+	$(call expect_abort,region_quiet,quiet_get,CkGet: $(QUIET_CALL_MSG),$(STEP))
+	$(call expect_abort,region_quiet,quiet_signal,CkSignal: $(QUIET_CALL_MSG),$(STEP))
+	$(call expect_abort,region_quiet,quiet_release_region,CkRegion $(QUIET_RELEASED): $(QUIET_CALL_MSG),$(STEP))
+	$(call expect_abort,region_quiet,quiet_release_counter,CkCounter $(QUIET_RELEASED): $(QUIET_CALL_MSG),$(STEP))
+	$(call expect_abort,region_quiet,quiet_destroy_region,CkRegion::destroy: $(QUIET_CALL_MSG),$(STEP))
+	$(call expect_abort,region_quiet,quiet_destroy_counter,CkCounter::destroy: $(QUIET_CALL_MSG),$(STEP))
+	$(call expect_abort,region_quiet,quiet_new_region,CkRegion::alloc: $(QUIET_CALL_MSG),$(STEP))
+	$(call expect_abort,region_quiet,quiet_ng_release,CkRegion $(QUIET_RELEASED): called on PE 1 during a quiet step \[combo M146\],$(STEP))
+	TESTRUN_PROCS=1 $(call run, ./region_quiet +p2 ngrelease $(STEP) )
+ifeq ($(MSGMODE),)
+	$(call run, ./region_quiet +p4 -start inflight datahold $(STEP) +region_messages )
+endif
 ifneq ($(MULTI_PROCS),)
 ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages +randomized_msgq )

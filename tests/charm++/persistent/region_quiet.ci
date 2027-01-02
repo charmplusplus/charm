@@ -3,6 +3,7 @@ mainmodule region_quiet {
   readonly CProxy_Cell cellProxy;
   readonly CProxy_W wProxy;
   readonly CProxy_Ctl ctlProxy;
+  readonly CProxy_NG ngProxy;
   readonly int nx;
   readonly int ny;
   readonly int faceBytes;
@@ -11,6 +12,7 @@ mainmodule region_quiet {
   readonly int deviceHalo;
   readonly int endMode;
   readonly int refuseMode;
+  readonly int probeMode;
 
   initnode void useMockDevice(void);
   initproc void setMockDevice(void);
@@ -35,7 +37,16 @@ mainmodule region_quiet {
     entry void takeW(int j, CkTarget t);
     entry void wPutDone();
     entry [inline] void writeNow();
+    entry void holdFirst();
+    entry void ngRelease();
+    entry void ngReleased();
+    entry void startHeld();
+    entry void dataHeld();
     entry void report();
+  };
+
+  nodegroup NG {
+    entry NG();
   };
 
   array [1D] Cell {

@@ -1394,7 +1394,9 @@ joined with a blocking `AtSync` (cells M143-M146):
   (P30). The count requests and access updates reach origin elements as
   `ckPersistentControl`, and under `+region_messages` writes still in flight
   reach owners as `ckPersistentData`: the step's delivery check
-  (`CkLocRec::invokeEntry`) lets both through (`CkPersistentRuntimeEntry`).
+  (`CkLocRec::invokeEntry`) lets both through (`CkPersistentRuntimeEntry`;
+  `region_quiet datahold` holds a write back and hands it on inside the
+  step).
 - **The window after the arrival** (Q36, Q41). Quiet-step elements get no
   `ResumeFromSync`, so `CkSyncBarrier::resumeClients` calls
   `CkPersistentQuietStepResumed` on each PE before it clears the flag and
@@ -1411,12 +1413,17 @@ joined with a blocking `AtSync` (cells M143-M146):
   and `CkCounter::destroy`, the release of a live handle, and every new region
   or counter (`runningRecord`). It covers what the delivery check does not:
   groups, nodegroups and chares, and an element's `ckAboutToMigrate`, `pup`
-  and `ckJustMigrated` (`region_quiet groupwrite`, `justmigrated`). It sits at
-  the program's calls only, so the migration path itself passes: the pack,
-  the `pup` of regions, counters and targets (`arrivingRecord`, `reopen`,
-  `CkTargetUnpacked`), `destroy` and the destructor of the copy a migration
-  leaves behind (`Moved`, which return before the check), and the runtime's
-  messages. Production builds have no check.
+  and `ckJustMigrated` (`region_quiet groupwrite`, `justmigrated` and one
+  `quiet_` mode per call). It sits at the program's calls only, on the PE
+  that makes the call: a nodegroup's destroy or release made on another PE
+  of the node is checked there, before it is forwarded to the owner's PE,
+  and the forwarded `OpDestroy` or `OpRelease` is not checked again, since
+  the owner's PE may have entered the step after the call
+  (`quiet_ng_release`, `ngrelease`). So the migration path itself passes:
+  the pack, the `pup` of regions, counters and targets (`arrivingRecord`,
+  `reopen`, `CkTargetUnpacked`), `destroy` and the destructor of the copy a
+  migration leaves behind (`Moved`, which return before the check), and the
+  runtime's messages. Production builds have no check.
 - **Message mode** needs nothing: an owner whose targets go by messages asks
   no counts, sends no update and has no window, and migrates at any time; a
   write in flight at the call follows the owner and is applied where it
