@@ -183,6 +183,9 @@ class TreeLB : public CBase_TreeLB
   void objMovedIn(bool waitBarrier = true);
 
   void resumeClients();
+  // Reduction target of a step resumed together: the sum of every PE's
+  // arrivals.
+  void stepLanded(int migrations);
 
   void reportLbTime(double* times, int n);
 
@@ -256,6 +259,10 @@ class TreeLB : public CBase_TreeLB
   bool decision_received = false;
 
   double startTime;
+  // +LBDebug: when this PE's first decision of the step at a level above the
+  // PEs was made, or -1; this PE's arrivals ordered by the step.
+  double decisionTime = -1.0;
+  int stepArrivals = 0;
   uint8_t mcast_bfactor = 4;
 
   int step_report_lb_times = -1;

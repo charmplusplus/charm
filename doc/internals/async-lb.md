@@ -4,7 +4,8 @@ A balancing step is joined in two halves, `AtSyncStart()` and `AtSyncWait()`;
 `AtSync()` is the two back to back. Under `+LBAsync` an element keeps running
 between them, so the strategy and the migrations overlap the application. This
 chapter describes how an element joins and is handed back a step, how a
-distributed step knows its moves are done (the move ledger), how a centralized
+distributed step knows its migrations are done (the move ledger), how long a
+step's migrations take from decision to landing (`+LBDebug`), how a centralized
 decision reaches the PEs (`+LBPeerDecision`), how MetaBalancer agrees on when to
 balance from GPU loads (`+MetaLBGpuTrigger`), and how loads are measured while
 elements keep running. User-facing behavior is in the manual, section "Load
@@ -446,6 +447,52 @@ then end the step on arrival counts and print no stall report. HybridBaseLB
 opens no ledger and does not call `arrivalWaitBegin`, so it has neither
 report.
 
+## Decision to landing
+
+With `+LBDebug 1` or higher, the PE that decided a step prints one line once
+the step's migrations have landed on every PE
+(`BaseLB::printDecisionToLanding`):
+
+    CharmLB> <balancer> step <n>: decision to landing <t> ms, <m> migrations
+
+`<t>` is taken on that PE's clock (`CkWallTimer`), from the decision to the
+arrival of the reduction that resumes the step together. Each PE contributes
+to that reduction only when its share of the step is done, so `<t>` also holds
+the reduction's own latency. A step resumed PE by PE (`+LBNoSyncResume`) has
+no such reduction and prints no line.
+
+- CentralLB: the decision is the start of `ApplyDecision` on the deciding PE
+  (`cur_ld_balancer`), right after the strategy, whether it ran on the PE, on
+  the helper thread, or on every PE (`concurrent`). The interval includes a
+  batched step's batches and `+LBPrintSummary`'s predicted loads. The landing
+  is the `ResumeClients()` reduction; at a step that carries a rescale request
+  it is `RescaleStepDone` on PE 0, before the rescale, and PE 0 prints only if
+  it decided. `<m>` counts the migrations of all batches that the step waits
+  for: migrations of elements that joined with `AtSync(0)` are left out, as
+  the landing does not wait for them.
+- TreeLB: the decision is the root PE's first `loadBalance` of the step above
+  the PE level: the top level's, or, when the tree's cutoff ends the step at a
+  lower level, the root PE's decision at that level (none, and no line, if the
+  root PE decides nothing there). With more than two levels the interval
+  includes the lower levels' strategies. The landing is `stepLanded`, the reduction of
+  `lb_done`, which sums every PE's level-0 arrivals (`expected_incoming[0]`
+  when the decision came) into `<m>`. The root PE (`"pe"` of the root in the
+  configuration, 0 by default) prints.
+- DistBaseLB (DistributedLB, DiffusionLB): the decision is the entry of PE 0's
+  `ProcessMigrationDecision`, when PE 0's migrations are final; other PEs'
+  can become final earlier or later (DiffusionLB's processes finish their
+  placements at different times). The landing is `StepLanded`, the reduction
+  of `MigrationDone`, which sums every PE's migrations into `<m>`; under the
+  move ledger each PE contributes once every element it sent has registered
+  at its destination. On one PE DistBaseLB runs no step and prints no line.
+
+The line only prints. TreeLB's and DistBaseLB's resume reductions carry the
+count (one `int`, `sum_int`) instead of no data; no message is added.
+lbsweep's `landing` lines (batched GreedyRefineCentralLB, TreeLB with its root
+on PE 3 and with three levels, DiffusionLB, DistributedLB) check that the
+deciding PE prints one line per step whose count is the step's migrations as
+lbsweep counts them.
+
 ## Peer decision
 
 With `+LBPeerDecision` (forced by `+LBAsync`) `CentralLB::ApplyDecision` calls
@@ -812,7 +859,9 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`,
   `set_avail_vector`, `setDecidedAvail`.
 - src/ck-ldb/DistBaseLB.C: barrier hold, ledger use, `initLB` and `pup`
-  (restart); DistributedLB.C, DiffusionLB.C: their `pup`.
+  (restart), `StepLanded`; DistributedLB.C, DiffusionLB.C: their `pup`.
+- src/ck-ldb/BaseLB.{h,C}: `printDecisionToLanding`; CentralLB.C:
+  `ApplyDecision`, `reportLanding`; TreeLB.{h,C,ci}: `stepLanded`.
 - src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread, the
   availability vector's hand-off.
 - src/ck-ldb/MetaBalancer.{h,C,ci}: GPU sample stream and vote.

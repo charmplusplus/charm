@@ -307,6 +307,7 @@ void CentralLB::ProcessAtSync()
 {
 #if CMK_LBDB_ON
   setDecidingPe();
+  decisionTime = -1.0;
   if (reduction_started) return;              // reducton in progress
 
   if (CkMyPe() == cur_ld_balancer) {
@@ -902,6 +903,7 @@ void CentralLB::strategyFinishOffThread(LDStats* stats)
 void CentralLB::ApplyDecision() {
 #if CMK_LBDB_ON
   const int clients = CkNumPes();
+  if (_lb_args.debug()) decisionTime = CkWallTimer();
 
   LBMigrateMsg *migrateMsg;
   if (concurrent) {
@@ -920,6 +922,12 @@ void CentralLB::ApplyDecision() {
   migrateMsg = batchDecision(migrateMsg);
   std::copy(statsAvailVector.begin(), statsAvailVector.begin() + clients,
             migrateMsg->avail_vector);
+  if (_lb_args.debug()) {
+    decisionMigrations = 0;
+    for (LBMigrateMsg* m : migrateMsg->lb_nbatches > 1 ? lbBatchMsgs
+                                                       : std::vector<LBMigrateMsg*>{migrateMsg})
+      for (int i = 0; i < m->n_moves; i++) decisionMigrations += !m->moves[i].async_arrival;
+  }
 
   // if this is the step at which we need to dump the database
   simulationWrite();
@@ -1632,9 +1640,22 @@ void CentralLB::MigrationDoneImpl (int balancing)
 #endif  // if CMK_LBDB_ON
 }
 
+// Reduction target: every PE's share of the step is done.
 void CentralLB::ResumeClients()
 {
+  reportLanding();
   ResumeClients(1);
+}
+
+// +LBDebug, on the deciding PE, once the step's migrations have landed on
+// every PE (doc/internals/async-lb.md, "Decision to landing").
+void CentralLB::reportLanding()
+{
+#if CMK_LBDB_ON
+  if (decisionTime < 0) return;
+  printDecisionToLanding(step() - 1, decisionTime, decisionMigrations);
+  decisionTime = -1.0;
+#endif
 }
 
 // Contributes this PE's values once the PE that takes over its sections has them.
@@ -1659,6 +1680,7 @@ void CentralLB::RescaleStepDone(CkReductionMsg *m)
   CkAssert(m->getSize() == (int)sizeof(LBManager::RescaleStepData));
   const LBManager::RescaleStepData d = *(LBManager::RescaleStepData *)m->getData();
   delete m;
+  reportLanding();
   int finished = 0;
   if (lbmgr->rescaleAtStep(lbmgr->stepRescale(), d, step() - 1, &finished))
     _ckRescaleOrderRequestPoint(

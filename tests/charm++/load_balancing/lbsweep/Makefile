@@ -284,6 +284,17 @@ define loopback
 	rm -f loop.out
 endef
 
+# lbsweep $(1) with +LBDebug 1: the deciding PE prints one decision-to-landing
+# line per step, and its migration count is the one lbsweep counts for that
+# step.
+define landing
+	$(call run, ./lbsweep +p4 +LBDebug 1 $(1)) > landing.out 2>&1 || { cat landing.out; exit 1; }
+	cat landing.out
+	test "$$(sed -n 's/^CharmLB> .* step \([0-9]*\): decision to landing [0-9.]* ms, \([0-9]*\) migrations.*/\1 \2/p' landing.out | sort -n | tr '\n' ' ')" = "$$(sed -n 's/^lbsweep: step \([0-9]*\) .*, migrations \([0-9]*\) of .*/\1 \2/p' landing.out | sort -n | tr '\n' ' ')"
+	grep -q "decision to landing" landing.out
+	rm -f landing.out
+endef
+
 # lbsweep $(1) with +LBDebug 1, which prints the deciding PE of each step (in
 # process order, so sorted by step); they must be $(2): +LBCentPE while it is available in the previous step's
 # decision, else the lowest available PE. $(3) sets the process count.
@@ -414,6 +425,14 @@ endif
 	# +LBLoop back to a DistBaseLB balancer.
 	$(call loopback,-expect distlb/rotate/distlb/rotate -steps 4 +balancer DistributedLB +balancer RotateLB +LBLoop,DistributedLB)
 	$(call loopback,-expect improve/rotate/improve/rotate -steps 4 -tol 1.5 +balancer DiffusionLB +balancer RotateLB +LBLoop,DiffusionLB)
+	# The decision-to-landing line of each balancer family: CentralLB in
+	# batches, TreeLB with its root on PE 3 and with three levels, and the two
+	# DistBaseLB balancers.
+	$(call landing,-expect improve -maxmig 0.5 +LBForceBatches 3 +balancer GreedyRefineCentralLB)
+	$(call landing,-expect improve -tol 1.5 +balancer TreeLB +TreeLBFile 2level.json)
+	$(call landing,-expect improve -localfreq 2 +balancer TreeLB +TreeLBFile 3level.json)
+	$(call landing,-expect improve -tol 1.5 +balancer DiffusionLB)
+	$(call landing,-expect distlb +balancer DistributedLB)
 	# Batches decided off PE 0: on PE 1 (+LBCentPE 1), with and without
 	# +LBAsync, and by the concurrent search of the GPU greedy-refine
 	# balancer, where the PE with the best solution decides.

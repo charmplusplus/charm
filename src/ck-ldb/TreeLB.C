@@ -250,6 +250,7 @@ void TreeLB::ProcessAtSync()
 {
 #if CMK_LBDB_ON
   startTime = CkWallTimer();
+  decisionTime = -1.0;
   if (CkMyPe() == 0 && _lb_args.debug() > 0)
   {
     CkPrintf("--------- Started LB step %d ---------\n", lbmgr->step());
@@ -336,6 +337,7 @@ void TreeLB::loadBalanceSubtree(int level)
   /// CkMessage *inter_subtree_migrations = nullptr;
   IDM idm;
   TreeLBMessage* decision = logic[level]->loadBalance(idm);
+  if (decisionTime < 0) decisionTime = CkWallTimer();
   if (idm.size() > 0)
   {
     // this can happen when final destinations of chares has been decided,
@@ -424,6 +426,7 @@ void TreeLB::receiveDecision(TreeLBMessage* decision, int level)
   if (level == 0)
   {
     decision_received = true;
+    stepArrivals = (int)incoming;
     lbmgr->arrivalWaitBegin();
     if (load_received[level] > incoming) abortUnorderedArrival();
   }
@@ -566,12 +569,22 @@ void TreeLB::lb_done()
   // the last object to migrate in is not resumed
   if (lbmgr->takeSyncResume())
   {
-    contribute(CkCallback(CkReductionTarget(TreeLB, resumeClients), thisProxy));
+    contribute(sizeof(int), &stepArrivals, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(TreeLB, stepLanded), thisProxy));
   }
   else
   {
     thisProxy[CkMyPe()].resumeClients();
   }
+}
+
+// Every PE's arrivals of the step are in. The tree's root prints the
+// decision-to-landing line (doc/internals/async-lb.md, "Decision to landing").
+void TreeLB::stepLanded(int migrations)
+{
+  if (_lb_args.debug() > 0 && logic[numLevels - 1] != nullptr && decisionTime >= 0)
+    printDecisionToLanding(lbmgr->step() - 1, decisionTime, migrations);
+  resumeClients();
 }
 
 void TreeLB::resumeClients()

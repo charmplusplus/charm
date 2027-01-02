@@ -210,7 +210,8 @@ void DistBaseLB::Migrated(int waitBarrier) {
 */
 void DistBaseLB::ProcessMigrationDecision(LBMigrateMsg *migrateMsg) {
 #if CMK_LBDB_ON
-  strat_end_time = CkWallTimer() - strat_start_time;
+  strat_end_time = CkWallTimer();
+  step_migrations = migrateMsg->n_moves;
   const int me = CkMyPe();
 
   // Every lbmgr->Migrate below reaches CkLocRec::recvMigrate synchronously,
@@ -240,10 +241,10 @@ void DistBaseLB::ProcessMigrationDecision(LBMigrateMsg *migrateMsg) {
   }
 
   if (CkMyPe() == 0) {
-    double strat_end_time = CkWallTimer();
+    const double now = CkWallTimer();
     if (_lb_args.debug())
       CkPrintf("%s> Strategy took %fs memory usage: %f MB.\n", lbName(),
-          strat_end_time - strat_start_time, CmiMemoryUsage()/(1024.0*1024.0));
+          now - strat_start_time, CmiMemoryUsage()/(1024.0*1024.0));
   }
 
   // The message is this function's to free: its caller builds it, hands it
@@ -283,15 +284,22 @@ void DistBaseLB::MigrationDone(int balancing) {
 
   // if sync resume invoke a barrier
   if (lbmgr->takeSyncResume(balancing)) {
-    contribute(CkCallback(CkReductionTarget(DistBaseLB, ResumeClients),
-                thisProxy));
+    contribute(sizeof(int), &step_migrations, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(DistBaseLB, StepLanded), thisProxy));
   }
   else 
     thisProxy [CkMyPe()].ResumeClients(balancing);
 #endif
 }
 
-void DistBaseLB::ResumeClients() {
+// Every PE's migrations of the step have landed (the move ledger). PE 0 prints
+// the decision-to-landing line (doc/internals/async-lb.md, "Decision to
+// landing").
+void DistBaseLB::StepLanded(int migrations) {
+#if CMK_LBDB_ON
+  if (CkMyPe() == 0 && _lb_args.debug())
+    printDecisionToLanding(step() - 1, strat_end_time, migrations);
+#endif
   ResumeClients(1);
 }
 
