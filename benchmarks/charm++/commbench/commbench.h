@@ -155,7 +155,7 @@ struct Side {
   // estimate; -1 when the payload does not travel in a message.
   CmiInt8 msgBytes = -1;
   const char *persistentPath = nullptr;  // persistent.*: local_forward, rma_put, inline_message
-  const char *regionPath = nullptr;      // region.*: memcpy, ipc_arena, xpmem, put_signal, message
+  const char *regionPath = nullptr;      // region.*: memcpy, ipc_arena, xpmem, put_signal, message, charm_message
 
   CmiInt8 checked = 0, mismatches = 0, firstBad = -1;
   int badExpected = 0, badGot = 0;

@@ -171,6 +171,7 @@ tcp on a Mac, the NIC's inline send of very small messages) are not counted.
 | `rdma` | 0 | zerocopy methods between processes, and region puts with signal (`region_path` `put_signal`) (`ckrdma.C:639`, `conv-rdma.cpp:637-643`). CMA is not used on reconverse: `useCMAForZC` is never set (`conv-rdma.cpp:21`) |
 | `rma_put` | 0 | persistent: a put into the receiver's registered buffer (`persist-comm.cpp:362`), which the receiver hands over as the message (`persist-comm.cpp:462`) |
 | `inline_message+...` | 2 + the notification's path | persistent to a peer reached by `+ipc` or without RMA: the payload is copied into the notification (`persist-comm.cpp:327`) and out of it into the receive buffer (`persist-comm.cpp:451`) |
+| `charm_message` | null | not estimated: an array element's region under `+region_messages`, where each put goes as a Charm++ message to the owner element |
 | `copy_based_rdma`, `lci_shm`, `unknown_backend` | null | not estimated: `CmiUseCopyBasedRDMA`, a build with `LCI_WITH_SHM=ON` between processes on one host, a build without an LCI packet size |
 
 On this Mac (`LCI_PACKET_SIZE_DEFAULT` 8192), the `msg` message of an 8097 B
@@ -284,7 +285,8 @@ from the teardown broadcast to the reduction after every destroy callback;
 (K x size), the partner pairs by locality class, for `region` and
 `region.alloc` the partner pairs by the path their puts take (`region_path`,
 an object of counts: `memcpy`, `ipc_arena`, `xpmem`, `put_signal`, `message`,
-the names `+region_verbose` and the `lat` samples use), and the program's copies
+the names `+region_verbose` and the `lat` samples use, and `charm_message`,
+an array element's region under `+region_messages`), and the program's copies
 per piece (`marshal`: receiver 1, and the runtime's pack at the send;
 `region`: none). `locality` is the widest class among the partner pairs.
 `--entities`, `--pairs`, `--deliver` and `--source` do not apply.

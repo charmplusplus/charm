@@ -13163,6 +13163,9 @@ from ``aligned_alloc``, ``posix_memalign``, ``cudaMalloc`` or ``hipMalloc``.
 every process, each PE that recorded something prints one line at exit,
 ``[PERSISTENT-STATS <pe>]``, giving the count, minimum, mean and maximum of:
 
+- per owner migration at a step in direct mode, on the PE the owner leaves:
+  the wait from its requests to its origin objects for their transfer counts
+  to the release of its migration hold;
 - per owner migration that arrived on that PE: the number of origin objects
   sent the new access, and the wait from the arrival to the last
   acknowledgement (the time the step's resume waits for the owner);
