@@ -74,7 +74,11 @@
  *                prints the statistics (the wait for the acknowledgements of
  *                the access updates, the re-attach per origin), the median
  *                round time and the time of a round with a step, and a line
- *                MEASURE key=value ... for scripts.
+ *                MEASURE key=value ... for scripts. In direct mode also the
+ *                owner's wait from its count requests to its origins (one
+ *                per origin object) to the release of its migration hold
+ *                (countwait_us). With one PE per process the origins sit in
+ *                P - 1 other processes.
  *
  *   flip         (-flip K) Steps with owners and steps without (Synchronized
  *                resume). max(4, PEs) elements of array Flip, element i on
@@ -446,23 +450,28 @@ class Main : public CBase_Main {
     CkPrintf("region_migrate: measure: acknowledgement wait per migration, %" PRIu64 ": min %.1f mean %.1f max %.1f "
              "us, %.0f origin objects\n",
              st.ackWait.n, 1e6 * st.ackWait.min, 1e6 * st.ackWait.mean(), 1e6 * st.ackWait.max, st.origins.mean());
+    CkPrintf("region_migrate: measure: count requests to the hold's release per migration, %" PRIu64 ": min %.1f "
+             "mean %.1f max %.1f us, %d origin objects asked\n",
+             st.countWait.n, 1e6 * st.countWait.min, 1e6 * st.countWait.mean(), 1e6 * st.countWait.max,
+             CkPersistentMessageMode() ? 0 : CkNumPes() > 1 ? CkNumPes() - 1 : 1);
     CkPrintf("region_migrate: measure: re-attach per origin object, %" PRIu64 ": from the owner's arrival min %.1f "
              "mean %.1f max %.1f us; from the access update mean %.1f us\n",
              st.reattachLocal.n, 1e6 * st.reattach.min, 1e6 * st.reattach.mean(), 1e6 * st.reattach.max,
              1e6 * st.reattachLocal.mean());
     CkPrintf("region_migrate: measure: round time median %.1f us (%zu rounds); a round with a step %.1f us (%zu)\n",
              med, plain.size(), migMean, mig.size());
-    CkPrintf("MEASURE pes=%d procs=%d origins=%.0f bytes=%d migs=%zu ackwait_us=%.1f reattach_us=%.1f round_us=%.1f "
-             "step_round_us=%.1f\n",
-             CkNumPes(), CkNumNodes(), st.origins.mean(), mBytes, mig.size(), 1e6 * st.ackWait.mean(),
-             1e6 * st.reattach.mean(), med, migMean);
+    CkPrintf("MEASURE pes=%d procs=%d origins=%.0f bytes=%d migs=%zu countwait_us=%.1f countwait_max_us=%.1f "
+             "ackwait_us=%.1f reattach_us=%.1f round_us=%.1f step_round_us=%.1f\n",
+             CkNumPes(), CkNumNodes(), st.origins.mean(), mBytes, mig.size(), 1e6 * st.countWait.mean(),
+             1e6 * st.countWait.max, 1e6 * st.ackWait.mean(), 1e6 * st.reattach.mean(), med, migMean);
     // message mode: no access update, so nothing to measure
     if (CkNumPes() > 1 && mMigs > 0 && !CkPersistentMessageMode()) {
       if (st.origins.n == 0)
         CkAbort("region_migrate: measure: no statistics were recorded; run with CHARM_PERSISTENT_STATS=1\n");
-      if ((int)st.ackWait.n != mMigs || (int)mig.size() != mMigs)
-        CkAbort("region_migrate: measure: %" PRIu64 " waits and %zu stepped rounds recorded, %d migrations\n",
-                st.ackWait.n, mig.size(), mMigs);
+      if ((int)st.ackWait.n != mMigs || (int)st.countWait.n != mMigs || (int)mig.size() != mMigs)
+        CkAbort("region_migrate: measure: %" PRIu64 " acknowledgement waits, %" PRIu64 " count waits and %zu stepped "
+                "rounds recorded, %d migrations\n",
+                st.ackWait.n, st.countWait.n, mig.size(), mMigs);
       if (st.reattachLocal.n > (uint64_t)mMigs * (CkNumPes() - 1))
         CkAbort("region_migrate: measure: %" PRIu64 " re-attaches, at most %d expected\n", st.reattachLocal.n,
                 mMigs * (CkNumPes() - 1));

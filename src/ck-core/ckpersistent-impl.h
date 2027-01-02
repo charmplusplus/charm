@@ -237,6 +237,8 @@ struct CkPersistentObj {
   // objects that have not replied
   bool countsAsked = false;
   uint32_t countsReq = 0;        // the request's number, from the PE's nextToken
+  double countsAskedAt = 0;      // CHARM_PERSISTENT_STATS: requestCounts' CkWallTimer, until
+                                 // the migration's hold is released (countWait)
   std::unordered_set<CkObjId, CkObjIdHash, CkObjIdEq> countsWaiting;
   // owner side
   std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;
@@ -365,11 +367,13 @@ struct CkPersistentStat {
 };
 
 // What CHARM_PERSISTENT_STATS records on a PE; times in seconds. Per owner
-// migration, on its new PE: the wait for its origins' acknowledgements of the
-// access update, and the origin objects updated. Per access update that gave
-// an origin entry a new access: the re-attach, on the origin's PE, at its
-// first transfer.
+// migration at a step, on its old PE: the wait from its count requests to
+// the release of its migration hold. Per owner migration, on its new PE: the
+// wait for its origins' acknowledgements of the access update, and the origin
+// objects updated. Per access update that gave an origin entry a new access:
+// the re-attach, on the origin's PE, at its first transfer.
 struct CkPersistentStats {
+  CkPersistentStat countWait;      // requestCounts to the release of the step hold
   CkPersistentStat ackWait;        // CkPersistentArrived to the last acknowledgement
   CkPersistentStat origins;        // origin objects the access updates went to
   CkPersistentStat reattach;       // the owner's arrival (CkPersistentArrived) to the
@@ -377,6 +381,7 @@ struct CkPersistentStats {
                                    // processes' CkWallTimer read them
   CkPersistentStat reattachLocal;  // the access update's arrival here to that attach
   void merge(const CkPersistentStats& o) {
+    countWait.merge(o.countWait);
     ackWait.merge(o.ackWait);
     origins.merge(o.origins);
     reattach.merge(o.reattach);

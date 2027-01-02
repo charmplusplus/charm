@@ -3366,7 +3366,16 @@ void requestCounts(CkPersistentObj* po) {
   po->countsAsked = true;
   po->countsReq = (uint32_t)pe().nextToken++;
   pe().counts.countRequests++;
+  if (g_stats) po->countsAskedAt = CkWallTimer();
   sendToAsked(po, OpCountRequest, byObj);
+}
+
+// CHARM_PERSISTENT_STATS: the count requests' wait ends where the migration
+// may go on (its hold released, or none raised).
+void countWaitEnd(CkPersistentObj* po) {
+  if (po->countsAskedAt == 0) return;
+  pe().stats.countWait.add(CkWallTimer() - po->countsAskedAt);
+  po->countsAskedAt = 0;
 }
 
 void recheckStepHold(CkPersistentObj* po);
@@ -3471,6 +3480,7 @@ void recheckStepHold(CkPersistentObj* po) {
   }
   dropStepHold(po);
   pe().counts.holdsReleased++;
+  if (g_stats) countWaitEnd(po);
   // posts the migration's resume, once no other hold remains; never inline
   po->rec->noteMigrationRelease();
 }
@@ -3609,6 +3619,8 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, in
     if (k != StepHold::None) {
       raiseStepHold(rec, po, k);
       po->heldAsync = !atSync;
+    } else if (g_stats) {
+      countWaitEnd(po);
     }
   }
 }
@@ -4195,6 +4207,7 @@ void CkPersistentExit() {
   const CkPersistentStats& s = CkPersistentStatsHere();
   const CkPersistentMigrationCounts& c = pe().counts;
   std::string out;
+  if (s.countWait.n) statText(out, "step migrations, count requests to the hold's release", s.countWait, 1e6, "us");
   if (s.origins.n) statText(out, "owner arrivals, origin objects updated", s.origins, 1, "");
   if (s.ackWait.n) statText(out, "acknowledgements, wait", s.ackWait, 1e6, "us");
   if (s.reattachLocal.n) {
