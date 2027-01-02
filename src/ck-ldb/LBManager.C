@@ -546,9 +546,11 @@ void _loadbalancerInit()
   // turn instrumentation of communication on at startup
   _lb_args.traceComm() = CmiGetArgFlagDesc(
     argv, "+LBCommOn", "Turn load balancer instrumentation of communication on");
-  // Two users of the communication data besides the balancers: MetaBalancer's
-  // model takes features from it, and +LBDump writes it for any balancer to read.
-  if ((_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr) || _lb_dump_activated)
+  // Three users of the communication data besides the balancers: MetaBalancer's
+  // model takes features from it, +LBDump writes it for any balancer to read, and
+  // +LBPrintSummary counts the messages between PEs.
+  if ((_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr) || _lb_dump_activated ||
+      _lb_args.printSummary())
     _lb_args.traceComm() = true;
 
   // +LBCommOff is deprecated as instrumentation of communication is off by default
