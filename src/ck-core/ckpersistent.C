@@ -3660,6 +3660,9 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync) {
 // origins does not close its migration window: the owner may have asked its
 // origins for their counts, which made their targets not ready until its
 // access update, and a migration left past the step aborts.
+// The region side of the quiet step fills this in.
+void CkPersistentQuietStepResumed() {}
+
 void CkPersistentReadyMigrateOff(CkMigratable* elt) {
   for (const CkPersistentObj* po = elt->getCkLocRec()->persistent; po != nullptr; po = po->next) {
     if (po->live == 0 || !hasOtherOrigins(po)) continue;

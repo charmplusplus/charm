@@ -464,6 +464,8 @@ void CkPersistentElementDeleted(CkMigratable* elt);
 // ResumeFromSync: aborts if an element of its location record owns live
 // regions or counters with origins other than itself (Kale's decision Q63).
 void CkPersistentReadyMigrateOff(CkMigratable* elt);
+// This PE's quiet step resumes (CkSyncBarrier::resumeClients, before its flag clears).
+void CkPersistentQuietStepResumed();
 // A load-balancing migration that CkPersistentBeforeMigrate let through is dropped
 // without a pack: the counts its owners asked for are let go.
 void CkPersistentMigrationDropped(CkLocRec* rec);

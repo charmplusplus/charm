@@ -11,6 +11,7 @@ module CkSyncBarrier {
 
     // Only for internal use
     entry void kick(int kickStep, int sourceNode, int sourcePe);
+    entry void quietStart(int epoch, CkCallback done);
     entry void checkBarrier();
   };
 

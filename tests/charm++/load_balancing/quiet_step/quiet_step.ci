@@ -1,0 +1,37 @@
+mainmodule quiet_step {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Control controlProxy;
+  readonly CProxy_Elem elemA;
+  readonly CProxy_Elem elemB;
+  readonly int numSteps;
+  readonly int hookMode;
+  readonly int expectRotate;
+  readonly int refuseMode;
+  readonly int startMode;
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry void quiet();
+    entry void stepDone();
+    entry void checked();
+    entry [reductiontarget] void report(int r[n], int n);
+  };
+
+  group Control {
+    entry Control();
+    entry [reductiontarget] void iterDone();
+    entry void start();
+    entry void check(int step);
+  };
+
+  array [1D] Elem {
+    entry Elem(int which);
+    entry void iterate(int step);
+    entry void finish();
+    entry void poke();
+  };
+
+  array [1D] Client {
+    entry Client();
+  };
+};

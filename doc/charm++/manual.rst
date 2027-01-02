@@ -4036,14 +4036,47 @@ The detailed APIs of these two methods are described as follows:
    executing, but the runtime system does not track it: migrating its
    element then is not supported, and it is not checked. Call
    ``ReadyMigrate(false)`` before the call that suspends and
-   ``ReadyMigrate(true)`` after it returns, so that a move the balancer
-   orders in between waits until an entry method of the element next
-   returns; or replace the suspending call with a callback.
+   ``ReadyMigrate(true)`` after it returns, so that a migration the
+   balancer orders in between waits until an entry method of the element
+   next returns; or replace the suspending call with a callback.
 
    .. note:: Dynamic insertion works with periodic load balancing with
 	     no issues. However, dynamic deletion does not, since
 	     deletion may occur while the load balancing strategy is
 	     running.
+
+#. **Quiet steps**: the program stops its own elements, and tells the
+   runtime system when they are quiet; a load balancing step then runs
+   on every PE without any ``AtSync`` call. Call
+
+   .. code-block:: c++
+
+      CkStartQuietStep(CkCallback(CkIndex_Main::afterStep(), mainProxy));
+
+   once per step, from any object on any PE, at a point where the program
+   knows that no migratable array element will run an entry method until
+   the callback runs: for example in the target of a reduction that every
+   element joins when its iteration is done, or in a quiescence detection
+   callback. The step starts on every PE, the balancer decides and
+   migrates elements as at an ``AtSync`` step, every PE resumes together,
+   and then the callback (``done``) runs once, after every PE has left the
+   step. ``done`` may be any callback, a broadcast to an array included.
+   Elements set ``usesAtSync`` to false, do not call ``AtSync``, and are
+   not resumed (no ``ResumeFromSync``); ``ckAboutToMigrate``, ``pup`` and
+   ``ckJustMigrated`` still run for the elements that migrate. Groups,
+   nodegroups and non-migratable array elements may run during the step,
+   but must not send to migratable array elements. A build with error
+   checking aborts an entry method delivered to a migratable array
+   element during the step.
+
+   A balancer must be loaded (``+balancer``). A pending rescale request is
+   carried out at a quiet step. Refused, each with an abort that names its
+   cell: a registered AtSync client on a PE (a program uses AtSync steps
+   or quiet steps, not both; M136), ``+LBAsync`` (M137), ``+MetaLB``
+   (M138), ``+LBPeriod`` (M139), ``+LBNoSyncResume`` (M140), an element
+   whose pup uses ``pup_buffer`` (M141), an array still being inserted
+   into (call ``doneInserting()`` first; M142), and a second call for the
+   same step.
 
 .. _lbmigobj:
 

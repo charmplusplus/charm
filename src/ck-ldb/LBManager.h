@@ -437,6 +437,10 @@ class LBManager : public CBase_LBManager
   // resume) unless +LBNoSyncResume is given. A rescale step resumes together
   // in either case, through CentralLB::RescaleStepDone.
   bool syncResumeStep() const { return _lb_args.syncResume(); }
+  // This PE is inside a quiet step (CkStartQuietStep): from its start here until
+  // this PE's resume. doc/internals/async-lb.md, "Quiet steps".
+  bool quietStepInFlight() const { return quiet_step; }
+  void setQuietStepInFlight(bool q) { quiet_step = q; }
   // Where the balancer resumes the step: whether to resume it together.
   // Counts the balancing steps resumed together, except rescale steps under
   // +LBNoSyncResume, which resume together but are not counted.
@@ -919,6 +923,9 @@ class LBManager : public CBase_LBManager
   BaseLB** getLoadBalancers() { return loadbalancers.data(); }
   int getNLoadBalancers() { return loadbalancers.size(); }
 
+ private:
+  bool quiet_step = false;  // quietStepInFlight()
+
  public:
   static bool manualOn;
 
@@ -988,12 +995,22 @@ inline LBManager* LBManagerObj() { return LBManager::Object(); }
 #if CMK_LBDB_ON
 inline void CkStartLB() { LBManager::Object()->StartLB(); }
 
+// Starts a load balancing step on every PE while the program keeps its migratable
+// array elements from running entry methods, until done is called (the manual's
+// "Quiet steps"). One call per step, from any object on any PE.
+void CkStartQuietStep(const CkCallback& done);
+
 inline void get_avail_vector(std::vector<char> & bitmap) { LBManagerObj()->get_avail_vector(bitmap); }
 
 inline void set_avail_vector(const std::vector<char> & bitmap) { LBManagerObj()->set_avail_vector(bitmap); }
 #else
 // No LBManager group exists: AtSync resumes at once, and every PE is available.
 inline void CkStartLB() {}
+
+inline void CkStartQuietStep(const CkCallback&)
+{
+  CkAbort("CkStartQuietStep: this Charm++ build has no load balancing (CMK_LBDB_ON is 0)\n");
+}
 
 inline void get_avail_vector(std::vector<char> & bitmap) { bitmap.assign(CkNumPes(), 1); }
 

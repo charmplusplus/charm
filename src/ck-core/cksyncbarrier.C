@@ -2,6 +2,11 @@
 
 #include "cksyncbarrier.h"
 
+#if CMK_LBDB_ON
+#  include "LBManager.h"
+#  include "ckpersistent.h"
+#endif
+
 CkGroupID _syncBarrier;
 
 CkpvDeclare(bool, CkSyncBarrierInited);
@@ -187,6 +192,64 @@ void CkSyncBarrier::kick(int kickEpoch, const int sourceNode, const int sourcePe
     checkBarrier();  // Empty PE invokes barrier on self on receiving a kick
 }
 
+#if CMK_LBDB_ON
+void CkStartQuietStep(const CkCallback& done)
+{
+  CkSyncBarrier* b = CkSyncBarrier::object();
+  if (b == nullptr)
+    CkAbort("CkStartQuietStep: called on PE %d before the runtime started\n", CkMyPe());
+  if (b->stepInFlight() || LBManager::Object()->quietStepInFlight())
+    CkAbort("CkStartQuietStep: called on PE %d while a load balancing step is in flight there. Make "
+            "one call per quiet step, after the previous quiet step's done callback has run\n",
+            CkMyPe());
+  // The caller's epoch: a second call for the same step aborts on every PE it
+  // reaches, in any arrival order (quietStart).
+  CProxy_CkSyncBarrier(_syncBarrier).quietStart(b->epoch(), done);
+}
+
+// One PE's start of a quiet step: the barrier fires as at an AtSync step, with no
+// client to wait for (doc/internals/async-lb.md, "Quiet steps").
+void CkSyncBarrier::quietStart(int epoch, const CkCallback& done)
+{
+  LBManager* lbm = LBManager::Object();
+  if (startedAtSync || lbm->quietStepInFlight() || epoch != curEpoch)
+    CkAbort("CkStartQuietStep: a second call for one quiet step reached PE %d (it is at step %d, the "
+            "call was made at step %d%s). Make exactly one call per quiet step\n",
+            CkMyPe(), curEpoch, epoch, startedAtSync ? ", and a step is in flight here" : "");
+  const char* refused = nullptr;
+  const char* cell = nullptr;
+  if (!clients.empty())
+    refused = "a registered AtSync client (an element with usesAtSync true) is on this PE: a program "
+              "uses AtSync steps or quiet steps, not both", cell = "M136";
+  else if (_lb_args.lbAsync())
+    refused = "+LBAsync (or CkLBSetAsync(true)) is on: quiet steps are blocking", cell = "M137";
+  else if (_lb_args.metaLbOn())
+    refused = "+MetaLB is on: MetaLB decides when to balance at AtSync calls", cell = "M138";
+  else if (_lb_args.lbperiod() != -1.0)
+    refused = "+LBPeriod is on: periodic steps need no quiet point", cell = "M139";
+  else if (!lbm->syncResumeStep())
+    refused = "+LBNoSyncResume is on: a quiet step resumes every PE together", cell = "M140";
+  else if (lbm->getNLoadBalancers() == 0)
+    refused = "no balancer is loaded (give +balancer)", cell = nullptr;
+  else if (!on)
+    refused = "an array on this PE is still being inserted into (call doneInserting() before the "
+              "quiet step)", cell = "M142";
+  if (refused != nullptr)
+  {
+    if (cell != nullptr)
+      CkAbort("CkStartQuietStep on PE %d: %s [combo %s]\n", CkMyPe(), refused, cell);
+    CkAbort("CkStartQuietStep on PE %d: %s\n", CkMyPe(), refused);
+  }
+  quietDone = done;
+  lbm->setQuietStepInFlight(true);
+  _TRACE_END_PHASE();
+  startedAtSync = true;
+  curEpoch++;
+  callReceiverList(beginReceivers);
+  callReceiverList(receivers);
+}
+#endif
+
 void CkSyncBarrier::checkBarrier()
 {
   if (!on)
@@ -245,6 +308,18 @@ void CkSyncBarrier::resumeClients()
   // The end receiver or client functions may trigger the barrier again, so make sure
   // reset() is called before them to put the barrier in a valid state to be triggered
   reset();
+
+#if CMK_LBDB_ON
+  // The end of this PE's quiet step: done runs once every PE has left its step,
+  // so no message the program sends after done reaches a PE still inside it.
+  LBManager* lbm = LBManager::Object();
+  if (lbm->quietStepInFlight())
+  {
+    CkPersistentQuietStepResumed();
+    lbm->setQuietStepInFlight(false);
+    contribute(quietDone);
+  }
+#endif
 
   callReceiverList(endReceivers);
 

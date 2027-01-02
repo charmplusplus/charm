@@ -3314,6 +3314,15 @@ void CkLocRec::destroy(void) { myLocMgr->reclaim(this); }
 bool CkLocRec::invokeEntry(CkMigratable* obj, void* msg, int epIdx, bool doFree)
 {
   DEBS((AA "   Invoking entry %d on element %s\n" AB, epIdx, idx2str(idx)));
+#if CMK_ERROR_CHECKING && CMK_LBDB_ON
+  // The program promised that no migratable element runs an entry method from
+  // its CkStartQuietStep until the step's done callback.
+  if (lbmgr->quietStepInFlight() && lbmgr->getLBDB()->LbObj(ldHandle)->ObjData().migratable)
+    CkAbort("Entry method %s delivered to migratable array element %s on PE %d during a quiet "
+            "step: from CkStartQuietStep until its done callback, the program must not send to "
+            "migratable array elements\n",
+            _entryTable[epIdx]->name, idx2str(idx), CkMyPe());
+#endif
   // Records a deletion during the call: of the record (~CkLocRec), or of the
   // element alone (~CkMigratable), whose record lives on when an element of
   // another bound array remains. obj may be unconstructed (a constructor call).

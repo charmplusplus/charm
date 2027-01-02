@@ -342,6 +342,34 @@ the destination check is what tests a balancer's arrival counts (DiffusionLB's
 it starts its own quiescence detection inside the step, and one detection
 runs every pending callback.
 
+### Quiet steps
+
+`CkStartQuietStep(done)` starts a step that no `AtSync` call starts: the program
+has stopped its migratable array elements by its own logic. The calling PE
+broadcasts `CkSyncBarrier::quietStart(epoch, done)` with its barrier epoch, so no
+kick is involved. On each PE, `quietStart` aborts when a step is in flight there
+or the epoch is not the PE's own (a second call for the same step, whatever the
+arrival order), and refuses the cells that need a different resume or a client:
+a registered AtSync client (M136), `+LBAsync` (M137), MetaLB (M138),
+`+LBPeriod` (M139, whose resume does not reach the barrier), `+LBNoSyncResume`
+(M140), no balancer, and a barrier held off by an array still being inserted into
+(M142). Otherwise it keeps `done`, sets `LBManager::quietStepInFlight()`, and
+runs the firing branch of `checkBarrier` without a client count: `curEpoch`
+advances and the begin receivers and receivers run, so every balancer starts as
+at an AtSync step. Migrations are step-ordered (`recvMigrate` marks them), and
+every balancer's resume waits for every ordered arrival, as at an AtSync step.
+In `resumeClients` each PE calls `CkPersistentQuietStepResumed()` (the region
+side's end of the post-arrival window), clears the flag, and contributes to a
+reduction on the barrier group whose target is `done`: `done` runs only after
+every PE has left the step, so no message the program sends then reaches a PE
+still inside it. An error-checking build aborts an entry method delivered to a
+migratable array element while its PE's quiet step is in flight
+(`CkLocRec::invokeEntry`). An element arriving with `pup_buffer` data aborts
+(`zcPupIssueRgets`, M141): the resume would not wait for its gets. A rescale
+request is carried out at a quiet step like at any step, after M56's checks.
+`tests/charm++/load_balancing/quiet_step` runs the step under each balancer and
+the refusals.
+
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the
 memory contract cannot stage all its moves at once (`LBBatchPlanner`), and

@@ -13,6 +13,7 @@ DIRS = \
   array_destroy \
   resume_recheck \
   resume_direct_move \
+  quiet_step \
 
 TESTDIRS = $(DIRS)
 

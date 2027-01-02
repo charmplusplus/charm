@@ -65,6 +65,7 @@ private:
   bool receivedFromRight = false;
   bool receivedFromRank0 = false;
   bool startedAtSync = false;
+  CkCallback quietDone;  // the running quiet step's done callback
 
   void init()
   {
@@ -105,6 +106,7 @@ public:
 
   void checkBarrier();
   void kick(int kickEpoch, int sourceNode, int sourcePe);
+  void quietStart(int epoch, const CkCallback& done);
 
   LDBarrierClient addClient(Chare* chare, std::function<void()> fn, int epoch = -1);
   template <typename T>
