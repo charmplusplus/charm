@@ -183,7 +183,7 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 
 | M133 | The program starts the step with `CkStartQuietStep(done)` and keeps every migratable array element from running entry methods until `done` runs; every PE's barrier fires without a client (`CkSyncBarrier::quietStart`) and the balancer runs as at an AtSync step; each PE's resume contributes to a reduction on the barrier group whose target is `done`. An error-checking build aborts an entry method delivered to a migratable element during the step (`CkLocRec::invokeEntry`) ([async-lb.md](async-lb.md), "Quiet steps"). | load_balancing/quiet_step | yes |
 | M134 | Elements are stopped at a quiet step, so the load hook reads a stopped element, as at "AtSync, all stop". | load_balancing/quiet_step (`-hook`) | yes |
-| M135 | A pending rescale request is carried out at a quiet step as at any step; M56's postponement checks (no reduction round or migration hold open) still apply. | rescale (a quiet-step row, shrinkexpand build) | shrinkexpand job |
+| M135 | A pending rescale request is carried out at a quiet step as at any step; M56's postponement checks (no reduction round or migration hold open) still apply. | rescale: lbrescale `-quiet` (1 and 3 processes, and with `+rescale_test_evacuate`; shrinkexpand build) | shrinkexpand job |
 | M139 | Refused at the start on every PE (`CkSyncBarrier::quietStart`): under `+LBPeriod` the resume does not reach the barrier. | load_balancing/quiet_step (abort row) | yes |
 | M142 | Refused at the start on a PE whose barrier is off because an array there is still being inserted into (no `doneInserting()` yet). | load_balancing/quiet_step (abort row) | yes |
 

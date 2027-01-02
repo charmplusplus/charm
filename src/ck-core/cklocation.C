@@ -3317,7 +3317,9 @@ bool CkLocRec::invokeEntry(CkMigratable* obj, void* msg, int epIdx, bool doFree)
 #if CMK_ERROR_CHECKING && CMK_LBDB_ON
   // The program promised that no migratable element runs an entry method from
   // its CkStartQuietStep until the step's done callback.
-  if (lbmgr->quietStepInFlight() && lbmgr->getLBDB()->LbObj(ldHandle)->ObjData().migratable)
+  // The migration constructor of an element arriving at the step is not one.
+  if (lbmgr->quietStepInFlight() && epIdx != _chareTable[_entryTable[epIdx]->chareIdx]->migCtor &&
+      lbmgr->getLBDB()->LbObj(ldHandle)->ObjData().migratable)
     CkAbort("Entry method %s delivered to migratable array element %s on PE %d during a quiet "
             "step: from CkStartQuietStep until its done callback, the program must not send to "
             "migratable array elements\n",
