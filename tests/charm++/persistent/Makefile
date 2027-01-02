@@ -217,10 +217,14 @@ DEFERRED_NEVER_MSG = destroy(s) of regions or counters of array [0-9]* element (
 
 # $(1) $(2): a program and a mode that must exit nonzero and print $(3); $(4):
 # more arguments. One process: an abort in one process of an lcrun job may
-# leave the other running.
+# leave the other running. A mode that needs a build with error checking
+# aborts in another with "$(1): $(2) skipped (no error checking): ...", text
+# that may also match $(3): counted as skipped.
 define expect_abort
 	@TESTRUN_PROCS=1 $(call run, ./$(1) +p2 $(2) $(4) ) > abort-$(2).out 2>&1; rc=$$?; \
-	if [ $$rc -eq 0 ]; then \
+	if grep -qF "$(1): $(2) skipped (no error checking)" abort-$(2).out; then \
+	  echo "$(1) $(2) skipped (no error checking)"; \
+	elif [ $$rc -eq 0 ]; then \
 	  cat abort-$(2).out; echo "$(1) $(2): expected a nonzero exit"; exit 1; \
 	elif ! grep "$(3)" abort-$(2).out > /dev/null; then \
 	  cat abort-$(2).out; echo "$(1) $(2): abort message missing"; exit 1; \
@@ -233,7 +237,9 @@ endef
 # the abort is in the process of the PE that detects it.
 define expect_abort2
 	@TESTRUN_PROCS=2 $(call run, ./$(1) +p2 $(2) $(4) ) > abort-$(2).out 2>&1; rc=$$?; \
-	if [ $$rc -eq 0 ]; then \
+	if grep -qF "$(1): $(2) skipped (no error checking)" abort-$(2).out; then \
+	  echo "$(1) $(2) skipped (no error checking)"; \
+	elif [ $$rc -eq 0 ]; then \
 	  cat abort-$(2).out; echo "$(1) $(2): expected a nonzero exit"; exit 1; \
 	elif ! grep "$(3)" abort-$(2).out > /dev/null; then \
 	  cat abort-$(2).out; echo "$(1) $(2): abort message missing"; exit 1; \

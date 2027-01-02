@@ -186,8 +186,8 @@ static void zeroHalo(void* p, size_t n) {
 }
 
 static bool inQuietStep() { return LBManager::Object()->quietStepInFlight(); }
-// A mode that must abort, in a build without error checking: abort with the
-// text the make row looks for.
+// A mode that must abort, in a build without error checking: abort saying it
+// skipped, which the make row counts as skipped.
 static void refuseSkipped() {
   CkAbort("region_quiet: %s skipped (no error checking): %s: called on PE %d during a quiet step [combo M146]\n",
           refuseNames[refuseMode], refuseCalls[refuseMode], CkMyPe());
