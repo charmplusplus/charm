@@ -23,6 +23,9 @@ mainmodule chantest {
   readonly int script_mode;
   readonly int script_moves;
   readonly int swap_mode;
+  readonly int quiet_mode;
+  readonly int quiet_call;
+  readonly CProxy_QuietProbe probe_proxy;
 
   mainchare Main {
     entry Main(CkArgMsg* m);
@@ -40,6 +43,10 @@ mainmodule chantest {
     entry void swapped();
     entry void dropNotRefused(int pe);
     entry void dropQuiet();
+    entry void quietStart();
+    entry void pinned();
+    entry void held();
+    entry void quietDone();
   };
 
   array [1D] Elem {
@@ -70,6 +77,8 @@ mainmodule chantest {
     entry void stepSent();
     entry void sendChannel();
     entry void takeReplacement(CkChannel ch);
+    entry void pin();
+    entry void probe();
   };
 
   array [1D] Filler {
@@ -86,5 +95,11 @@ mainmodule chantest {
   group Kick {
     entry Kick();
     entry void put();
+  };
+
+  group QuietProbe {
+    entry QuietProbe();
+    entry void install();
+    entry void arm();
   };
 };

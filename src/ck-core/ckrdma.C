@@ -1909,6 +1909,13 @@ void zcPupGetCompleted(NcpyOperationInfo *info) {
 
 // Issue Rgets for ZC Pup using NcpyOperationInfo stored in newZCPupGets
 void zcPupIssueRgets(CmiUInt8 id, CkLocMgr *locMgr) {
+#if CMK_LBDB_ON
+  // A quiet step's resume does not wait for these gets (cell M141 quietZcPup).
+  if (LBManager::Object()->quietStepInFlight())
+    CkAbort("An array element whose pup uses pup_buffer arrived on PE %d during a quiet step "
+            "(CkStartQuietStep) [combo M141]. Pup that data by value (PUParray) in programs that "
+            "use quiet steps, or balance with AtSync steps\n", CkMyPe());
+#endif
 
   // Allocate a zcPupPendingRgetsMsg that is used for ack handling
   zcPupPendingRgetsMsg *ref = (zcPupPendingRgetsMsg *)CmiAlloc(sizeof(zcPupPendingRgetsMsg));

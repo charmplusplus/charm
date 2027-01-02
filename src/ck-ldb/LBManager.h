@@ -437,6 +437,9 @@ class LBManager : public CBase_LBManager
   // resume) unless +LBNoSyncResume is given. A rescale step resumes together
   // in either case, through CentralLB::RescaleStepDone.
   bool syncResumeStep() const { return _lb_args.syncResume(); }
+  // This PE is inside a quiet step (CkStartQuietStep): from its start here until
+  // this PE's resume (CkSyncBarrier keeps it). doc/internals/async-lb.md, "Quiet steps".
+  bool quietStepInFlight() const;
   // Where the balancer resumes the step: whether to resume it together.
   // Counts the balancing steps resumed together, except rescale steps under
   // +LBNoSyncResume, which resume together but are not counted.
@@ -988,12 +991,28 @@ inline LBManager* LBManagerObj() { return LBManager::Object(); }
 #if CMK_LBDB_ON
 inline void CkStartLB() { LBManager::Object()->StartLB(); }
 
+// Starts a load balancing step on every PE (the manual's "Quiet steps"). Call it
+// once the program is quiet: every message to a migratable array element
+// delivered, every region write and channel put landed and its done callback
+// run. Until done runs no migratable array element runs an entry method
+// (error-checking builds abort a delivery). done must run on PE 0: the call
+// aborts unless the callback names PE 0 (node 0 for a nodegroup's), e.g. the
+// main chare, a group element on PE 0, or a C function callback made on PE 0.
+// It runs once every PE has left the step. One call per step, from any object
+// on any PE.
+void CkStartQuietStep(const CkCallback& done);
+
 inline void get_avail_vector(std::vector<char> & bitmap) { LBManagerObj()->get_avail_vector(bitmap); }
 
 inline void set_avail_vector(const std::vector<char> & bitmap) { LBManagerObj()->set_avail_vector(bitmap); }
 #else
 // No LBManager group exists: AtSync resumes at once, and every PE is available.
 inline void CkStartLB() {}
+
+inline void CkStartQuietStep(const CkCallback&)
+{
+  CkAbort("CkStartQuietStep: this Charm++ build has no load balancing (CMK_LBDB_ON is 0)\n");
+}
 
 inline void get_avail_vector(std::vector<char> & bitmap) { bitmap.assign(CkNumPes(), 1); }
 

@@ -296,9 +296,26 @@ Chare* runningObject(const char* call) {
   return a;
 }
 
+// The program's promise at a quiet step (cell M146 quietRegionUse), checked in
+// error-checking builds: groups, chares and migration callbacks included.
+inline void checkNotQuiet(const char* call) {
+#if CMK_ERROR_CHECKING && CMK_LBDB_ON
+  const LBManager* m = LBManager::Object();
+  if (m != nullptr && m->quietStepInFlight())
+    CkAbort("%s: called on PE %d during a quiet step [combo M146]: from CkStartQuietStep until its done callback, "
+            "no object writes, reads, signals, destroys or makes a region or counter, an array element's "
+            "ckAboutToMigrate, pup and ckJustMigrated included. Make the call before CkStartQuietStep, or from done "
+            "on\n",
+            call, CkMyPe());
+#else
+  (void)call;
+#endif
+}
+
 // The record of the running object, which makes an owner call. Every caller
 // creates a region or counter, which +LBNoSyncResume refuses (P62).
 CkPersistentObj* runningRecord(const char* call) {
+  checkNotQuiet(call);
   Chare* obj = runningObject(call);
   if (obj == nullptr)
     CkAbort("%s: called outside an entry method or constructor of the owner object\n", call);
@@ -1139,9 +1156,9 @@ void checkNotArriving(const CkPersistentObj* po, const char* call) {
             call, describe(po->self, b, sizeof(b)));
   CkAbort("%s: %s migrated at a load-balancing step and has not reached its ResumeFromSync. An owner destroys no "
           "region or counter between its arrival at the step and its ResumeFromSync, its pup and ckJustMigrated "
-          "included (Q36) [combo M4]: destroy before AtSync, or from ResumeFromSync on. A destroy another object "
-          "asks for meanwhile waits in the owner until its ResumeFromSync (for example, set a flag and destroy "
-          "there)\n",
+          "included (Q36) [combo M4]: destroy before AtSync, or from ResumeFromSync on (at a quiet step: before "
+          "CkStartQuietStep, or from its done callback on). A destroy another object asks for meanwhile waits in "
+          "the owner until its ResumeFromSync (for example, set a flag and destroy there)\n",
           call, describe(po->self, b, sizeof(b)));
 }
 
@@ -1471,8 +1488,8 @@ void dispatch(CkPersistentObj* po, const CtlHdr* h) {
 void handleUpdateAck(const CtlHdr* h);
 void handleCountReply(const CtlHdr* h, const CkTargetCount* counts);
 
-void releaseRegion(CkRegionImpl* r);
-void releaseCounter(CkCounterImpl* c);
+void releaseRegion(CkRegionImpl* r, bool forwarded = false);
+void releaseCounter(CkCounterImpl* c, bool forwarded = false);
 void checkLiveRegion(const CkRegionImpl* r, bool restored, const char* call);
 void checkLiveCounter(const CkCounterImpl* c, bool restored, const char* call);
 
@@ -1487,8 +1504,8 @@ void ctlHandler(void* msg) {
     case OpUpdateAck: handleUpdateAck(h); break;
     case OpCountReply: handleCountReply(h, counts); break;
     case OpRelease:
-      if (h->aux == 1) releaseRegion((CkRegionImpl*)(uintptr_t)h->token);
-      else releaseCounter((CkCounterImpl*)(uintptr_t)h->token);
+      if (h->aux == 1) releaseRegion((CkRegionImpl*)(uintptr_t)h->token, true);
+      else releaseCounter((CkCounterImpl*)(uintptr_t)h->token, true);
       break;
     case OpDestroy: {
       CkCallback cb;
@@ -1961,6 +1978,7 @@ void CkTargetRelease(CkTargetCache* e) {
 // no CkPutOpts.
 struct CkTargetPath {
   static CkTargetCache* enter(const CkTarget& t, size_t bytes, size_t offset, const char* call) {
+    checkNotQuiet(call);
     CkTargetCache* e = t.cache;
     if (e == nullptr) e = CkTargetFirstUse(t, call);
 #if CMK_ERROR_CHECKING
@@ -2150,6 +2168,7 @@ void CkGet(void* dst, size_t bytes, const CkTarget& t, const CkPutOpts& opts) {
 }
 
 void CkSignal(const CkTarget& t) {
+  checkNotQuiet("CkSignal");
   CkTargetCache* e = t.cache;
   if (e == nullptr) e = CkTargetFirstUse(t, "CkSignal");
 #if CMK_ERROR_CHECKING
@@ -2261,13 +2280,18 @@ void forwardRelease(int ownerPe, void* impl, int what) {
 }
 
 // A CkCounter or CkRegion handle goes: a live object starts its teardown with
-// no callback, on the owner's PE, and is freed once destroyed.
-void releaseCounter(CkCounterImpl* c) {
+// no callback, on the owner's PE, and is freed once destroyed. The program's
+// release is checked for a quiet step on its own PE, before a nodegroup's
+// release is forwarded; the forwarded one (ctlHandler) is not, as a forwarded
+// destroy is not.
+void releaseCounter(CkCounterImpl* c, bool forwarded) {
   if (c == nullptr || g_exited.load(std::memory_order_relaxed)) return;
   if (c->state == CkPersistentState::Moved) {  // the copy a migration left behind
     deleteCounterImpl(c);
     return;
   }
+  if (!forwarded && c->state == CkPersistentState::Live && !c->destroySent)
+    checkNotQuiet("CkCounter (its handle released: assigned over or destroyed)");
   if (!ofThisPe(c->ownerPe)) {
     forwardRelease(c->ownerPe, c, 2);
     return;
@@ -2282,12 +2306,14 @@ void releaseCounter(CkCounterImpl* c) {
     c->handleGone = true;
 }
 
-void releaseRegion(CkRegionImpl* r) {
+void releaseRegion(CkRegionImpl* r, bool forwarded) {
   if (r == nullptr || g_exited.load(std::memory_order_relaxed)) return;
   if (r->state == CkPersistentState::Moved) {
     deleteRegionImpl(r);
     return;
   }
+  if (!forwarded && r->state == CkPersistentState::Live && !r->destroySent)
+    checkNotQuiet("CkRegion (its handle released: assigned over or destroyed)");
   if (!ofThisPe(r->ownerPe)) {
     forwardRelease(r->ownerPe, r, 1);
     return;
@@ -2372,6 +2398,7 @@ CkTarget CkCounter::target(const CkOrigin& origin) const {
 void CkCounter::destroy(const CkCallback& cb) {
   // in the destructor of the copy a migration leaves behind: the counter lives on
   if (impl != nullptr && impl->state == CkPersistentState::Moved) return;
+  checkNotQuiet("CkCounter::destroy");
   checkLiveCounter(impl, restored, "CkCounter::destroy");
   char b[96];
   if (impl->destroySent)
@@ -2702,6 +2729,7 @@ bool CkRegion::contentsLive() const {
 
 void CkRegion::destroy(const CkCallback& cb) {
   if (impl != nullptr && impl->state == CkPersistentState::Moved) return;  // as CkCounter::destroy
+  checkNotQuiet("CkRegion::destroy");
   checkLiveRegion(impl, restored, "CkRegion::destroy");
   char b[96];
   if (impl->destroySent)
@@ -3744,8 +3772,9 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
               "has not reached its ResumeFromSync: an owner is not deleted between its arrival at the step and its "
               "ResumeFromSync (ckJustMigrated included), unless its whole array is destroyed. Delete it before "
               "AtSync, or after its ResumeFromSync (from ResumeFromSync itself by a message, "
-              "thisProxy[thisIndex].ckDestroy()). A deletion another object asks for meanwhile waits in the "
-              "owner until its ResumeFromSync (for example, set a flag and send that message there)\n",
+              "thisProxy[thisIndex].ckDestroy()); at a quiet step, before CkStartQuietStep or from its done "
+              "callback on. A deletion another object asks for meanwhile waits in the owner until its "
+              "ResumeFromSync (for example, set a flag and send that message there)\n",
               describe(po->self, b, sizeof(b)));
     std::vector<const CkObjId*> owners;
     for (const auto& kv : po->used) {
@@ -4172,6 +4201,25 @@ void CkPersistentResumeFromSync(CkMigratable* elt) {
   CkObjId me;
   objIdOf(elt, me);
   if (CkPersistentObj* po = recordOfArray(rec, me, false)) po->stepArrived = false;
+}
+
+// A quiet step's elements get no ResumeFromSync: every owner that arrived here
+// at the step leaves its window at the PE's resume (cell M143 quietRegions).
+// The step's arrivals were reported only after every acknowledgement, so none
+// is waited for.
+void CkPersistentQuietStepResumed() {
+  for (auto& kv : pe().byInc) kv.second->stepArrived = false;
+}
+
+bool CkPersistentQuietEntry(int epIdx, const char* elt) {
+  if (epIdx == CkIndex_ArrayElement::idx_ckPersistentControl_CkMessage()) return true;
+  if (epIdx == CkIndex_ArrayElement::idx_ckPersistentData_CkMessage())
+    CkAbort("ckPersistentData: a put, signal or get request by message (+region_messages) reached array element "
+            "%s on PE %d during a quiet step [combo M146]: it was still in flight at CkStartQuietStep. Call "
+            "CkStartQuietStep only after every write, signal and get has landed (each counter's round fired, each "
+            "put's and get's done callback run)\n",
+            elt, CkMyPe());
+  return false;
 }
 
 CkPersistentStats& CkPersistentStatsHere() { return pe().stats; }

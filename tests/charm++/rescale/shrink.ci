@@ -20,6 +20,7 @@ mainmodule shrink {
   readonly bool copies;
   readonly bool half;
   readonly bool atResume;
+  readonly bool quietSteps;
   readonly bool staleMap;
   readonly bool resetGroup;
   readonly bool regionMessages;
@@ -43,6 +44,7 @@ mainmodule shrink {
     entry [reductiontarget] void lateSectionSum(CmiInt8 s);
     entry void passed();
     entry [reductiontarget] void census(int n[len], int len);
+    entry void quietDone();
     entry [reductiontarget] void branchCount(int n);
     entry [reductiontarget] void nodeBranchCount(int n);
     entry void replied(CkDataMsg *m);
@@ -75,6 +77,7 @@ mainmodule shrink {
     entry void step(int it, bool balance);
     entry void recv(int it, CmiInt8 v);
     entry void balance();
+    entry void afterQuiet();
     entry void section(SectionMsg *m);
     entry void contributeAgain(bool wrong);
     entry void takeCopy(CProxySection_Cell s);

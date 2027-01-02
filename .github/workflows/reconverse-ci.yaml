@@ -222,6 +222,7 @@ env:
     tests/charm++/section_proxycookie
     tests/charm++/section_restart
     tests/charm++/load_balancing/migrate_then_atsync
+    tests/charm++/load_balancing/quiet_step
     tests/charm++/load_balancing/lbsweep
     tests/charm++/load_balancing/meta_lb_test
     tests/charm++/load_balancing/async_arrival
@@ -294,6 +295,7 @@ env:
     tests/charm++/threaded_redn
     tests/charm++/section_migrate
     tests/charm++/load_balancing/migrate_then_atsync
+    tests/charm++/load_balancing/quiet_step
     tests/charm++/ckcoro
     tests/charm++/jacobi3d-coro
     tests/charm++/ckpt_restart

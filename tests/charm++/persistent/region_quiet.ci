@@ -1,0 +1,66 @@
+mainmodule region_quiet {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Cell cellProxy;
+  readonly CProxy_W wProxy;
+  readonly CProxy_Ctl ctlProxy;
+  readonly CProxy_NG ngProxy;
+  readonly int nx;
+  readonly int ny;
+  readonly int faceBytes;
+  readonly int numSteps;
+  readonly int startMode;
+  readonly int deviceHalo;
+  readonly int endMode;
+  readonly int refuseMode;
+  readonly int probeMode;
+
+  initnode void useMockDevice(void);
+  initproc void setMockDevice(void);
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry void ready();
+    entry void started();
+    entry void quiet();
+    entry void stepDone();
+    entry void landed(CkDataMsg* m);
+    entry [reductiontarget] void next();
+    entry void tornDown();
+    entry void destroyed();
+    entry void finished();
+    entry void report(CkReductionMsg* m);
+  };
+
+  group Ctl {
+    entry Ctl();
+    entry [reductiontarget] void quiet();
+    entry void takeW(int j, CkTarget t);
+    entry void wPutDone();
+    entry [inline] void writeNow();
+    entry void holdFirst();
+    entry void ngRelease();
+    entry void ngReleased();
+    entry void startHeld();
+    entry void dataHeld();
+    entry void roundsLanded();
+    entry void report();
+  };
+
+  nodegroup NG {
+    entry NG();
+  };
+
+  array [1D] Cell {
+    entry Cell();
+    entry void take(int side, CkTarget t);
+    entry void iterate(int k);
+    entry void halo(CkDataMsg* m);
+    entry void afterStep();
+    entry void teardown();
+  };
+
+  array [1D] W {
+    entry W();
+    entry void destroyNow();
+  };
+};

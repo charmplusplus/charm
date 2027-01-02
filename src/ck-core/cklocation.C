@@ -2947,26 +2947,38 @@ static void printHeldRecord(CkLocRec* rec, double waited)
         CkPostHoldEntries(rec, entries, sizeof(entries)) > 0)
       len += snprintf(kinds + len, sizeof(kinds) - len, " to entry %s", entries);
   }
-  const bool post = rec->holdKinds & (unsigned char)CkMigrationHoldKind::PostTransfer;
-  bool chanSync = false;
+  bool post = rec->holdKinds & (unsigned char)CkMigrationHoldKind::PostTransfer;
+  bool chanSync = false, quiet = false;
 #if CMK_LBDB_ON
+  // At a quiet step the hold is something still outstanding at CkStartQuietStep
+  // (cell M147: a lookup a receiver keeps until its reopen), and the AtSync
+  // remedies below do not apply.
+  const LBManager* lbm = LBManager::Object();
+  quiet = lbm != nullptr && lbm->quietStepInFlight();
   // A balancer's move the step waits for, under synchronized resume: no receiver
   // runs ResumeFromSync before it lands. The step waits for a move in a
   // DistBaseLB move ledger, and for any move but one of an element that joined
   // with AtSync(0) under CentralLB (TreeLB refuses those).
-  chanSync = (rec->holdKinds & (unsigned char)CkMigrationHoldKind::DeviceChannel) &&
+  chanSync = !quiet && (rec->holdKinds & (unsigned char)CkMigrationHoldKind::DeviceChannel) &&
              rec->lbOrderedTo >= 0 && (rec->lbLedgerStep >= 0 || !rec->lbOrderedAsync) &&
              _lb_args.syncResume();
+  if (quiet) post = false;
 #endif
   CkPrintf("[%d] Warning: the migration of %s to PE %d has waited %.0f s for %d migration hold%s (%s); it "
-           "proceeds when they are released%s%s\n",
+           "proceeds when they are released%s%s%s\n",
            CkMyPe(), describeHeldRecord(rec, who, sizeof(who)), rec->pendingMigrateTo, waited,
            rec->migrationHolds, rec->migrationHolds == 1 ? "" : "s", kinds[0] ? kinds : "unknown",
            post ? ". Pause zero-copy messages to an element before its AtSync() or migrateMe()" : "",
            chanSync ? ". No PE resumes this step until the move lands, so a receiver that releases "
                       "the channel only in ResumeFromSync() never does; release before AtSync(), or "
                       "run with +LBNoSyncResume"
-                    : "");
+                    : "",
+           quiet ? ". No PE resumes this quiet step until the migration lands: call CkStartQuietStep only "
+                   "once nothing is outstanding (every put landed and released, every attach answered, "
+                   "every region write landed); at a quiet step a receiver that other elements may attach "
+                   "or put to reopens in its pup. +LBNoSyncResume is refused with quiet steps (M140 "
+                   "quietNoSyncResume)"
+                 : "");
 }
 
 // The waits due a line: first after the warning's time, then every
@@ -3311,9 +3323,36 @@ void CkLocRec::destroy(void) { myLocMgr->reclaim(this); }
 
 /****************************************************************************/
 
+#if CMK_ERROR_CHECKING && CMK_LBDB_ON
+// A delivery to migratable element elt during its PE's quiet step: true for the
+// runtime's own messages of the step's migrations (cells M143 quietRegions,
+// M147 quietCkChannel). A region write or channel put still in flight at the
+// call aborts with its own text.
+static bool quietStepTraffic(void* msg, int epIdx, const char* elt)
+{
+  if (CkPersistentQuietEntry(epIdx, elt)) return true;
+#  if CMK_GPU
+  if (CkDeviceChannelQuietEntry(epIdx, msg, elt)) return true;
+#  endif
+  return false;
+}
+#endif
+
 bool CkLocRec::invokeEntry(CkMigratable* obj, void* msg, int epIdx, bool doFree)
 {
   DEBS((AA "   Invoking entry %d on element %s\n" AB, epIdx, idx2str(idx)));
+#if CMK_ERROR_CHECKING && CMK_LBDB_ON
+  // The program promised that no migratable element runs an entry method from
+  // its CkStartQuietStep until the step's done callback. The migration
+  // constructor of an element arriving at the step is not one.
+  if (lbmgr->quietStepInFlight() && epIdx != _chareTable[_entryTable[epIdx]->chareIdx]->migCtor &&
+      lbmgr->getLBDB()->LbObj(ldHandle)->ObjData().migratable && !quietStepTraffic(msg, epIdx, idx2str(idx)))
+    CkAbort("Entry method %s delivered to migratable array element %s on PE %d during a quiet "
+            "step: from CkStartQuietStep until its done callback, the program must not send to "
+            "migratable array elements, or have anything for one still in flight at the call (a "
+            "message, a counter's action, a done callback)\n",
+            _entryTable[epIdx]->name, idx2str(idx), CkMyPe());
+#endif
   // Records a deletion during the call: of the record (~CkLocRec), or of the
   // element alone (~CkMigratable), whose record lives on when an element of
   // another bound array remains. obj may be unconstructed (a constructor call).
@@ -5373,16 +5412,19 @@ static void ckNotePackSource(void* ctx, const void* src, size_t bytes, void* str
 
 // The migration to toPe is the one a load-balancing step ordered for an
 // element whose every bound element joined that step with a blocking AtSync
-// (waitForMigration), outside +LBAsync: the only migration of an element with
-// regions, counters or attachments of the persistent family, except those
-// that +region_messages lets migrate at any time (CkPersistentBeforeMigrate).
-// absent: the arrays whose element of rec did not join the step with a
-// blocking AtSync, when that is why the migration is refused.
+// (waitForMigration), or that a quiet step ordered, outside +LBAsync: the only
+// migration of an element with regions, counters or attachments of the
+// persistent family, except those that +region_messages lets migrate at any
+// time (CkPersistentBeforeMigrate). absent: the arrays whose element of rec did
+// not join the step with a blocking AtSync, when that is why the migration is
+// refused.
 bool CkLocMgr::migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& absent)
 {
 #if CMK_LBDB_ON
   if (_lb_args.lbAsync() || !rec->isLBOrderedMigrate() || rec->lbOrderedTo != toPe) return false;
-  for (auto itr = managers.begin(); itr != managers.end(); ++itr)
+  // At a quiet step the program has stopped every element (cell M143 quietRegions)
+  const bool quiet = lbmgr->quietStepInFlight();
+  for (auto itr = managers.begin(); itr != managers.end() && !quiet; ++itr)
   {
     CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
     // AtSync(0) joins the step too, and the element keeps running

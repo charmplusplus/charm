@@ -26,11 +26,14 @@
 #                  the refusal P41 (CkRegion::alloc of device memory under
 #                  +gpupool); uneven element counts (-elems) with a PE, and
 #                  in 3 processes a process, that starts with none; 2 PEs
-#                  per process across processes (IPC and network). This
-#                  directory has no tiers: no CI job runs it.
+#                  per process across processes (IPC and network); and
+#                  test-quiet. This directory has no tiers: no CI job runs it.
 #                  Two processes go through testrun's TESTRUN_PROCS=2 (lcrun,
 #                  or TESTRUN_LAUNCHER under a batch system, which must show
 #                  both GPUs to every process for the IPC case).
+#   test-quiet     tests/charm++/persistent's region_quiet -device: its
+#                  halo of device regions across quiet steps, every cell
+#                  migrating at each, in 1 and 2 processes, direct mode.
 #   test-2nodes    two hosts, one process each (TESTRUN_LAUNCHER must place
 #                  them on two hosts): the network and staged paths, and
 #                  migration between the hosts (1 and 2 PEs per process).
@@ -69,7 +72,7 @@ endif
 CHARM_DIR ?= ../../../..
 CHARMC = $(CHARM_DIR)/bin/charmc $(OPTS)
 
-PROGS = region_device region_device_migrate
+PROGS = region_device region_device_migrate region_quiet
 all: $(PROGS)
 
 region_device: region_device.o $(SHIM)
@@ -90,6 +93,20 @@ region_device_migrate.decl.h: region_device_migrate.ci
 region_device_migrate.o: region_device_migrate.C region_device_migrate.decl.h rdshim.h
 	$(CHARMC) $(GPU_FLAGS) -c $<
 
+# region_quiet: tests/charm++/persistent's program, built with the device
+# calls of $(SHIM) (REGION_QUIET_RDSHIM). Its .C includes its .decl.h and
+# .def.h from its own directory, so they are made there.
+QUIET_DIR = ../../persistent
+
+region_quiet: region_quiet.o $(SHIM)
+	$(CHARMC) $(GPU_FLAGS) -language charm++ -o $@ region_quiet.o $(SHIM) -module CommonLBs
+
+$(QUIET_DIR)/region_quiet.decl.h: $(QUIET_DIR)/region_quiet.ci
+	cd $(QUIET_DIR) && $(abspath $(CHARM_DIR))/bin/charmc region_quiet.ci
+
+region_quiet.o: $(QUIET_DIR)/region_quiet.C $(QUIET_DIR)/region_quiet.decl.h rdshim.h
+	$(CHARMC) $(GPU_FLAGS) -DREGION_QUIET_RDSHIM -I. -c -o $@ $<
+
 rdshim.o: rdshim.cu rdshim.h
 	$(HAPICC) $(GPU_FLAGS) -O2 -g -c $(HAPI_ARCH_FLAGS) -o $@ $<
 
@@ -97,7 +114,7 @@ rdshim_mock.o: rdshim_mock.C rdshim.h
 	$(CHARMC) -c $<
 
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o $(PROGS) charmrun path-*.out abort-*.out migrate-*.out
+	rm -f *.decl.h *.def.h conv-host *.o $(PROGS) charmrun path-*.out abort-*.out migrate-*.out quiet-*.out
 
 STEP = +balancer RotateLB
 
@@ -153,6 +170,25 @@ define expect_abort
 	fi
 endef
 
+# region_quiet -device: the halo of device regions across quiet steps, every
+# cell migrating at each (RotateLB), in direct mode (+region_messages refuses
+# an array element's device region, M94). $(1) a name, $(2) the environment
+# for testrun, $(3) the arguments. It must print "region_quiet: PASS"; a run
+# that prints "region_quiet: skipped:" passes.
+define quiet_run
+	@$(2) $(call run, ./region_quiet $(3) ) > quiet-$(1).out 2>&1; rc=$$?; \
+	cat quiet-$(1).out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "region_quiet $(1): exit $$rc"; exit 1; \
+	elif grep "region_quiet: skipped:" quiet-$(1).out > /dev/null; then \
+	  echo "region_quiet $(1) skipped"; \
+	elif ! grep "region_quiet: PASS" quiet-$(1).out > /dev/null; then \
+	  echo "region_quiet $(1): no PASS line"; exit 1; \
+	else \
+	  echo "region_quiet $(1) passed"; \
+	fi
+endef
+
 # Options in TESTOPTS that stage every network put: with one of them the
 # network path cannot be taken, and net_path skips its case.
 STAGING_OPTS = $(filter +lci_no_put_signal +nordma,$(TESTOPTS))
@@ -168,7 +204,7 @@ IPC_LINE = copies through a CUDA or HIP IPC mapping
 NET_LINE = travels as a put with signal into device memory
 STAGED_LINE = is staged through host memory
 
-test: all
+test: all test-quiet
 	TESTRUN_PROCS=1 $(call run, ./region_device +p1 )
 	TESTRUN_PROCS=1 $(call run, ./region_device +p2 -twogpus )
 	TESTRUN_PROCS=1 $(call run, ./region_device +p2 -twogpus -xdev )
@@ -194,7 +230,7 @@ test-2nodes: all
 	$(call migrate_run,test-2nodes-p4-procs-2-nodes-2,TESTRUN_PROCS=2,+p4 procs=2 nodes=2 $(STEP))
 
 # GPU=mock: what the mock can carry (no CkDeviceMalloc, no device pool).
-test-mock: all
+test-mock: all test-quiet
 	TESTRUN_PROCS=1 $(call run, ./region_device +p1 )
 	TESTRUN_PROCS=1 $(call run, ./region_device +p2 -twogpus )
 	TESTRUN_PROCS=1 $(call run, ./region_device +p2 -twogpus -xdev )
@@ -207,3 +243,9 @@ test-mock: all
 	$(call migrate_run,test-mock-p3-procs-3-elems-3-big-64-ipc,TESTRUN_PROCS=3,+p3 procs=3 -elems 3 -big 64 $(STEP) +ipc)
 	$(call migrate_run,test-mock-p4-procs-2-big-64-network,TESTRUN_PROCS=2,+p4 procs=2 -big 64 $(STEP) +ipc +region_device_ipc off)
 	$(call migrate_run,test-mock-p6-procs-3-elems-5-big-64-ipc,TESTRUN_PROCS=3,+p6 procs=3 -elems 5 -big 64 $(STEP) +ipc)
+
+# make test and make test-mock run these first
+test-quiet: all
+	$(call quiet_run,device-p4,TESTRUN_PROCS=1,+p4 -device $(STEP))
+	$(call quiet_run,device-p4-procs-2-group,TESTRUN_PROCS=2,+p4 -device -start group $(STEP))
+	$(call quiet_run,device-p4-procs-2-inflight,TESTRUN_PROCS=2,+p4 -device -start inflight -bytes 65536 $(STEP))

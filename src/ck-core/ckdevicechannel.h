@@ -156,6 +156,13 @@ struct CkChannelEvent {
 // call starts the same teardown, with no callback. A sender learns of the
 // destroy from that closing, or from the answer to its next attach; a put
 // after it aborts.
+//
+// At a quiet step (CkStartQuietStep, the manual's "Quiet steps") channels stay
+// open and receivers migrate as above; the program calls it once every put has
+// landed, been released and had its done callback run, and makes no channel
+// call until done (error-checking builds abort put, attach, release, destroy,
+// the constructor and an owner's destructor; reopen and arriving in the
+// receiver's pup are part of the migration).
 class CkChannel;
 // Sender side: write bytes of src into the channel's buffer.
 CkDeviceStatus CkPut(CkChannel& ch, const void* src, size_t bytes, const CkPutOpts& opts = CkPutOpts());
@@ -425,6 +432,11 @@ extern int device_endpoint_ack_handler;
 void CkDeviceChannelInit(char** argv);
 // ArrayElement::ckDeviceChannelControl: a control event for one of this element's channels.
 void CkDeviceChannelControl(void* msg);
+// A delivery to array element elt during its PE's quiet step
+// (CkLocRec::invokeEntry, error-checking builds): true for a sender's lookup
+// (RESOLVE) to ckDeviceChannelControl; aborts for an announced put, still in
+// flight at the call; false for any other entry.
+bool CkDeviceChannelQuietEntry(int epIdx, void* msg, const char* elt);
 // From CkLocMgr::emigrate: tell the senders of the channels this element owns
 // that the channel is closing (each awaited ack is a migration hold of the
 // element, which defers the move); then, once the move goes ahead, retire

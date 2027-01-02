@@ -43,6 +43,11 @@
  * leave and join in one request, the step that follows it moves members before
  * they contribute.
  *
+ * -quiet: no element uses AtSync; every second iteration Main starts a quiet
+ * step (CkStartQuietStep) whose done callback is Main's; then the Cells do what
+ * ResumeFromSync does. A rescale is carried out at that step (PE 1 leaves, or a
+ * process joins and must receive done so that it joins done's reduction).
+ *
  * -copy, with -section or -homed: no multicast; every member takes a copy of the
  * proxy's cookie once and contributes with it, also after the rescales.
  *
@@ -234,6 +239,7 @@ static CkReductionMsg *noReduction(int, CkReductionMsg **msgs) { return msgs[0];
 /* readonly */ bool cross;
 /* readonly */ bool copies;
 /* readonly */ bool atResume;  // members contribute in ResumeFromSync, too
+/* readonly */ bool quietSteps;  // -quiet: quiet steps instead of AtSync
 /* readonly */ bool half;
 /* readonly */ bool staleMap;
 /* readonly */ bool resetGroup;
@@ -436,6 +442,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-fixed")) {
         fixed = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-quiet")) {
+        quietSteps = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-section")) {
@@ -925,9 +935,28 @@ public:
     if (it % 2 == 0) return;
     if (stepDir != nullptr && !ckptLate && requested > carried)
       CkStartCheckpoint(stepDir, CkCallback(CkCallback::ckExit));
+    if (quietSteps) {
+      CcdCallFnAfter(quietWatch, (void*)(intptr_t)++quietGen, 120000);
+      CkStartQuietStep(CkCallback(CkIndex_Main::quietDone(), thisProxy));
+      return;
+    }
     cells.balance();
     extras.balance();
     grid.balance();
+  }
+
+  // -quiet: every PE has left the step; the Cells do what ResumeFromSync does.
+  void quietDone()
+  {
+    quietGen++;
+    cells.afterQuiet();
+  }
+  // A quiet step's done that has not arrived 120 s after the call aborts the run.
+  static int quietGen;
+  static void quietWatch(void* g, double)
+  {
+    if ((int)(intptr_t)g == quietGen)
+      CkAbort("shrink: -quiet: done of a quiet step did not arrive within 120 s\n");
   }
 
   void census(int *n, int len) {
@@ -1113,6 +1142,7 @@ public:
         if (pe != 1) CProxy_LBManager(_lbmgr)[pe].collectObjLoads();
   }
 };
+int Main::quietGen = 0;
 
 static void directReply(void *main, void *m) { ((Main *)main)->replyNow((CkDataMsg *)m); }
 
@@ -1147,7 +1177,7 @@ class Cell : public CBase_Cell {
 
 public:
   Cell(bool twin_) : v(thisIndex + 1), twin(twin_) {
-    usesAtSync = !twin;
+    usesAtSync = !twin && !quietSteps;
     usesAutoMeasure = false;
   }
   Cell(CkMigrateMessage *) { usesAutoMeasure = false; }
@@ -1158,6 +1188,7 @@ public:
     if (loops) checkLoops();
     if (i != it + 1) CkAbort("shrink: Cell %d: step %d after %d\n", thisIndex, i, it);
     it = i;
+    if (quietSteps) UserSetLBLoad();  // the runtime asks only AtSync elements
     v = (3 * v + i + thisIndex) % 1000003;
     thisProxy[(thisIndex + 1) % numCells].recv(i, v);
     done();
@@ -1224,6 +1255,7 @@ public:
     if (wrong) cookie.home = CkNumPes() + 100;
     if (twin || thisIndex % 2 == 0) reduce();
   }
+  void afterQuiet() { ResumeFromSync(); }
   void ResumeFromSync() {
     if (atResume && thisIndex % 2 == 0)
       CProxy_CkMulticastMgr(mcastId).ckLocalBranch()->contribute(
@@ -1240,7 +1272,7 @@ class Grid : public CBase_Grid {
 
 public:
   Grid() : v(100 * thisIndex.x + thisIndex.y) {
-    usesAtSync = true;
+    usesAtSync = !quietSteps;
     usesAutoMeasure = false;
   }
   Grid(CkMigrateMessage *) { usesAutoMeasure = false; }
@@ -1261,7 +1293,7 @@ public:
 class Extra : public CBase_Extra {
 public:
   Extra() {
-    usesAtSync = true;
+    usesAtSync = !quietSteps;
     usesAutoMeasure = false;
   }
   Extra(CkMigrateMessage *) { usesAutoMeasure = false; }

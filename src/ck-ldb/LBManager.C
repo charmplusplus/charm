@@ -2195,6 +2195,12 @@ void LBManager::rescaleReset()
   }
 }
 
+bool LBManager::quietStepInFlight() const
+{
+  const CkSyncBarrier* b = CkSyncBarrier::object();
+  return b != nullptr && b->quietStepInFlight();
+}
+
 int LBManager::rescalePointJoining() const
 {
   if (_lb_args.rescaleTestEvacuate()) return 0;

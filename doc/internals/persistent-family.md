@@ -1371,6 +1371,71 @@ owner closes its origins' direct access and waits for what they issued, puts
 and signals made meanwhile travel as messages, gets as requests the owner
 answers, and origins hold their migration while a transfer is in flight.
 
+### Quiet steps
+
+A quiet step (`CkStartQuietStep`, [async-lb.md](async-lb.md), "Quiet steps")
+is a load-balancing step that no `AtSync` starts: the program has stopped
+every migratable element itself and promises total quiet: at the call every
+write, signal and get has landed and every counter's round has fired, and
+from the call until the step's `done` no element runs an entry method and no
+object writes, reads, signals, destroys or makes a region or counter. The
+regions treat it as a step every element joined with a blocking `AtSync`
+(cells M143-M146):
+
+- **The migration.** `migratesAtSyncStep` accepts a balancer's migration
+  (`isLBOrderedMigrate`, `lbOrderedTo`) while `LBManager::quietStepInFlight()`
+  holds on the PE, in place of the check that every element of the location
+  record joined with a blocking `AtSync`; `+LBAsync` and `lbOrderedAsync`
+  still refuse it. Everything above then runs unchanged: count requests and
+  step holds (which also make a direct write still in flight at the call,
+  against the promise and not checked itself, land before the pack:
+  `region_quiet -start inflight`; if that write completes a round whose action
+  is an entry method of the owner element, the action is sent inline to the
+  element inside the step and the delivery check aborts it, which is why
+  `-start inflight` sends its action to Main); access updates after the
+  arrival, and the arrival held until every origin has acknowledged, so the
+  step's resume, and `done` after it, come after every update; device contents
+  copied before the element resumes (P30). The count requests and access
+  updates reach origin elements as `ckPersistentControl`, which the step's
+  delivery check (`CkLocRec::invokeEntry`) lets through
+  (`CkPersistentQuietEntry`).
+- **The window after the arrival** (Q36, Q41). Quiet-step elements get no
+  `ResumeFromSync`, so `CkSyncBarrier::resumeClients` calls
+  `CkPersistentQuietStepResumed` on each PE before it clears the flag and
+  before its contribution to `done`'s reduction; it clears `stepArrived` on
+  every record in the PE's `byInc` table. Every record with the flag set
+  arrived at this step: a PE with an `AtSync` client refuses the quiet step
+  (M136), and the previous quiet step's resume cleared the rest. Every arrival
+  of the step was reported only after its acknowledgements, so no update is
+  outstanding (`region_quiet`: W[1] destroys its region and W[0] is deleted
+  right after the last `done`).
+- **The check** (M146, error-checking builds). `checkNotQuiet` aborts a call
+  on a PE whose quiet step is in flight, naming the call and the cell:
+  `CkPut` and `CkGet` (`CkTargetPath::enter`), `CkSignal`, `CkRegion::destroy`
+  and `CkCounter::destroy`, the release of a live handle, and every new region
+  or counter (`runningRecord`). It covers what the delivery check does not:
+  groups, nodegroups and chares, and an element's `ckAboutToMigrate`, `pup`
+  and `ckJustMigrated` (`region_quiet groupwrite`, `justmigrated` and one
+  `quiet_` mode per call). It sits at the program's calls only, on the PE
+  that makes the call: a nodegroup's destroy or release made on another PE
+  of the node is checked there, before it is forwarded to the owner's PE,
+  and the forwarded `OpDestroy` or `OpRelease` is not checked again, since
+  the owner's PE may have entered the step after the call
+  (`quiet_ng_release`, `quiet_ng_release_counter`; `ngrelease` checks that
+  the owner's PE tears both down inside its step). So the migration path
+  itself passes: the pack, the `pup` of regions, counters and targets (`arrivingRecord`,
+  `reopen`, `CkTargetUnpacked`), `destroy` and the destructor of the copy a
+  migration leaves behind (`Moved`, which return before the check), and the
+  runtime's messages. Production builds have no check.
+- **Message mode.** An owner whose targets go by messages asks no counts,
+  sends no update and has no window, and migrates at any time. A
+  write, signal or get by message that was still in flight at the call
+  reaches its owner during the step as `ckPersistentData`, which the delivery
+  check aborts with its own text (`CkPersistentQuietEntry`, M146;
+  `region_quiet datahold` holds a write back and hands it on inside the step).
+  `region_quiet -start inflight` under `+region_messages` calls only once
+  every round has landed.
+
 ### Checkpoints
 
 A target unpacked from a checkpoint gets `RestoredFromCheckpoint` and is not
@@ -1938,12 +2003,15 @@ and under 13 ns between processes on Anvil.
   holds (`raiseStepHold`, `stepHoldRecheck`, `stepHoldPoll`),
   `pupOwnerSection`, `CkPersistentArrived`), and
   the statistics' output (`CkPersistentExit`).
+- `src/ck-core/cksyncbarrier.C`: `CkPersistentQuietStepResumed` in
+  `resumeClients` (Quiet steps).
 - `src/ck-core/cklocrec.h`: `CkLocRec::persistent`; the held arrival
   (`arrivalReportHeld`, `heldLedgerSrcPe`, `heldLedgerStep`,
   `reportHeldArrival`, `takeHeldArrival`, `CkHeldArrival`).
 - `src/ck-core/cklocation.C`: `CkPersistentScope` around `callMethod`,
   `resumeFromSync` and the element's pup at arrival;
   `CkPersistentResumeFromSync` in `ckResumeFromSync` (Q36);
+  `CkPersistentQuietEntry` in `CkLocRec::invokeEntry` (Quiet steps);
   `CkPersistentPupElement` in `pupElementsFor`; `CkLocMgr::migratesAtSyncStep`,
   `CkPersistentBeforeMigrate` and `CkPersistentPack` in `emigrate` (and
   `CkPersistentMigrationDropped` where CMK_GPU drops the move), which sets

@@ -113,6 +113,17 @@
  * array there is allowed, and its destroys wait for every origin in another
  * array to have the new access.
  *
+ * A quiet step (CkStartQuietStep) counts as such a step for every element,
+ * whether or not it uses AtSync: its migrations follow the rules above, and an
+ * owner that migrated at it may destroy and be deleted again from the step's
+ * done callback on. The program calls it once every write, signal and get has
+ * landed, every counter's round has fired and each put's and get's done
+ * callback has run. From the call until done, no object writes, reads,
+ * signals, destroys or makes a region or counter. Error-checking builds abort
+ * such a call on a PE whose quiet step is in flight, and under
+ * +region_messages a put, signal or get request by message that reaches its
+ * owner during the step.
+ *
  * Under +region_messages the targets of an array element's host regions and
  * counters go as messages to the owner element (the manual's "Message Mode";
  * doc/internals/persistent-family.md, Message mode). Such an owner (one with
@@ -422,7 +433,8 @@ class CkMigratable;
 void CkPersistentInit(char** argv);
 // CkLocMgr::emigrate, first: aborts unless an element that owns live regions
 // or counters, or holds attachments, is migrating at a load-balancing step it
-// joined with a blocking AtSync (atSync, CkLocMgr::migratesAtSyncStep);
+// joined with a blocking AtSync, or at a quiet step (atSync,
+// CkLocMgr::migratesAtSyncStep);
 // under +region_messages, also an owner whose targets all go by messages and
 // an origin with no attachment, at any time. At such a step, or for such a
 // migration outside one, raises a migration hold of rec while the element has
@@ -464,6 +476,15 @@ void CkPersistentElementDeleted(CkMigratable* elt);
 // ResumeFromSync: aborts if an element of its location record owns live
 // regions or counters with origins other than itself (Kale's decision Q63).
 void CkPersistentReadyMigrateOff(CkMigratable* elt);
+// This PE's quiet step resumes (CkSyncBarrier::resumeClients, before its flag
+// clears): the owners that arrived here at the step may destroy and be deleted
+// again, as at ResumeFromSync.
+void CkPersistentQuietStepResumed();
+// A delivery to array element elt during its PE's quiet step
+// (CkLocRec::invokeEntry): true for the regions' control entry
+// (ckPersistentControl), which the step's migrations need; aborts for
+// ckPersistentData, a write still in flight at the call; false otherwise.
+bool CkPersistentQuietEntry(int epIdx, const char* elt);
 // A load-balancing migration that CkPersistentBeforeMigrate let through is dropped
 // without a pack: the counts its owners asked for are let go.
 void CkPersistentMigrationDropped(CkLocRec* rec);

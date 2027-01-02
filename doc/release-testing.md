@@ -134,7 +134,13 @@ with `TESTRUN_PROCS=2` added), whose `-R` (a channel
 sent again and assigned over a sender's copy that has put) and `-D` (a
 sender's copy assigned over with a put not done) must abort with the messages
 of `ABORT_R` and `ABORT_D` in chantest's Makefile; `-n` and `-o` are counted as
-skipped with two processes.
+skipped with two processes. In all four layouts run `chantest +pe 2 -Q
++balancer RotateLB` and `chantest +pe 2 -L +balancer RotateLB` three times
+each (quiet steps with open channels, cell M147 quietCkChannel; both must
+pass). In this build `make test-abort` counts its quiet-step rows (`-A` and
+the six `-E` rows) as "skipped (no error checking)": the checks they test are
+compiled only with error checking, and the error-checking build below runs
+them.
 
 Then `make` in `tests/charm++/cuda/chanattach` of the build directory and run
 `chanattach +pe 6` with `-variant 0` to `5` three times each in
@@ -152,6 +158,26 @@ run `chanrestart +pe 2` and then `chanrestart +pe 2 +restart chanrestart.log`
 three times each: the second run constructs the channel again after the
 restart and the sender assigns it over its restored copy, as the manual says
 to do. The second run must print `[chanrestart] PASS`.
+
+Then `make test-quiet` in `tests/charm++/cuda/persistent` of the build
+directory, with the launcher of `make test-abort` above (it runs one and two
+processes itself): `region_quiet -device`, a halo of device regions across
+quiet steps with every cell migrating at each (cell M144 quietDeviceRegions).
+Every row must print `region_quiet: PASS`; a row that prints
+`region_quiet: skipped:` did not see the GPUs and tested nothing.
+
+The quiet-step checks (cells M146 quietRegionUse and M147 quietCkChannel) are
+compiled only with error checking, which `--with-production` turns off. Build
+a second tree with error checking, `./build charm++ reconverse-linux-x86_64
+cuda -j8 -g --suffix=ec` (a Debug build, directory
+`reconverse-linux-x86_64-cuda-ec`), and in the one-process and IPC layouts
+(the first two) run against it: `chantest +pe 2 -L +balancer RotateLB` three
+times (a lookup handed on inside the step must pass the check), `make
+test-abort` in chantest with the launcher above, with and without
+`TESTRUN_PROCS=2` (its `-A` and `-E` rows must abort with `ABORT_A` and the
+`ABORT_E` messages), and `make -C tests/charm++/cuda/persistent test-quiet`. No row
+in this build may print "skipped (no error checking)": a row that does ran
+against a build without error checking and tested nothing.
 
 Every run must print `[chantest] PASS`. Record how many runs read a staged put
 (the `staged put read` count of the `CHAN-STATS` lines); in the third layout
