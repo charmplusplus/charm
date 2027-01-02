@@ -197,20 +197,16 @@ static inline void CharmLibInit(MPI_Comm userComm, int argc, char **argv) {
   CharmInteropBootstrap(userComm, "CharmLibInit", argv, &rank, &size, userPmi,
                         sizeof(userPmi));
   CharmLibInitWorld(argc, argv);
-  if (CmiMyNode() != rank || CmiNumNodes() != size) {
-    fprintf(stderr,
-            "CharmLibInit: Charm++ process %d of %d is rank %d of %d in the "
-            "communicator; the launcher gave Charm++ and MPI different "
-            "process numbering, which MPI interop requires to match.\n",
-            CmiMyNode(), CmiNumNodes(), rank, size);
-    if (userPmi[0])
-      fprintf(stderr,
-              "CharmLibInit: LCT_PMI_BACKEND=%s was set in the environment, "
-              "so LCI did not use the tcp bootstrap that CharmLibInit sets "
-              "up; unset it for MPI interop.\n", userPmi);
-    fflush(stderr);
-    MPI_Abort(MPI_COMM_WORLD, 1);
-  }
+  // Charm++ is running: abort through CmiAbort, whose hook ends the MPI job.
+  if (CmiMyNode() != rank || CmiNumNodes() != size)
+    CmiAbort("CharmLibInit: Charm++ process %d of %d is rank %d of %d in the "
+             "communicator; the launcher gave Charm++ and MPI different "
+             "process numbering, which MPI interop requires to match.%s%s%s",
+             CmiMyNode(), CmiNumNodes(), rank, size,
+             userPmi[0] ? " LCT_PMI_BACKEND=" : "", userPmi,
+             userPmi[0] ? " was set in the environment, so LCI did not use the tcp "
+                          "bootstrap that CharmLibInit sets up; unset it for MPI interop."
+                        : "");
 }
 
 // CharmMpiMain's exit hook (CmiSetExitHook): the runtime calls it once per
