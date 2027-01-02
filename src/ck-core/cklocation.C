@@ -3337,7 +3337,8 @@ bool CkLocRec::invokeEntry(CkMigratable* obj, void* msg, int epIdx, bool doFree)
       lbmgr->getLBDB()->LbObj(ldHandle)->ObjData().migratable && !quietStepTraffic(msg, epIdx, idx2str(idx)))
     CkAbort("Entry method %s delivered to migratable array element %s on PE %d during a quiet "
             "step: from CkStartQuietStep until its done callback, the program must not send to "
-            "migratable array elements\n",
+            "migratable array elements, or have anything for one still in flight at the call (a "
+            "message, a counter's action, a done callback)\n",
             _entryTable[epIdx]->name, idx2str(idx), CkMyPe());
 #endif
   // Records a deletion during the call: of the record (~CkLocRec), or of the

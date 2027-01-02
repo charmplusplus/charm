@@ -1388,13 +1388,17 @@ regions treat it as a step every element joined with a blocking `AtSync`
   record joined with a blocking `AtSync`; `+LBAsync` and `lbOrderedAsync`
   still refuse it. Everything above then runs unchanged: count requests and
   step holds (which also make a direct write still in flight at the call,
-  against the promise and unchecked, land before the pack: `region_quiet
-  -start inflight`); access updates after the arrival, and the arrival held
-  until every origin has acknowledged, so the step's resume, and `done` after
-  it, come after every update; device contents copied before the element
-  resumes (P30). The count requests and access updates reach origin elements
-  as `ckPersistentControl`, which the step's delivery check
-  (`CkLocRec::invokeEntry`) lets through (`CkPersistentQuietEntry`).
+  against the promise and not checked itself, land before the pack:
+  `region_quiet -start inflight`; if that write completes a round whose action
+  is an entry method of the owner element, the action is sent inline to the
+  element inside the step and the delivery check aborts it, which is why
+  `-start inflight` sends its action to Main); access updates after the
+  arrival, and the arrival held until every origin has acknowledged, so the
+  step's resume, and `done` after it, come after every update; device contents
+  copied before the element resumes (P30). The count requests and access
+  updates reach origin elements as `ckPersistentControl`, which the step's
+  delivery check (`CkLocRec::invokeEntry`) lets through
+  (`CkPersistentQuietEntry`).
 - **The window after the arrival** (Q36, Q41). Quiet-step elements get no
   `ResumeFromSync`, so `CkSyncBarrier::resumeClients` calls
   `CkPersistentQuietStepResumed` on each PE before it clears the flag and

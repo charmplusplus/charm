@@ -536,9 +536,9 @@ class Ctl : public CBase_Ctl {
     handOn();
     CkAbort("region_quiet: datahold: the write delivered inside PE 1's quiet step did not abort\n");
 #else
-    CkAbort("region_quiet: datahold skipped (no error checking): ckPersistentData: a region write by message "
-            "reached array element (held) on PE %d during a quiet step [combo M146]: it was still in flight at "
-            "CkStartQuietStep\n", CkMyPe());
+    CkAbort("region_quiet: datahold skipped (no error checking): ckPersistentData: a put, signal or get request "
+            "by message reached array element (held) on PE %d during a quiet step [combo M146]: it was still in "
+            "flight at CkStartQuietStep\n", CkMyPe());
 #endif
   }
 

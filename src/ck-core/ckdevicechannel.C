@@ -1448,7 +1448,8 @@ bool CkDeviceChannelQuietEntry(int epIdx, void* msg, const char* elt) {
   if (ev.kind == CkChannelEvent::ANNOUNCE)
     CkAbort("CkPut: put %llu of PE %d into channel %llx of array element %s reached PE %d during a quiet step "
             "[combo M147]: the put was still in flight at CkStartQuietStep. Call CkStartQuietStep only after "
-            "every put has landed (its receiver took the arrived event and released it)\n",
+            "every put has landed (its receiver took the arrived event and released it, and its done callback "
+            "ran)\n",
             (unsigned long long)ev.seq, ev.sender_pe, (unsigned long long)ev.channel, elt, CkMyPe());
   return ev.kind == CkChannelEvent::RESOLVE;
 }

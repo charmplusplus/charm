@@ -4056,8 +4056,9 @@ The detailed APIs of these two methods are described as follows:
    once per step, from any object on any PE, at a point where the program
    is entirely quiet: every message it sent to migratable array elements
    has been delivered, no operation of its own is outstanding (region
-   writes and channel puts have landed), and no migratable array element
-   will run an entry method until the callback runs. The usual point is
+   writes and channel puts have landed, and their done callbacks have run),
+   and no migratable array element will run an entry method until the
+   callback runs. The usual point is
    the target of a reduction that every element joins when its iteration
    is done. A quiescence detection
    callback also works, for a program that cannot tell when its own
@@ -12030,8 +12031,9 @@ same PE, a ``release()`` left for ``ResumeFromSync`` never runs, and the program
 hangs.
 
 **Quiet steps.** At a quiet step (``CkStartQuietStep``) channels stay open
-and their receivers migrate as above. Call it only once every put has landed
-and its receiver has taken the ``arrived`` event and called ``release()``;
+and their receivers migrate as above. Call it only once every put has landed,
+its receiver has taken the ``arrived`` event and called ``release()``, and
+each put's done callback has run;
 from the call until ``done`` no object puts, attaches, releases, constructs or
 destroys a channel (by ``destroy()``, or by destroying the receiver's
 ``CkChannel`` object), an element's ``ckAboutToMigrate``, ``pup`` and
@@ -12543,22 +12545,24 @@ again after the migration. An element with none of these migrates as any
 other, and an element that holds targets it has never used may migrate at any
 time.
 
-**Quiet steps.** A quiet step (``CkStartQuietStep``, "Quiet steps" in
-"Load Balancing Chare Arrays") counts as a step that every element joined
-with a blocking ``AtSync()``: regions and counters, of host or device
-memory, migrate with their elements as described here, and an owner that
-migrated may destroy its regions and counters, or be deleted, from the
-step's ``done`` callback on. The step needs total quiet: call
-``CkStartQuietStep`` only once every write, signal and get has landed and
-every counter's round has fired (from the last round's action, or from a
-reduction that every element joins after its round), and from the call
-until ``done`` no object writes, reads, signals, destroys or makes a region
-or counter, an element's ``ckAboutToMigrate``, ``pup`` and
+**Quiet steps.** A quiet step (``CkStartQuietStep``, "Quiet steps" in "Load
+Balancing Chare Arrays") counts as a step that every element joined with a
+blocking ``AtSync()``: regions and counters, of host or device memory,
+migrate with their elements as described here, and an owner that migrated
+may destroy its regions and counters, or be deleted, from the step's
+``done`` callback on. The step needs total quiet: call ``CkStartQuietStep``
+only once every write, signal and get has landed, every counter's round has
+fired (from the last round's action, or from a reduction that every element
+joins after its round), and each put's and get's done callback has run; from
+the call until ``done`` no object writes, reads, signals, destroys or makes
+a region or counter, an element's ``ckAboutToMigrate``, ``pup`` and
 ``ckJustMigrated`` included. A build with error checking aborts such a call
-on a PE whose quiet step is in flight, and under ``+region_messages`` a
-write that reaches its owner during the step, naming the quiet step
-``[combo M146]``; a direct write still in flight at the call is not
-checked.
+on a PE whose quiet step is in flight, and under ``+region_messages`` a put,
+signal or get request by message that reaches its owner during the step,
+naming the quiet step ``[combo M146]``. A direct write still in flight at
+the call is not checked itself; if it completes a round whose action is an
+entry method of the owner element, that action is delivered inside the step
+and aborts as any message to a migratable element does.
 
 **At the step, work in progress delays the element's migration.** The element
 need not wait, before calling ``AtSync``, for its own transfers, for its
