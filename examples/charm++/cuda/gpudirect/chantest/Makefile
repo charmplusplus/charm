@@ -101,11 +101,16 @@ QUIET = +balancer RotateLB
 
 # Each run must exit nonzero and print ABORT_$(1). -n and -o need one process:
 # with TESTRUN_PROCS=2 they stop at chantest's own check, counted as skipped.
+# -A and -E need a build with error checking: in another, chantest aborts with
+# "[chantest] -A skipped (no error checking): ..." (text that also matches
+# ABORT_A), counted as skipped.
 # $(1): the mode letter; $(2): more arguments
 define expect_abort
 	@$(call run, ./$(TARGET) +p2 -$(1) $(2) ) > abort-$(1).out 2>&1; rc=$$?; \
 	if grep -q "need both PEs in one process" abort-$(1).out; then \
 	  echo "chantest -$(1) skipped (needs one process)"; \
+	elif grep -qF "[chantest] -$(1) skipped (no error checking)" abort-$(1).out; then \
+	  echo "chantest -$(1) skipped (no error checking)"; \
 	elif [ $$rc -eq 0 ]; then \
 	  cat abort-$(1).out; echo "chantest -$(1): expected a nonzero exit"; exit 1; \
 	elif ! grep -qE "$(ABORT_$(1))" abort-$(1).out; then \
