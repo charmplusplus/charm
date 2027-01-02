@@ -167,7 +167,6 @@ mainmodule shrink {
   };
   group [migratable] Branch {
     entry Branch();
-    entry void quietDone();
     entry void useChares(CProxy_Worker worker);
     entry void briefsGone(int workerPe, int makerPe);
     entry void makeWorker(int pe);

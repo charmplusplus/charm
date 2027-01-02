@@ -4054,15 +4054,21 @@ The detailed APIs of these two methods are described as follows:
       CkStartQuietStep(CkCallback(CkIndex_Main::afterStep(), mainProxy));
 
    once per step, from any object on any PE, at a point where the program
-   knows that no migratable array element will run an entry method until
-   the callback runs: normally in the target of a reduction that every
-   element joins when its iteration is done. A quiescence detection
+   is entirely quiet: every message it sent to migratable array elements
+   has been delivered, no operation of its own is outstanding (region
+   writes and channel puts have landed), and no migratable array element
+   will run an entry method until the callback runs. The usual point is
+   the target of a reduction that every element joins when its iteration
+   is done. A quiescence detection
    callback also works, for a program that cannot tell when its own
    messages have been consumed, but costs more at scale. The step starts
    on every PE, the balancer decides and
    migrates elements as at an ``AtSync`` step, every PE resumes together,
    and then the callback (``done``) runs once, after every PE has left the
-   step. ``done`` may be any callback, a broadcast to an array included.
+   step. ``done`` runs on PE 0, which stays in every rescale: an entry
+   method of the main chare or of a group element on PE 0, or a C function
+   callback made on PE 0. The call aborts for any other callback; a program
+   that wants ``done`` at its array broadcasts from there.
    Elements set ``usesAtSync`` to false, do not call ``AtSync``, and are
    not resumed (no ``ResumeFromSync``); ``ckAboutToMigrate``, ``pup`` and
    ``ckJustMigrated`` still run for the elements that migrate. Groups,
@@ -4078,15 +4084,6 @@ The detailed APIs of these two methods are described as follows:
    (``[inline]`` and ``[local]`` entry methods, TRAM's local delivery) are
    not checked.
 
-   The promise is total quiet: at the call no operation the program made is
-   outstanding, so every message to a migratable element has been delivered,
-   region writes and channel puts have landed and counters' rounds have
-   fired, and none is made until ``done``. During the step the only messages
-   delivered to migratable elements are the runtime system's own migration
-   traffic. A build with error checking also aborts a region or channel call
-   during the step, and a region write or channel put that was still in flight
-   at the call (:numref:`regions` and :numref:`gpuchannels`, "Quiet steps").
-
    A balancer must be loaded (``+balancer``). A pending rescale request is
    carried out at a quiet step. Refused, each with an abort that names its
    cell: a registered AtSync client on a PE (a program uses AtSync steps
@@ -4097,9 +4094,7 @@ The detailed APIs of these two methods are described as follows:
    step after an insertion from that array's own reduction or from
    quiescence detection; M142), and a second call for the same step. Do
    not start a quiet step while a step started with ``CkStartLB`` is in
-   flight. If the step carries a rescale, ``done`` must not name a PE that
-   the rescale removes (a broadcast or an array element never does); a PE
-   that is kept is renumbered.
+   flight.
 
 .. _lbmigobj:
 

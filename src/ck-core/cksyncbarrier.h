@@ -108,7 +108,6 @@ public:
   void checkBarrier();
   void kick(int kickEpoch, int sourceNode, int sourcePe);
   void quietStart(int epoch, const CkCallback& done);
-  void rescaleReset();
 
   LDBarrierClient addClient(Chare* chare, std::function<void()> fn, int epoch = -1);
   template <typename T>

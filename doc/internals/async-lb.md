@@ -367,8 +367,8 @@ migratable array element while its PE's quiet step is in flight
 (`CkLocRec::invokeEntry`). An element arriving with `pup_buffer` data aborts
 (`zcPupIssueRgets`, M141): the resume would not wait for its gets. A rescale
 request is carried out at a quiet step like at any step, after M56's checks;
-`done` is renumbered at the rescale point (`CkSyncBarrier::rescaleReset`), and
-a PE that joins gets the step's flag and `done` with PE 0's groups
+`done` runs on PE 0 (checked at the call), which keeps its number in every
+rescale (P25), so `done` needs no renumbering. A PE that joins gets the step's flag and `done` with PE 0's groups
 (`CkSyncBarrier::pup`, which a restart from disk clears), so it counts as in the
 step (`stepInFlight`) and joins the reduction to `done` at its resume. The
 runtime does not call `UserSetLBLoad` at a quiet step; a model-loaded element
