@@ -3840,18 +3840,18 @@ bool unjoinedDeviceMove(CkLocRec* rec, int toPe, const CkPersistentObj* po, bool
 
 // The remedy +region_messages offers a record that a migration outside a
 // step refuses, or why it does not: under the option only direct
-// attachments are refused, and an owner of a device region that did not join
-// the step that moves it is refused there too, unless the move leaves from
-// its safe point (M122).
+// attachments are refused. For an owner of a device region it states M122's
+// exception, which applies only to a balancer's move at a step the element
+// did not join (this migration may be one or not).
 const char* msgRemedy(const CkPersistentObj* po) {
   if (g_messages)
     return " (+region_messages does not cover it: it holds attachments of direct targets, those of regions of "
            "owners that are not array elements)";
   if (ownsDeviceRegion(po))
     return " Or run with +region_messages, under which an array element that holds no attachment of a direct "
-           "target migrates at any time; but an element that owns a region of device memory and does not join "
-           "the step that moves it is refused there too unless the move leaves from its own ReadyMigrate(true) "
-           "[combo M122]";
+           "target migrates at any time, except that an owner of a region of device memory moved by the "
+           "balancer at a step it did not join (it did not call AtSync) leaves only from its own "
+           "ReadyMigrate(true) [combo M122]";
   return " Or run with +region_messages, under which an array element that holds no attachment of a direct "
          "target migrates at any time";
 }

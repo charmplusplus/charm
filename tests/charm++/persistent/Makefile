@@ -187,7 +187,7 @@ else
 STREAM_HOST_MSG = a stream with a host region of an array element under +region_messages.*\[combo P35\]; give no stream and a host source
 endif
 ORIGIN_GONE_MSG = have not completed \[combo M123\]: their .local or .done had not fired
-REMEDY_M122_MSG = \[combo P3/M24/M40\]. .*is refused there too unless the move leaves from its own ReadyMigrate(true) \[combo M122\]
+REMEDY_M122_MSG = \[combo P3/M24/M40\]. .*at a step it did not join (it did not call AtSync) leaves only from its own ReadyMigrate(true) \[combo M122\]
 UNJOINED_DEVICE_MSG = which owns a region of device memory, at a load-balancing step it did not join .* \[combo M122\]
 NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
 NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
