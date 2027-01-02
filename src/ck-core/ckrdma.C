@@ -903,6 +903,7 @@ envelope* CkRdmaIssueRgets(envelope *env, ncpyEmApiMode emMode, void *forwardMsg
       case CkNcpyMode::MEMCPY:  // Invoke the bcast Ack Handler after 'numops' memcpy operations are complete
                                 CkAssert(source.refAckInfo != NULL);
                                 CkRdmaEMBcastAckHandler((void *)source.refAckInfo);
+                                forwardMessageToPeerNodes(copyenv, copyenv->getMsgtype());
                                 return copyenv;
                                 break;
 
@@ -1247,6 +1248,7 @@ void CkRdmaEMBcastAckHandler(void *ack) {
 #if CMK_REG_REQUIRED
       deregisterMemFromMsg(myMsg);
 #endif
+      forwardMessageToPeerNodes(myMsg, myMsg->getMsgtype());
 
       // enquque message to execute EM on the intermediate node
       enqueueNcpyMessage(bcastAckInfo->pe, bcastInterimAckInfo->msg);
@@ -1272,6 +1274,17 @@ void forwardMessageToChildNodes(envelope *myChildrenMsg, UChar msgType) {
   int rootNode = getRootNode(myChildrenMsg);
   CkPackMessage(&myChildrenMsg);
   CkRdmaSendBcastMsgToChildNodes(myChildrenMsg, rootNode);
+}
+
+// Reached only by an immediate group broadcast; reconverse builds set CMK_IMMEDIATE_MSG 0.
+void forwardMessageToPeerNodes(envelope *myMsg, UChar msgType) {
+#if CMK_SMP
+  if(msgType == ForBocMsg) {
+    if(CMI_ZC_MSGTYPE(myMsg) == CMK_ZC_SEND_DONE_MSG)
+      CkPackMessage(&myMsg);
+    CmiForwardMsgToPeers(myMsg->getTotalsize(), (char *)myMsg);
+  }
+#endif
 }
 
 void handleBcastEntryMethodApiCompletion(NcpyOperationInfo *info){
@@ -1363,6 +1376,9 @@ void handleMsgUsingCMAPostCompletionForSendBcast(envelope *copyenv, envelope *en
 
   if(t.child_count == 0) { // child node
 
+    // Only forwarding is to peer PEs
+    forwardMessageToPeerNodes(copyenv, copyenv->getMsgtype());
+
     // enqueue message to execute EM on the child node
     enqueueNcpyMessage(CkMyPe(), copyenv);
 
@@ -1388,6 +1404,10 @@ void processBcastSendEmApiCompletion(NcpyEmInfo *ncpyEmInfo, int destPe) {
   CkPackMessage(&myEnv);
 
   if(t.child_count == 0) { // Child Node
+
+    // Since I am a child node, no more forwarding to any more childing
+    // Only forwarding is to peer PEs
+    forwardMessageToPeerNodes(myEnv, myEnv->getMsgtype());
 
     // enquque message to execute EM on the child node
     enqueueNcpyMessage(destPe, myEnv);

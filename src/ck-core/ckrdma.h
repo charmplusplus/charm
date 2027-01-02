@@ -303,6 +303,8 @@ void CkRdmaSendBcastMsgToChildNodes(envelope *env, int rootNode);
 
 void forwardMessageToChildNodes(envelope *myChildrenMsg, UChar msgType);
 
+void forwardMessageToPeerNodes(envelope *myMsg, UChar msgType);
+
 void handleBcastEntryMethodApiCompletion(NcpyOperationInfo *info);
 
 void handleBcastReverseEntryMethodApiCompletion(NcpyOperationInfo *info);
