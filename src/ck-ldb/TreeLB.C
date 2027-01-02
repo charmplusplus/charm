@@ -418,13 +418,15 @@ void TreeLB::receiveDecision(TreeLBMessage* decision, int level)
   // values
   CmiInt8& incoming = expected_incoming[level];
   CmiInt8& outgoing = expected_outgoing[level];
+  // Before processDecision, which sends this PE's elements whose destination
+  // is known.
+  if (level == 0) lbmgr->arrivalWaitBegin();
   logic[level]->processDecision(decision, incoming, outgoing);
   // fprintf(stderr, "[%d] level=%d incoming=%d outgoing=%d\n", CkMyPe(), level, incoming,
   // outgoing);
   if (level == 0)
   {
     decision_received = true;
-    lbmgr->arrivalWaitBegin();
     if (load_received[level] > incoming) abortUnorderedArrival();
   }
   if (incoming == 0 && outgoing == 0)

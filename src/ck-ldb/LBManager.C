@@ -948,6 +948,17 @@ void LBManager::ledgerOpen(int step)
   ledgerStep = step;
   ledgerOpenTime = ledgerLastWarn = CkWallTimer();
   ledgerDoneFn = nullptr;
+  stampStepOrders(ledgerOpenTime);
+}
+
+// The first call of a step keeps its time, so a batched step keeps its first
+// batch's. The name is taken here: TreeLB switches to the next +balancer entry
+// before its resume.
+void LBManager::stampStepOrders(double t)
+{
+  if (stepOrdersAt >= 0 || CkMyPe() != 0 || !_lb_args.debug()) return;
+  stepOrdersAt = t;
+  stepOrdersLb = loadbalancers[currentLBIndex]->lbName();
 }
 
 int LBManager::ledgerRecord(int locMgr, CmiUInt8 id, int toPe)
@@ -1380,6 +1391,15 @@ void LBManager::ResetAdaptive()
 void LBManager::ResumeClients()
 {
 #if CMK_LBDB_ON
+  // Every balancer calls this when its resume reduction arrives, which every
+  // PE joins once its share of the step has landed.
+  if (stepOrdersAt >= 0)
+  {
+    if (syncResumeStep() && step_rescale == 0 && !rescale_follow_up)
+      CkPrintf("CharmLB> %s step %d: orders to landing %.3f ms\n", stepOrdersLb, step() - 1,
+               (CkWallTimer() - stepOrdersAt) * 1e3);
+    stepOrdersAt = -1.0;
+  }
   // Every move this step ordered from this PE leaves before the step is handed
   // back here. Under +LBAsync a move is posted to this PE's queue
   // (CkLocRec::recvMigrate), and the message that drives this resume -- the

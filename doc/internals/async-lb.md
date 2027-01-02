@@ -4,7 +4,8 @@ A balancing step is joined in two halves, `AtSyncStart()` and `AtSyncWait()`;
 `AtSync()` is the two back to back. Under `+LBAsync` an element keeps running
 between them, so the strategy and the migrations overlap the application. This
 chapter describes how an element joins and is handed back a step, how a
-distributed step knows its moves are done (the move ledger), how a centralized
+distributed step knows its migrations are done (the move ledger), how long a
+step's migrations take from orders to landing (`+LBDebug`), how a centralized
 decision reaches the PEs (`+LBPeerDecision`), how MetaBalancer agrees on when to
 balance from GPU loads (`+MetaLBGpuTrigger`), and how loads are measured while
 elements keep running. User-facing behavior is in the manual, section "Load
@@ -446,6 +447,50 @@ then end the step on arrival counts and print no stall report. HybridBaseLB
 opens no ledger and does not call `arrivalWaitBegin`, so it has neither
 report.
 
+## Orders to landing
+
+With `+LBDebug 1` or higher, PE 0 prints one line at the end of each
+balancing step that resumes together:
+
+    CharmLB> <balancer> step <n>: orders to landing <t> ms
+
+The start is when PE 0 received its orders for the step, before it sends
+its own elements at the step's lowest level (TreeLB can send some earlier,
+between subtrees): `LBManager::arrivalWaitBegin` (CentralLB's
+`ProcessReceiveMigration` and `ProcessMigrationDecision`, TreeLB's level-0
+`receiveDecision`) or `ledgerOpen` (DistBaseLB's
+`ProcessMigrationDecision`), through `stampStepOrders`. A batched step keeps
+its first batch's time. The balancer's name is taken at the start as well:
+TreeLB switches to the next `+balancer` entry in `lb_done`, before its
+resume. The end is PE 0's `LBManager::ResumeClients`, which every family
+calls when its resume reduction arrives; each PE joins that reduction only
+once its share of the step has landed, so `<t>` includes the reduction's own
+latency. Both times are PE 0's (`CkWallTimer`).
+
+"Landing" means that every migrated element has registered at its
+destination: the arrival counts and the move ledger above. An element's
+`pup_buffer` data and device buffers fetched by zero-copy gets may still be
+arriving then (Arrival accounting, above), so those transfers can end after
+the line.
+
+Other PEs can receive their orders before PE 0: DiffusionLB's processes
+finish their placements at different times, and in a TreeLB tree of three or
+more levels other processes' strategies can finish before PE 0's. `<t>` then
+leaves out the migrations that started earlier.
+
+No line is printed for a step resumed PE by PE (`+LBNoSyncResume`), for a
+step that carries a rescale request or the step that follows one that added
+PEs, on one PE by CentralLB and DistBaseLB (they skip the step there), or
+by HybridBaseLB, which calls neither `arrivalWaitBegin` nor `ledgerOpen`. PE 0 keeps the time and the name, and nothing is sent.
+lbsweep's `landing` lines (batched GreedyRefineCentralLB, TreeLB with its
+root on PE 3 and with three levels, DiffusionLB, DistributedLB, and
+DistributedLB followed by RotateLB) check one line per step with the
+balancer's name. In the CentralLB line each time must also be at most the
+step's duration that PE 0 prints in `CheckMigrationComplete`, whose interval
+contains this one (`landing.awk`); TreeLB's `[0] lb time` and DistBaseLB's
+step duration are read before `LBManager::ResumeClients`, so they bound
+nothing.
+
 ## Peer decision
 
 With `+LBPeerDecision` (forced by `+LBAsync`) `CentralLB::ApplyDecision` calls
@@ -810,7 +855,8 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
 - src/ck-core/cklocation.h, cklocrec.h: migration message fields, `lbLedgerStep`.
 - src/ck-ldb/LBManager.{h,C,ci}: `+LBAsync`, `CkLBSetAsync`, `resume_epoch`,
   the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`,
-  `set_avail_vector`, `setDecidedAvail`.
+  `set_avail_vector`, `setDecidedAvail`, the orders-to-landing line
+  (`stampStepOrders`, `ResumeClients`).
 - src/ck-ldb/DistBaseLB.C: barrier hold, ledger use, `initLB` and `pup`
   (restart); DistributedLB.C, DiffusionLB.C: their `pup`.
 - src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread, the
