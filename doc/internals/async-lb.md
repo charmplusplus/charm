@@ -455,7 +455,8 @@ balancing step that resumes together:
     CharmLB> <balancer> step <n>: orders to landing <t> ms
 
 The start is when PE 0 received its orders for the step, before it sends
-any of its own elements: `LBManager::arrivalWaitBegin` (CentralLB's
+its own elements at the step's lowest level (TreeLB can send some earlier,
+between subtrees): `LBManager::arrivalWaitBegin` (CentralLB's
 `ProcessReceiveMigration` and `ProcessMigrationDecision`, TreeLB's level-0
 `receiveDecision`) or `ledgerOpen` (DistBaseLB's
 `ProcessMigrationDecision`), through `stampStepOrders`. A batched step keeps
@@ -479,8 +480,8 @@ leaves out the migrations that started earlier.
 
 No line is printed for a step resumed PE by PE (`+LBNoSyncResume`), for a
 step that carries a rescale request or the step that follows one that added
-PEs, or by HybridBaseLB, which calls neither `arrivalWaitBegin` nor
-`ledgerOpen`. PE 0 keeps the time and the name, and nothing is sent.
+PEs, on one PE by CentralLB and DistBaseLB (they skip the step there), or
+by HybridBaseLB, which calls neither `arrivalWaitBegin` nor `ledgerOpen`. PE 0 keeps the time and the name, and nothing is sent.
 lbsweep's `landing` lines (batched GreedyRefineCentralLB, TreeLB with its
 root on PE 3 and with three levels, DiffusionLB, DistributedLB, and
 DistributedLB followed by RotateLB) check one line per step with the

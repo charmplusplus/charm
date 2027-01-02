@@ -709,4 +709,4 @@ smptest: all
 clean:
 	rm -f *.decl.h *.def.h *.o lbsweep sync_resume_check charmrun lbdump.* lbsim.out batched.out groups.out srcabort.out stall.out \
 	  evacuate.out decider.out scale0.* scale20.* nbors.out loop.out evacmetis.out cutrule.out \
-	  priced.out
+	  priced.out landing.out

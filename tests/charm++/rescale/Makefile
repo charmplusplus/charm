@@ -155,7 +155,7 @@ define aborts
 endef
 
 # lbrescale in $(1) processes, one PE each, with options $(2): exits with
-# status 0 and prints $(3), and $(4) if given.
+# status 0 and prints $(3), and $(4) if given, and does not print $(5) if given.
 define lbpasses
 	@TESTRUN_PROCS=$(1) $(call run, ./lbrescale +p$(1) $(2)) > lbrescale.out 2>&1; rc=$$?; \
 	cat lbrescale.out; \
@@ -165,6 +165,8 @@ define lbpasses
 	  echo "lbrescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
 	elif [ -n "$(4)" ] && ! grep -q "$(4)" lbrescale.out; then \
 	  echo "lbrescale $(2) in $(1) processes: '$(4)' missing"; exit 1; \
+	elif [ -n "$(5)" ] && grep -q "$(5)" lbrescale.out; then \
+	  echo "lbrescale $(2) in $(1) processes: '$(5)' present"; exit 1; \
 	fi
 	rm -f lbrescale.out
 endef
@@ -454,7 +456,7 @@ ifneq ($(RUN_PROCS),)
 	$(call lbpasses,3,$(LB) -refusepersistent -droplater,$(LB_PASSED),postponed at LB step 0 (1 of 10): [12] .*\[combo M33\])
 	$(call lbpasses,2,$(LB) -asyncelsewhere,$(LB_REFUSED)at step [0-9]*.*CkLBSetAsync.*\[combo M23\],$(LB_PASSED))
 	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1, and 0 processes wait to join.*\[combo P26\])
-	$(call lbpasses,3,$(LB_EVACUATE) +LBDebug 1 -keeplast,$(LB_EVACUATED),$(LB_EMPTIED))
+	$(call lbpasses,3,$(LB_EVACUATE) +LBDebug 1 -keeplast,$(LB_EVACUATED),$(LB_EMPTIED),step 0: orders to landing)
 	$(call lbpasses,3,$(LB) +rescale_test_evacuate -keeplast -slowstep,$(LB_PASSED),$(LB_EMPTIED))
 	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
 ifneq ($(TEST_TIER),pr)
