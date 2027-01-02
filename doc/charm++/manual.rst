@@ -12498,6 +12498,19 @@ again after the migration. An element with none of these migrates as any
 other, and an element that holds targets it has never used may migrate at any
 time.
 
+**Quiet steps.** A quiet step (``CkStartQuietStep``, "Quiet steps" in
+"Load Balancing Chare Arrays") counts as a step that every element joined
+with a blocking ``AtSync()``: regions and counters, of host or device
+memory, migrate with their elements as described here, writes issued
+before the call that are still in flight delay the owner's migration as
+below, and an owner that migrated may destroy its regions and counters, or
+be deleted, from the step's ``done`` callback on. From the call until
+``done``, no object writes, reads, signals, destroys or makes a region or
+counter, an element's ``ckAboutToMigrate``, ``pup`` and ``ckJustMigrated``
+included; a build with error checking aborts such a call on a PE whose
+quiet step is in flight, naming the quiet step ``[combo M146]``. Under
+``+region_messages`` nothing changes.
+
 **At the step, work in progress delays the element's migration.** The element
 need not wait, before calling ``AtSync``, for its own transfers, for its
 counters' actions, or for a round to complete. In the load-balancing step these
