@@ -663,8 +663,8 @@ migrate either side at any time.
 ## Quiet steps
 
 At a quiet step (`CkStartQuietStep`, [async-lb.md](async-lb.md), "Quiet
-steps"; cell M147 quietCkChannel) channels stay open, and a receiver the
-balancer moves migrates as above: its closing and the sender's
+steps"; cell M147 quietCkChannel) channels stay open, and the migration of a
+receiver that the balancer orders goes as above: its closing and the sender's
 acknowledgement, the answer to a lookup, the DONE of a read and the reads
 themselves are Converse messages, which the step's delivery check never sees.
 The program promises total quiet: every put has landed and been released at
