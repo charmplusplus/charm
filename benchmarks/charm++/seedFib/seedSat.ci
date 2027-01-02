@@ -1,0 +1,31 @@
+mainmodule seedSat {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Solver solverProxy;
+  readonly int numVars;
+  readonly int numClauses;
+  readonly int instance;
+  readonly int budget;
+  readonly int lifo;
+  readonly int shed;
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry [reductiontarget] void start();
+    entry void done(long tried, long solutions);
+    entry [reductiontarget] void sums(int n, double v[n]);
+    entry [reductiontarget] void leasts(int n, double v[n]);
+    entry [reductiontarget] void mosts(int n, double v[n]);
+  };
+
+  // The formula and the search state of one PE, used by the Search chares there.
+  group Solver {
+    entry Solver();
+    entry void report();
+  };
+
+  // Searches the part of the tree below the given decisions.
+  chare Search {
+    entry Search(bool isRoot, CProxy_Search parent, int n, short decisions[n]);
+    entry [expedited] void response(long tried, long solutions);
+  };
+};
