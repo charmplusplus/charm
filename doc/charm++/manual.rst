@@ -4390,8 +4390,8 @@ Below are the descriptions about the compiler and runtime options:
         objects, which costs a little on every send to an array element.
         It is off by default. The balancers that use the communication
         graph turn it on themselves: MetisLB, RecBipartLB and, with
-        several processes, DiffusionLB; so do *+LBDump* and
-        *+MetaLBModelDir*. Give this option for a balancer of your own
+        several processes, DiffusionLB; so do *+LBDump*,
+        *+LBPrintSummary* and *+MetaLBModelDir*. Give this option for a balancer of your own
         that reads the graph and does not call ``LBTurnCommOn()`` in its
         constructors.
 
@@ -11970,6 +11970,14 @@ sender's next put finds the receiver again:
      if (p.isUnpacking()) recv_ch.reopen(d_recv);
    }
 
+At a blocking ``AtSync`` load balancing step, a receiving element calls
+``release()`` on the puts it has taken before it calls ``AtSync``, if its
+sender may have another put queued on that channel. A queued put keeps the
+sending element from migrating, and a PE resumes the elements that migrated to
+it only after all of them have arrived. If the step sends both elements to the
+same PE, a ``release()`` left for ``ResumeFromSync`` never runs, and the program
+hangs.
+
 A ``pup`` that reopens the channel on unpack, as above, needs nothing more. A
 ``pup`` that cannot, because the new buffer exists only later (it is allocated
 after load balancing resumes the element, or asynchronously), calls
@@ -14272,7 +14280,9 @@ Figure :numref:`fig:ckgraph` explains the two data structures
 available to the strategy: ProcArray and ObjGraph. Using them, the
 strategy should assign objects to new processors where it wants to be
 migrated through the setNewPe() method. ``src/ck-ldb/GreedyLB.C`` can be
-referred.
+referred. If the strategy reads the communication graph, call
+``LBTurnCommOn()`` in both constructors of the balancer: recording is off
+by default (see ``+LBCommOn``).
 
 .. figure:: fig/ckgraph.png
    :name: fig:ckgraph

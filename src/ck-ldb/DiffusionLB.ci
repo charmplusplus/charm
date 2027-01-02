@@ -59,6 +59,13 @@ module DiffusionLB
           dimCrit.period = std::max(dimCrit.period, per);
         }
       }
+      // At most two children, added onto 0 in one addition each, which gives
+      // the same sum in either arrival order; this root's own totals go last.
+      serial
+      {
+        dimCrit.sumHost += sumHost;
+        dimCrit.sumDev += sumDev;
+      }
       if (myProc == 0)
       {
         serial { stepVerdict(); }
@@ -116,15 +123,23 @@ module DiffusionLB
             nborObjs[pos] = objCount;
           }
         }
-        serial "Plan" { pseudoLoadBalancing(); }
+        serial "Plan" { pseudoLoadBalancing(); pseudoIn.assign(neighborCount, 0.0); }
         for (tempItr = 0; tempItr < neighborCount; tempItr++)
         {
           when PseudoLoad[pseudoItr](int itr, double load, int proc) serial
           {
             const int pos = findNborIdx(proc);
             CkAssert(pos >= 0);
-            myPseudoLoad += load;
-            toSendLoad[pos] -= load;
+            pseudoIn[pos] = load;
+          }
+        }
+        // Added in neighbour order, not in the order the shares arrived.
+        serial
+        {
+          for (int i = 0; i < neighborCount; i++)
+          {
+            myPseudoLoad += pseudoIn[i];
+            toSendLoad[i] -= pseudoIn[i];
           }
         }
         serial "Convergence"

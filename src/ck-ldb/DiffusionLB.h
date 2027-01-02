@@ -96,6 +96,7 @@ private:
   std::vector<double> nborHostPerPe, nborDev;
   std::vector<int> nborPes, nborObjs;
   double myPseudoLoad, prevPseudoLoad;
+  std::vector<double> pseudoIn;  // this round's shares from each neighbour
   int pseudoItr, tempItr;
   bool pseudoConverged;
   // The round's largest change of notional load (share of max(load, mean))
