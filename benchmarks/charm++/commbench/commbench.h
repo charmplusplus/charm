@@ -127,6 +127,8 @@ struct Link {
   // this PE when a round completes) and the destroy callback.
   virtual CkCallback regionActionCallback() = 0;
   virtual CkCallback destroyedCallback() = 0;
+  // An array element: under +region_messages its regions' targets go by messages.
+  virtual bool arrayOwner() const { return false; }
 };
 
 // One end of the running case. An endpoint takes part in one case at a time.
@@ -153,7 +155,7 @@ struct Side {
   // estimate; -1 when the payload does not travel in a message.
   CmiInt8 msgBytes = -1;
   const char *persistentPath = nullptr;  // persistent.*: local_forward, rma_put, inline_message
-  const char *regionPath = nullptr;      // region.*: memcpy, ipc_arena, xpmem, put_signal, message
+  const char *regionPath = nullptr;      // region.*: memcpy, ipc_arena, xpmem, put_signal, message, charm_message
 
   CmiInt8 checked = 0, mismatches = 0, firstBad = -1;
   int badExpected = 0, badGot = 0;
@@ -233,11 +235,12 @@ void registerHandlerSide(Side *s);
 // How a put from this PE reaches a region on peerPe (cases/region.C):
 // memcpy (same process), ipc_arena (CkRegion::alloc memory, +ipc),
 // xpmem (the owner's memory, +ipcmode xpmem), put_signal (the network),
-// message (+nordma).
-enum RegionPath { RP_MEMCPY, RP_IPC_ARENA, RP_XPMEM, RP_PUT_SIGNAL, RP_MESSAGE, RP_COUNT };
+// message (+nordma), charm_message (an array element's region under
+// +region_messages: a Charm++ message to the element).
+enum RegionPath { RP_MEMCPY, RP_IPC_ARENA, RP_XPMEM, RP_PUT_SIGNAL, RP_MESSAGE, RP_CHARM_MESSAGE, RP_COUNT };
 extern const char *const kRegionPathName[RP_COUNT];
-int regionPathIndex(int peerPe, bool alloc);
-const char *regionPathTo(int peerPe, bool alloc);
+int regionPathIndex(int peerPe, bool alloc, bool arrayOwner);
+const char *regionPathTo(int peerPe, bool alloc, bool arrayOwner);
 
 // Collective patterns (--pattern halo3d|transpose, patterns.C): one PatBlock
 // array element per PE, each exchanging one piece of `size` bytes with each

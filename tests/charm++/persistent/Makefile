@@ -334,6 +334,9 @@ endif
 #                             on its move ledger)
 #   region_migrate late_target   a target made for another object after both
 #                             called AtSync, its owner moving at the step
+#   region_migrate -measure   CHARM_PERSISTENT_STATS: one count wait and one
+#                             acknowledgement wait per migration at a step;
+#                             none under +region_messages
 #   region_contents +p4 all   which alloc regions' contents a migration carries
 #   region_holds queued -exact, inflight, halo: the three step holds;
 #                             halo -nocounter -get -deferred: a count reply
@@ -408,6 +411,7 @@ endif
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DiffusionLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json )
 	$(call run, ./region_migrate +p2 late_target $(STEP) )
+	CHARM_PERSISTENT_STATS=1 $(call run, ./region_migrate +p4 -measure -migs 6 -every 3 $(STEP) )
 	$(call expect_abort,region_migrate,owner_sync,CkRegion: $(NOSYNC_MSG),$(STEP) +LBNoSyncResume)
 	@TESTRUN_PROCS=1 $(call run, ./region_migrate +p2 -flip 2 $(STEP) +LBNoSyncResume ) > abort-flip.out 2>&1; rc=$$?; \
 	if [ $$rc -eq 0 ]; then \
@@ -569,7 +573,6 @@ test-full: test-pr
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DistributedLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 -r 40 $(STEP) +MetaLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer TreeLB +TreeLBFile tree3.json )
-	CHARM_PERSISTENT_STATS=1 $(call run, ./region_migrate +p4 -measure -migs 6 -every 3 $(STEP) )
 	$(call run, ./region_contents +p1 all $(STEP) )
 	$(call run, ./region_contents +p4 all $(STEP) +randomized_msgq )
 	$(call run, ./region_contents +p6 all $(STEP) )

@@ -172,7 +172,7 @@ class PatBlock : public CBase_PatBlock {
     // The path of each of this element's puts (its slots), summed over elements.
     int paths[RP_COUNT] = {0};
     if (isRegionMethod(method))
-      for (int slot = 0; slot < K; slot++) paths[regionPathIndex(dest[slot], method == PM_REGION_ALLOC)]++;
+      for (int slot = 0; slot < K; slot++) paths[regionPathIndex(dest[slot], method == PM_REGION_ALLOC, true)]++;
     contribute(sizeof(paths), paths, CkReduction::sum_int, CkCallback(f));
   }
 

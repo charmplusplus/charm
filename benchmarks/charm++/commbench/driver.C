@@ -224,6 +224,7 @@ struct PatItem {
 
 struct PatOutcome {
   double elapsed = 0;
+  double setup = 0, teardown = 0;  // setup with the target exchange, and teardown, as PE 0 sees them
   CmiInt8 mismatches = 0;
   int paths[RP_COUNT] = {0};  // region methods: partner pairs (origin, slot) by RegionPath
 };
@@ -252,6 +253,7 @@ class Driver : public CBase_Driver {
   std::vector<std::pair<int, int>> pairs;
   std::vector<CaseSpec> cases;
   std::vector<Item> items;
+  int latFailed = 0;  // items that failed validation (the lat run's exit status)
   FILE *out = stdout;
   std::string started;
 
@@ -478,6 +480,7 @@ class Driver : public CBase_Driver {
   // teardown; each step a broadcast to the elements and a reduction back.
   PatOutcome patSample(const PatItem &it, bool val, int iters, int warmup) {
     PatOutcome o;
+    double ts = CkWallTimer();
     CkFuture f = CkCreateFuture();
     patP.setup(pattern, it.method, it.size, grid[0], grid[1], grid[2], f);
     CkReductionMsg *paths = waitReduction(f);
@@ -486,6 +489,7 @@ class Driver : public CBase_Driver {
     f = CkCreateFuture();
     patP.exchange(f);
     delete waitReduction(f);
+    o.setup = CkWallTimer() - ts;
     if (warmup > 0) {
       f = CkCreateFuture();
       patP.run(warmup, false, f);
@@ -498,9 +502,11 @@ class Driver : public CBase_Driver {
     o.elapsed = v[0];
     o.mismatches = (CmiInt8)v[1];
     delete r;
+    ts = CkWallTimer();
     f = CkCreateFuture();
     patP.teardown(f);
     delete waitReduction(f);
+    o.teardown = CkWallTimer() - ts;
     return o;
   }
 
@@ -532,7 +538,8 @@ class Driver : public CBase_Driver {
     // (the runtime's copy, from the generated code) and the receiver copies
     // the piece into its ghost buffer; region writes the ghost buffer directly.
     bool marshal = it.method == PM_MARSHAL;
-    std::string aux = "{\"elapsed_s\":" + jnum(o.elapsed) + ",\"elements\":" + std::to_string(CkNumPes()) +
+    std::string aux = "{\"elapsed_s\":" + jnum(o.elapsed) + ",\"setup_us\":" + jnum(1e6 * o.setup) +
+                      ",\"teardown_us\":" + jnum(1e6 * o.teardown) + ",\"elements\":" + std::to_string(CkNumPes()) +
                       ",\"partners\":" + std::to_string(K) + ",\"bytes_per_element_round\":" +
                       std::to_string((long long)K * it.size) + ",\"partner_pairs\":{\"same_pe\":" +
                       std::to_string(counts[0]) + ",\"same_process\":" + std::to_string(counts[1]) +
@@ -697,7 +704,7 @@ class Driver : public CBase_Driver {
       }
     }
     if (out != stdout) fclose(out);
-    CkExit();
+    CkExit(latFailed ? 1 : 0);  // make test relies on it
   }
 
   void makeChares() {
@@ -717,13 +724,18 @@ class Driver : public CBase_Driver {
   }
 
   // Validation, then calibration: 10 iterations set the count for all repeats.
+  // An item that fails validation is not timed, and the run exits with status 1.
   void prepare(Item &it) {
     if (validate) {
       step("validate", -1, it);
       Outcome o = sample(it, true, 1, 0);
       if (!o.ok) {
         it.live = false;
+        latFailed++;
         writeSkip(cases[it.cs], it.size, "validation failed: " + o.error);
+        const CaseSpec &c = cases[it.cs];
+        fprintf(stderr, "commbench: %s %s size %d: validation failed: %s\n", kEntityName[c.entity],
+                kMethods[c.method].name, it.size, o.error.c_str());
         return;
       }
       it.validated = true;

@@ -74,7 +74,12 @@ nodegroup cannot be a region origin, so nodegroup cases are skip records.
 `aux.region_path` names how a put reaches the peer: `memcpy` (same process),
 `ipc_arena` (`region.alloc` to a peer reached by `+ipc`), `xpmem` (`region`
 to such a peer under `+ipcmode xpmem`), `put_signal` (a network put that also
-updates the counter), or `message` (copy-based RDMA).
+updates the counter), `message` (copy-based RDMA), or `charm_message` (the
+`array` entity under `+region_messages`: each put is a Charm++ message to the
+owner element, whatever the placement; the other entities stay direct).
+`aux.region_msgs_sent` counts the side's puts that went as messages; a sample
+whose count is not every put on the `charm_message` path, or 0 on the others,
+fails validation. The runtime copy estimate is `null` on `charm_message`.
 
 The `handler` entity runs Converse-level methods; setup arrives through a
 group, the timed traffic uses Converse handlers only:
@@ -166,6 +171,7 @@ tcp on a Mac, the NIC's inline send of very small messages) are not counted.
 | `rdma` | 0 | zerocopy methods between processes, and region puts with signal (`region_path` `put_signal`) (`ckrdma.C:639`, `conv-rdma.cpp:637-643`). CMA is not used on reconverse: `useCMAForZC` is never set (`conv-rdma.cpp:21`) |
 | `rma_put` | 0 | persistent: a put into the receiver's registered buffer (`persist-comm.cpp:362`), which the receiver hands over as the message (`persist-comm.cpp:462`) |
 | `inline_message+...` | 2 + the notification's path | persistent to a peer reached by `+ipc` or without RMA: the payload is copied into the notification (`persist-comm.cpp:327`) and out of it into the receive buffer (`persist-comm.cpp:451`) |
+| `charm_message` | null | not estimated: an array element's region under `+region_messages`, where each put goes as a Charm++ message to the owner element |
 | `copy_based_rdma`, `lci_shm`, `unknown_backend` | null | not estimated: `CmiUseCopyBasedRDMA`, a build with `LCI_WITH_SHM=ON` between processes on one host, a build without an LCI packet size |
 
 On this Mac (`LCI_PACKET_SIZE_DEFAULT` 8192), the `msg` message of an 8097 B
@@ -177,10 +183,11 @@ payload is 8192 B and the marshal one 8208 B, both above the eager limit; an
 For each (case, size), before any timing: one validation round, in which both
 sides fill their send buffers with a pattern that depends on offset, role and
 size, prefill their receive buffers with its complement, and check every byte
-and the size of what arrives. A failure is a skip record and the case is not
-timed. Then one calibration run of 10 iterations sets the count so that a
-sample takes about `--sample-time`, clamped to [10, 100000]; the count is the
-same for all repeats. Each sample runs max(2, iters/10) untimed warmup
+and the size of what arrives. A failure is a skip record, the case is not
+timed, and the run exits with status 1 at the end. Then one calibration run
+of 10 iterations sets the count so that a sample takes about
+`--sample-time`, clamped to [10, 100000]; the count is the same for all
+repeats. Each sample runs max(2, iters/10) untimed warmup
 iterations, then `iters` timed round trips on side A with `CmiWallTimer`.
 The repeat loop is outermost and shuffles (case, size) each time.
 
@@ -269,11 +276,17 @@ in which any item fails validation writes a skip record for it and exits
 with status 1. The metric
 is `round_us`: the largest over elements of the time from the element's start
 of the timed rounds to the end of its last round, divided by `iters`.
+`aux.setup_us` is the time on PE 0 from the setup broadcast to the reduction
+that ends the target exchange (for `region` and `region.alloc`: the regions
+and counters made, every target sent and received), and `aux.teardown_us`
+from the teardown broadcast to the reduction after every destroy callback;
+`marshal` gives the broadcast and reduction alone.
 `aux` records the elements, partners, grid, `bytes_per_element_round`
 (K x size), the partner pairs by locality class, for `region` and
 `region.alloc` the partner pairs by the path their puts take (`region_path`,
 an object of counts: `memcpy`, `ipc_arena`, `xpmem`, `put_signal`, `message`,
-the names `+region_verbose` and the `lat` samples use), and the program's copies
+the names `+region_verbose` and the `lat` samples use, and `charm_message`,
+an array element's region under `+region_messages`), and the program's copies
 per piece (`marshal`: receiver 1, and the runtime's pack at the send;
 `region`: none). `locality` is the widest class among the partner pairs.
 `--entities`, `--pairs`, `--deliver` and `--source` do not apply.
