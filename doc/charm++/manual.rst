@@ -11891,6 +11891,14 @@ sender's next put finds the receiver again:
      if (p.isUnpacking()) recv_ch.reopen(d_recv);
    }
 
+At a blocking ``AtSync`` load balancing step, a receiving element calls
+``release()`` on the puts it has taken before it calls ``AtSync``, if its
+sender may have another put queued on that channel. A queued put keeps the
+sending element from migrating, and a PE resumes the elements that migrated to
+it only after all of them have arrived. If the step sends both elements to the
+same PE, a ``release()`` left for ``ResumeFromSync`` never runs, and the program
+hangs.
+
 A ``pup`` that reopens the channel on unpack, as above, needs nothing more. A
 ``pup`` that cannot, because the new buffer exists only later (it is allocated
 after load balancing resumes the element, or asynchronously), calls
