@@ -832,11 +832,13 @@ void CurLoopInfo::doWorkForMyPe() {
     numStaticRegionsCompleted++;
     return;
   }
-  int myStaticBegin = lowerIndex + myRank*(upperIndex - lowerIndex)/numHelpers;
+  // 64 bits: rank times range can exceed an int.
+  const int64_t range = upperIndex - lowerIndex;
+  int myStaticBegin = lowerIndex + (int)(myRank*range/numHelpers);
 
   // In double, which holds every int: a float does not above 2^24.
   int myDynamicBegin = myStaticBegin + ((upperIndex - lowerIndex)/numHelpers)*(double)staticFraction;
-  int lastDynamic = lowerIndex + (myRank+1)*(upperIndex - lowerIndex)/numHelpers;
+  int lastDynamic = lowerIndex + (int)((myRank+1)*range/numHelpers);
   if(lastDynamic > upperIndex) lastDynamic = upperIndex; // for the last PE.
 
   int i, j = 0;

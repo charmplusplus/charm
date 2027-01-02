@@ -17,6 +17,7 @@
 // reliably fail without that lock.
 
 #include <atomic>
+#include <climits>
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -98,6 +99,25 @@ static void hybridBody(int first, int last, void* result, int paramNum, void* pa
   body(first, last, result, paramNum, param);
 }
 
+// A hybrid loop with so many indices that PE times range exceeds an int. The
+// body only adds up the lengths of the parts.
+static const int wideRange = INT_MAX - 1;
+
+static void wideBody(int first, int last, void* result, int, void*)
+{
+  if (first < 0 || last < first || last > wideRange)
+    CkAbort("ckloop: a part [%d, %d) of a loop of %d indices\n", first, last, wideRange);
+  *(double*)result = (double)last - first;
+}
+
+static bool wideLoop(float staticFraction)
+{
+  double sum = -1;
+  CkLoop_ParallelizeHybrid(staticFraction, wideBody, 0, NULL, 8, 0, wideRange, 1, &sum,
+                           CKLOOP_DOUBLE_SUM);
+  return sum == wideRange;
+}
+
 class Caller : public CBase_Caller
 {
 public:
@@ -121,6 +141,14 @@ public:
   void run(LoopCase c)
   {
     int errors = 0;
+#if CMK_TASKQUEUE // without it the last index is inclusive
+    if (CkMyPe() == 0 && c.hybrid && !wideLoop(c.staticFraction))
+    {
+      CkPrintf("ckloop: wrong sum for a loop of %d indices, static fraction %g\n", wideRange,
+               c.staticFraction);
+      errors++;
+    }
+#endif
     // Callers are PEs of process 0.
     if (CkMyNode() == 0 && (c.allCallers || CkMyRank() == 0))
     {
