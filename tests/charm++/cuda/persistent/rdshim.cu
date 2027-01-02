@@ -103,6 +103,10 @@ void rdClear(void* p, size_t n, void* stream) {
   if (n > 0) RDCHECK(RD(MemsetAsync)(p, 0, n, (RDStream)stream));
 }
 
+void rdCopyToHost(void* dst, const void* p, size_t n) {
+  if (n > 0) RDCHECK(RD(Memcpy)(dst, p, n, RD(MemcpyDefault)));
+}
+
 // One stream and one result buffer per device and PE thread, kept.
 struct RdCheckState {
   RDStream stream = nullptr;

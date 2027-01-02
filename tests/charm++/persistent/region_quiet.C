@@ -102,11 +102,19 @@
  * Under +region_messages (make test-messages) the cells' and W's targets go
  * by messages: no count request, access update or window; -device prints
  * "skipped" (an array element's device region is refused, M94).
+ *
+ * tests/charm++/cuda/persistent builds this file with REGION_QUIET_RDSHIM and
+ * its device calls (rdshim.h), so that -device regions are on each PE's
+ * current device: a GPU, or the mock with GPU=mock there. Built here, a CUDA
+ * or HIP build prints "skipped" for -device.
  */
 #include "region_quiet.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentUseMockDeviceForTest, CkPersistentMigrationCountsHere
 #include "ck.h"  // _processHandler, _coreState: the held messages of ngrelease and datahold
 #include "cksyncbarrier.h"
+#ifdef REGION_QUIET_RDSHIM
+#include "rdshim.h"
+#endif
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -155,6 +163,26 @@ void setMockDevice() {
 #if !CMK_GPU
   CmiDeviceOpsMockSetDevice(CkMyRank() % 2);
 #endif
+}
+
+// -device: the device of a cell's region on the calling PE
+static int haloDevice() {
+#ifdef REGION_QUIET_RDSHIM
+  return rdCurrentDevice();
+#else
+  return CkMyRank() % 2;  // setMockDevice
+#endif
+}
+// zeroes a cell's new region; the mock's device memory is host memory
+static void zeroHalo(void* p, size_t n) {
+#ifdef REGION_QUIET_RDSHIM
+  if (deviceHalo) {
+    rdClear(p, n, rdStream());
+    rdSync(rdStream());
+    return;
+  }
+#endif
+  memset(p, 0, n);
 }
 
 static bool inQuietStep() { return LBManager::Object()->quietStepInFlight(); }
@@ -260,11 +288,18 @@ class Main : public CBase_Main {
     if (probeMode == PROBE_DATAHOLD && (startMode != START_INFLIGHT || !CkPersistentMessageMode()))
       CkAbort("region_quiet: datahold needs -start inflight and +region_messages\n");
     if (deviceHalo) {
-#if CMK_GPU
+#if CMK_GPU && !defined(REGION_QUIET_RDSHIM)
       CkPrintf("region_quiet: skipped: a CUDA or HIP build installs the native device operations, not the mock this "
-               "test runs under\n");
+               "test runs under (tests/charm++/cuda/persistent runs -device on the GPU)\n");
       CkExit();
       return;
+#endif
+#ifdef REGION_QUIET_RDSHIM
+      if (rdDeviceCount() == 0) {
+        CkPrintf("region_quiet: skipped: process 0 sees no device\n");
+        CkExit();
+        return;
+      }
 #endif
       if (CkPersistentMessageMode()) {
         CkPrintf("region_quiet: skipped: under +region_messages an array element's device region is refused at its "
@@ -574,18 +609,26 @@ class Cell : public CBase_Cell {
   CkTarget outs[4];  // outs[s]: the piece of the neighbour on side s that this cell writes
   std::vector<uint8_t> src;
 
-  // mock device memory is host memory: read directly
-  const uint8_t* piece(int s) const { return (const uint8_t*)H.data() + (size_t)s * faceBytes; }
+  // the mock's device memory is host memory, read directly; a GPU's is copied out first
   void checkHalo(int k, const char* where) {
-    for (int s = 0; s < 4; s++) check(piece(s), faceBytes, neighbour(thisIndex, s), k, where);
+    const uint8_t* h = (const uint8_t*)H.data();
+#ifdef REGION_QUIET_RDSHIM
+    std::vector<uint8_t> copy;
+    if (deviceHalo) {
+      copy.resize(4 * (size_t)faceBytes);
+      rdCopyToHost(copy.data(), h, copy.size());
+      h = copy.data();
+    }
+#endif
+    for (int s = 0; s < 4; s++) check(h + (size_t)s * faceBytes, faceBytes, neighbour(thisIndex, s), k, where);
   }
 
  public:
   Cell() {
     usesAtSync = false;
     const size_t n = 4 * (size_t)faceBytes;
-    H = deviceHalo ? CkRegion::alloc(n, CkMem::Device, CkMyRank() % 2) : CkRegion::alloc(n);
-    memset(H.data(), 0, n);
+    H = deviceHalo ? CkRegion::alloc(n, CkMem::Device, haloDevice()) : CkRegion::alloc(n);
+    zeroHalo(H.data(), n);
     for (int s = 0; s < 4; s++) H.addPiece((size_t)s * faceBytes, faceBytes);
     const CkCallback action = startMode == START_INFLIGHT ? CkCallback(CkIndex_Main::landed(NULL), mainProxy)
                                                           : CkCallback(CkIndex_Cell::halo(NULL), thisProxy[thisIndex]);

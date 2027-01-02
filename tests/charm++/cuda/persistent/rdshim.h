@@ -45,6 +45,9 @@ void rdSync(void* stream);
 void rdFill(void* p, size_t n, int region, int round, int piece, size_t from, void* stream);
 /* Queues on stream a kernel that zeroes n bytes of device memory. */
 void rdClear(void* p, size_t n, void* stream);
+/* Copies n bytes of device memory at p (of any device) into host memory at
+ * dst, and waits for the copy. */
+void rdCopyToHost(void* dst, const void* p, size_t n);
 /* A kernel on device dev that checks bytes [from, to) of a piece at p
  * (device memory of dev, p pointing at the piece's first byte) against
  * rdPat(region, round, piece, k), and waits for it. Returns the number of

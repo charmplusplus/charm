@@ -26,6 +26,7 @@ void rdFill(void* p, size_t n, int region, int round, int piece, size_t from, vo
   for (size_t j = 0; j < n; j++) ((uint8_t*)p)[j] = rdPat(region, round, piece, from + j);
 }
 void rdClear(void* p, size_t n, void*) { memset(p, 0, n); }
+void rdCopyToHost(void* dst, const void* p, size_t n) { memcpy(dst, p, n); }
 unsigned long long rdCheck(const void* p, size_t from, size_t to, int region, int round, int piece, int,
                            long long* first, int* got) {
   unsigned long long bad = 0;
