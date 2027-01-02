@@ -12786,7 +12786,11 @@ the transport does:
   for the work queued on its stream (the default stream if none), and a
   source in device memory is copied on that stream to host memory, before
   the message is sent; its ``.local`` or ``.done`` then says that the source
-  may be reused. The wait ends at the PE's next scheduler pass at the
+  may be reused. Without a stream the put waits for the default stream,
+  and so for the work queued on every blocking stream of the process on
+  that device, which can cost milliseconds when several PEs share a GPU,
+  but not for a non-blocking stream: a producer on a non-blocking stream
+  must be named with ``.stream``. The wait ends at the PE's next scheduler pass at the
   earliest, so it also covers work queued on the stream after the ``CkPut``
   until then: give the puts a stream of their own (ordered after the
   producer with an event), not the stream of a computation, or the message
