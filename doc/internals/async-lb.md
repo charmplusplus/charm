@@ -373,8 +373,9 @@ rescale (P25), so `done` needs no renumbering. A PE that joins gets the step's f
 step (`stepInFlight`) and joins the reduction to `done` at its resume. The
 runtime does not call `UserSetLBLoad` at a quiet step; a model-loaded element
 sets its load with `setObjTime` before the step.
-`tests/charm++/load_balancing/quiet_step` runs the step under each balancer and
-the refusals.
+`tests/charm++/load_balancing/quiet_step` runs the step under each balancer,
+with each form of `done` the manual names (the main chare, a group element on
+PE 0, a C function callback made on PE 0), and the refusals.
 
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the

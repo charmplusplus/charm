@@ -5,12 +5,18 @@
 // starts a quiet step, and the step's done callback starts the next iteration;
 // 5 steps in a row.
 //
-//   ./quiet_step [-start reduce|qd] [-steps 5] [-hook 0|1] [-expect rotate|any]
-//                [-pinned 1] [-model 1] [-refuse atsync|twice|deliver|pupbuffer|insert|nodone|notpe0] +balancer <LB>
+//   ./quiet_step [-start reduce|qd] [-done main|group0|cfn] [-steps 5] [-hook 0|1]
+//                [-expect rotate|any] [-pinned 1] [-model 1]
+//                [-refuse atsync|twice|deliver|pupbuffer|insert|nodone|notpe0] +balancer <LB>
 //
 // -start reduce: every element contributes to a reduction whose target is the
 //   Control group's branch on the last PE, which makes the call. -start qd:
 //   Main makes the call from a quiescence detection callback.
+// -done: the form of done, each of which runs on PE 0: main, an entry method
+//   of the main chare (the default); group0, an entry method of the Control
+//   group's element on PE 0; cfn, a C function callback, made on PE 0 (so it
+//   needs -start qd). group0 and cfn pass done on to Main, and Main checks at
+//   the end that done took that form at every step.
 // Checked: done runs exactly once per step, and then on every PE the barrier
 // is at that step and no quiet step is in flight; no element ran an entry
 // method while its PE's quiet step was in flight; with -expect rotate
@@ -49,11 +55,33 @@
 /* readonly */ int expectRotate;
 /* readonly */ int refuseMode;
 /* readonly */ int startMode;
+/* readonly */ int doneMode;
 
 enum { REFUSE_NONE, REFUSE_ATSYNC, REFUSE_TWICE, REFUSE_DELIVER, REFUSE_PUPBUFFER, REFUSE_INSERT, REFUSE_NODONE, REFUSE_NOTPE0 };
+enum { DONE_MAIN, DONE_GROUP0, DONE_CFN };
 enum { R_VIOLATIONS, R_ROTATE_BAD, R_HOOK_BAD, R_COUNT, R_POKED, R_PINNED, R_MODEL_BAD, R_N };
 
 static bool inQuietStep() { return LBManager::Object()->quietStepInFlight(); }
+
+// -done group0 and cfn: the times done ran in that form (on PE 0, as Main)
+static int formDone = 0;
+
+// -done cfn: done as a C function callback, made on PE 0
+static void doneFn(void*, void* msg)
+{
+  if (CkMyPe() != 0) CkAbort("quiet_step: -done cfn: done ran on PE %d\n", CkMyPe());
+  CkFreeMsg(msg);
+  formDone++;
+  mainProxy.stepDone();
+}
+
+// The done callback of every quiet step the test starts (-done)
+static CkCallback doneCallback()
+{
+  if (doneMode == DONE_GROUP0) return CkCallback(CkIndex_Control::stepDone(), controlProxy[0]);
+  if (doneMode == DONE_CFN) return CkCallback(doneFn, nullptr);
+  return CkCallback(CkIndex_Main::stepDone(), mainProxy);
+}
 
 // A step that has not ended 120 s after it started aborts the run.
 static int watchGen = 0;
@@ -79,6 +107,7 @@ class Main : public CBase_Main
     expectRotate = 0;
     refuseMode = REFUSE_NONE;
     startMode = 0;
+    doneMode = DONE_MAIN;
     pinned = 0;
     modelLoads = 0;
     int nA = CkNumPes() > 1 ? CkNumPes() / 2 : 1, nB = (CkNumPes() + 2) / 3;
@@ -86,6 +115,13 @@ class Main : public CBase_Main
     {
       const char *o = m->argv[i], *v = m->argv[i + 1];
       if (!strcmp(o, "-start")) startMode = !strcmp(v, "qd");
+      else if (!strcmp(o, "-done"))
+      {
+        if (!strcmp(v, "main")) doneMode = DONE_MAIN;
+        else if (!strcmp(v, "group0")) doneMode = DONE_GROUP0;
+        else if (!strcmp(v, "cfn")) doneMode = DONE_CFN;
+        else CkAbort("quiet_step: unknown -done %s\n", v);
+      }
       else if (!strcmp(o, "-steps")) numSteps = atoi(v);
       else if (!strcmp(o, "-hook")) hookMode = atoi(v);
       else if (!strcmp(o, "-expect")) expectRotate = !strcmp(v, "rotate");
@@ -103,6 +139,8 @@ class Main : public CBase_Main
         CkAbort("quiet_step: unknown option %s\n", o);
     }
     delete m;
+    if (doneMode == DONE_CFN && startMode != 1)
+      CkAbort("quiet_step: -done cfn needs -start qd (a C function callback runs on the PE that made it)\n");
     mainProxy = thisProxy;
     if (pinned) pinProxy = CProxy_Pin::ckNew(CkNumPes());
     controlProxy = CProxy_Control::ckNew();
@@ -111,8 +149,9 @@ class Main : public CBase_Main
     elems = nA + nB + (pinned ? CkNumPes() : 0);
     if (refuseMode == REFUSE_ATSYNC) CProxy_Client::ckNew(1);
     if (refuseMode == REFUSE_INSERT) CProxy_Elem::ckNew(0, CkArrayOptions());  // no doneInserting()
-    CkPrintf("quiet_step: %d PEs, %d + %d elements, %d steps, start by %s\n", CkNumPes(), nA, nB,
-             numSteps, startMode ? "quiescence" : "reduction");
+    const char* doneNames[] = {"Main", "a group element on PE 0", "a C function made on PE 0"};
+    CkPrintf("quiet_step: %d PEs, %d + %d elements, %d steps, start by %s, done on %s\n", CkNumPes(), nA, nB,
+             numSteps, startMode ? "quiescence" : "reduction", doneNames[doneMode]);
     startIteration();
   }
 
@@ -127,7 +166,7 @@ class Main : public CBase_Main
   void quiet()
   {
     waitingDone = true;
-    CkStartQuietStep(CkCallback(CkIndex_Main::stepDone(), thisProxy));
+    CkStartQuietStep(doneCallback());
   }
 
   // The quiet step's done callback: once per step, after every PE left it.
@@ -183,6 +222,9 @@ class Main : public CBase_Main
     if (hookMode && sums[R_HOOK_BAD] != 0)
       CkAbort("quiet_step: %d elements' predictLBLoad did not run once per step\n",
               sums[R_HOOK_BAD]);
+    if (doneMode != DONE_MAIN && formDone != numSteps)
+      CkAbort("quiet_step: -done %s ran %d times for %d steps\n", doneMode == DONE_GROUP0 ? "group0" : "cfn",
+              formDone, numSteps);
     if (pinned && sums[R_PINNED] != numSteps * CkNumPes())
       CkAbort("quiet_step: the non-migratable elements ran %d times inside a quiet step, "
               "expected %d\n", sums[R_PINNED], numSteps * CkNumPes());
@@ -216,11 +258,19 @@ class Control : public CBase_Control
     if (refuseMode == REFUSE_NODONE) CkStartQuietStep(CkCallback());
     else if (refuseMode == REFUSE_NOTPE0)  // this group element is on the last PE
       CkStartQuietStep(CkCallback(CkIndex_Control::start(), thisProxy[CkMyPe()]));
-    else CkStartQuietStep(CkCallback(CkIndex_Main::stepDone(), mainProxy));
+    else CkStartQuietStep(doneCallback());
     if (refuseMode == REFUSE_TWICE) controlProxy[0].start();
   }
 
   void start() { CkStartQuietStep(CkCallback(CkIndex_Main::stepDone(), mainProxy)); }
+
+  // -done group0: done, on PE 0
+  void stepDone()
+  {
+    if (CkMyPe() != 0) CkAbort("quiet_step: -done group0: done ran on PE %d\n", CkMyPe());
+    formDone++;
+    mainProxy.stepDone();
+  }
 
   void check(int step)
   {

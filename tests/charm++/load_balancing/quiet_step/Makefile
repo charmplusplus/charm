@@ -36,6 +36,8 @@ test: quiet_step
 	$(call run, ./quiet_step +p4 +balancer DistributedLB)
 	$(call run, ./quiet_step +p4 -start qd +balancer DiffusionLB)
 	$(call run, ./quiet_step +p6 -expect rotate -hook 1 +balancer RotateLB +randomized_msgq)
+	$(call run, ./quiet_step +p4 -done group0 -expect rotate +balancer RotateLB)
+	$(call run, ./quiet_step +p4 -done cfn -start qd -expect rotate +balancer RotateLB)
 	$(call expect_abort,,+p2 -refuse atsync +balancer GreedyRefineCentralLB,\[combo M136\])
 	$(call expect_abort,,+p2 +balancer GreedyRefineCentralLB +LBAsync,\[combo M137\])
 	$(call expect_abort,,+p2 +balancer GreedyRefineCentralLB +MetaLB,\[combo M138\])

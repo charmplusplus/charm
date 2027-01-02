@@ -11,6 +11,7 @@ mainmodule quiet_step {
   readonly int expectRotate;
   readonly int refuseMode;
   readonly int startMode;
+  readonly int doneMode;
 
   mainchare Main {
     entry Main(CkArgMsg* m);
@@ -25,6 +26,7 @@ mainmodule quiet_step {
     entry [reductiontarget] void iterDone();
     entry void start();
     entry void check(int step);
+    entry void stepDone();
   };
 
   array [1D] Elem {
