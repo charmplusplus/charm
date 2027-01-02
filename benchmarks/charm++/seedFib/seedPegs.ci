@@ -4,6 +4,7 @@ mainmodule seedPegs {
   readonly int goalLevels;
   readonly int grain;
   readonly int all;
+  readonly int buffer;
 
   mainchare Main {
     entry Main(CkArgMsg* m);
@@ -22,8 +23,8 @@ mainmodule seedPegs {
   // The part of one PE of the distributed hash tables.
   group Tables {
     entry Tables();
-    // Boards reached from the board `parent`; the new ones are explored.
-    entry [expedited] void insert(int dir, unsigned int parent, int n, unsigned long long boards[n]);
+    // Boards, each with the key of the one it was reached from. The new ones are explored.
+    entry [expedited] void insert(int dir, int n, unsigned long long boards[n], unsigned int parents[n]);
     entry [expedited] void find(int dir, unsigned int key);
     entry [expedited] void stop();
     // The count of solutions.

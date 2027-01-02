@@ -2,7 +2,7 @@
 // full board without its center peg to a single peg in the center. Search from
 // both ends, with distributed hash tables.
 //
-//   ./seedPegs +pe <PEs> [goal levels] [grain] [all]
+//   ./seedPegs +pe <PEs> [goal levels] [grain] [all] [buffer]
 //
 // First a backward search from the goal, `goal levels` moves deep (default 12),
 // fills the goal layer: the boards with 1 + goal levels pegs that lead to the
@@ -28,6 +28,11 @@
 // the hash tables, dropping duplicates only among its own. So a larger grain
 // means fewer messages and chares, but work done more than once.
 //
+// With buffer = 1 a chare sends its boards at once, one message for each PE that
+// gets some: mostly one board or two each. With a larger buffer (default 256)
+// each PE collects the boards of its chares, and sends them to a PE when there
+// are that many for it, or when it has nothing else to do.
+//
 // A key has 32 bits, for the holes except the center, and there are two tables
 // for each direction: for boards with the center empty and with it full.
 // A board and the number of ways to it.
@@ -45,6 +50,11 @@ PUPbytes(Way)
 /* readonly */ int goalLevels;
 /* readonly */ int grain;
 /* readonly */ int all;
+/* readonly */ int buffer;
+
+// Count for quiescence detection (ck.C).
+void QdCreate(int n);
+void QdProcess(int n);
 
 // Bits 0..31: the holes row by row without the center. Bit 32: the center.
 typedef unsigned long long Board;
@@ -150,20 +160,58 @@ class Tables : public CBase_Tables {
   size_t next_ = 0;
   int full_ = 0;
 
+  // Boards to send to each PE, and the boards they come from.
+  struct Out { std::vector<Board> boards; std::vector<Key> parents; };
+  std::vector<Out> out_;
+  std::vector<int> waiting_;  // PEs with something in out_, perhaps repeated
+  int outDir_ = BACKWARD;     // only one search at a time
+
+  void sendBoards(int pe) {
+    Out& o = out_[pe];
+    if (o.boards.empty()) return;
+    tablesProxy[pe].insert(outDir_, o.boards.size(), o.boards.data(), o.parents.data());
+    o.boards.clear();
+    o.parents.clear();
+  }
+
 public:
   long chares = 0, generated = 0;
-  std::vector<std::vector<Board>> out;  // for Explore: boards for each PE
 
-  Tables() : ways_(CkNumPes()), out(CkNumPes()) {
+  void put(int dir, Key parent, const std::vector<Board>& boards) {
+    outDir_ = dir;
+    // Boards that wait here count as one message, or quiescence would be found
+    // without them.
+    if (waiting_.empty() && !boards.empty()) QdCreate(1);
+    for (Board b : boards) {
+      int pe = homePe((Key)b);
+      Out& o = out_[pe];
+      if (o.boards.empty()) waiting_.push_back(pe);
+      o.boards.push_back(b);
+      o.parents.push_back(parent);
+      if (buffer > 1 && o.boards.size() >= (size_t)buffer) sendBoards(pe);
+    }
+    if (buffer == 1 || waiting_.size() > 64 * out_.size()) sendAll();
+  }
+  void sendAll() {
+    if (waiting_.empty()) return;
+    for (int pe : waiting_) sendBoards(pe);
+    waiting_.clear();
+    QdProcess(1);
+  }
+  static void idle(void* tables) { ((Tables*)tables)->sendAll(); }
+
+  Tables() : ways_(CkNumPes()), out_(CkNumPes()) {
+    CcdCallOnConditionKeep(CcdPROCESSOR_BEGIN_IDLE, (CcdCondFn)idle, this);
+    CcdCallOnConditionKeep(CcdPROCESSOR_STILL_IDLE, (CcdCondFn)idle, this);
     contribute(CkCallback(CkReductionTarget(Main, start), mainProxy));
   }
 
-  void insert(int dir, Key parent, int n, Board* boards) {
+  void insert(int dir, int n, Board* boards, Key* parents) {
     if (stopped_) return;
     for (int i = 0; i < n; ++i) {
       Key k = (Key)boards[i];
       bool full = boards[i] & center, last = pegs(boards[i]) == 1 + goalLevels;
-      if (!table_[dir][full].insert(k, parent)) continue;
+      if (!table_[dir][full].insert(k, parents[i])) continue;
       if (!last) {
         // The newest first, and no chare ids: otherwise a large part of the
         // boards would wait as chares at the same time.
@@ -304,16 +352,7 @@ public:
         }
         layer.swap(next);
       }
-      std::vector<int> pes;
-      for (Board b : layer) {
-        int pe = homePe((Key)b);
-        if (t.out[pe].empty()) pes.push_back(pe);
-        t.out[pe].push_back(b);
-      }
-      for (int pe : pes) {
-        tablesProxy[pe].insert(dir, (Key)board, t.out[pe].size(), t.out[pe].data());
-        t.out[pe].clear();
-      }
+      t.put(dir, (Key)board, layer);
     }
     delete this;
   }
@@ -332,8 +371,9 @@ public:
     goalLevels = m->argc > 1 ? std::atoi(m->argv[1]) : 12;
     grain = m->argc > 2 ? std::atoi(m->argv[2]) : 1;
     all = m->argc > 3 ? std::atoi(m->argv[3]) : 1;
+    buffer = m->argc > 4 ? std::atoi(m->argv[4]) : 256;
     delete m;
-    if (goalLevels < 1 || goalLevels > 30 || grain < 1) CkAbort("seedPegs: bad arguments");
+    if (goalLevels < 1 || goalLevels > 30 || grain < 1 || buffer < 1) CkAbort("seedPegs: bad arguments");
     mainProxy = thisProxy;
     tablesProxy = CProxy_Tables::ckNew();
   }
@@ -348,7 +388,8 @@ public:
     layerTime_ = CkWallTimer() - startTime_;
     startTime_ = CkWallTimer();
     Board s = startBoard;
-    tablesProxy[homePe((Key)s)].insert(FORWARD, 0, 1, &s);
+    Key none = 0;
+    tablesProxy[homePe((Key)s)].insert(FORWARD, 1, &s, &none);
     CkStartQD(CkCallback(CkIndex_Main::searchDone(), thisProxy));
   }
 
@@ -371,8 +412,8 @@ public:
 
   void searchDone() {
     if (!found_) time_ = CkWallTimer() - startTime_;
-    CkPrintf("seedPegs: %s goal levels %d grain %d%s PEs %d goal layer %.6f s search %.6f s\n",
-             CldGetStrategy(), goalLevels, grain, all ? "" : " first solution", CkNumPes(),
+    CkPrintf("seedPegs: %s goal levels %d grain %d buffer %d%s PEs %d goal layer %.6f s search %.6f s\n",
+             CldGetStrategy(), goalLevels, grain, buffer, all ? "" : " first solution", CkNumPes(),
              layerTime_, time_);
     if (found_) printSolution();
     if (!all) {
