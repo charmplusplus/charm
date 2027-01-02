@@ -42,6 +42,7 @@ mainmodule region_quiet {
     entry void ngReleased();
     entry void startHeld();
     entry void dataHeld();
+    entry void roundsLanded();
     entry void report();
   };
 

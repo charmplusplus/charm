@@ -20,16 +20,20 @@
  *                    CkStartQuietStep, and done (Main) broadcasts afterStep.
  *   -start group     C's action contributes to a reduction whose target is
  *                    the branch of group Ctl on the last PE, which calls
- *                    CkStartQuietStep with done a broadcast to Cell::afterStep.
- *   -start inflight  Writes in flight at the call: every cell contributes
- *                    right after its puts, so Ctl's call can come before the
- *                    last puts have landed. C's action goes to Main, a chare,
- *                    which may run during the step; Main broadcasts afterStep
- *                    once done and every cell's round k have come. An owner's
- *                    migration waits for what its origins report (count
- *                    requests, step holds). Puts are in flight at the call
- *                    mostly with two processes, +nordma and large B; the
- *                    holds raised are printed.
+ *                    CkStartQuietStep with done on Main, which broadcasts
+ *                    afterStep.
+ *   -start inflight  Writes in flight at the call (direct mode): every
+ *                    cell contributes right after its puts, so Ctl's call can
+ *                    come before the last puts have landed. C's action goes to
+ *                    Main, a chare, which may run during the step; Main
+ *                    broadcasts afterStep once done and every cell's round k
+ *                    have come. An owner's migration waits for what its
+ *                    origins report (count requests, step holds). Puts are in
+ *                    flight at the call mostly with two processes, +nordma and
+ *                    large B; the holds raised are printed. Under
+ *                    +region_messages a write by message during the step
+ *                    aborts (M146), so Ctl calls only once Main has seen every
+ *                    round k (roundsLanded); datahold breaks that on purpose.
  * afterStep: the cell is on the next PE, H still holds round k (its contents
  * travelled; with -device through the copies at the pack and the unpack,
  * P30), C's round is complete and nothing of the next has landed, and its
@@ -40,8 +44,8 @@
  * Array W: 2 owners of a region of one piece whose origin is the branch of
  * Ctl on PE 0, which writes it once at setup (so each step asks that branch
  * for its counts and sends it an access update). Right after the last step's
- * done (Main's stepDone, or cell 0's afterStep under -start group), W[0] is
- * deleted by a message (ckDestroy) and W[1] checks and destroys its region:
+ * done (Main's stepDone, on PE 0 as done must be), W[0] is deleted by a
+ * message (ckDestroy) and W[1] checks and destroys its region:
  * both migrated at the step, and their window after the arrival (Q36, Q41)
  * ended at their PE's resume (CkPersistentQuietStepResumed). -end delete or
  * -end destroy leaves the other one to the teardown. After quiescence every
@@ -69,27 +73,31 @@
  *     quiet_new_region      CkRegion::alloc (a new region; a new counter
  *                           passes the same check, runningRecord)
  *   quiet_ng_release  2 PEs in one process: nodegroup NG's branch owns a
- *                 region on PE 0, the node's first PE, which ran its
- *                 constructor; as PE 1's first quiet step starts, PE 1 lets
- *                 the handle go. The check is on PE 1, where the program
- *                 called, before the release is forwarded to PE 0.
+ *                 region and a counter on PE 0, the node's first PE, which
+ *                 ran its constructor; as PE 1's first quiet step starts,
+ *                 PE 1 lets the region's handle go. The check is on PE 1,
+ *                 where the program called, before the release is forwarded
+ *                 to PE 0.
+ *   quiet_ng_release_counter  the same with the counter's handle.
+ *   datahold      -start inflight, +region_messages: PE 1 holds back the
+ *                 first write to a cell that reaches it (an entry
+ *                 ckPersistentData), and the first step starts only once it
+ *                 is held. As PE 1's step starts, PE 1 hands it on: the
+ *                 delivery check aborts, as the write was still in flight at
+ *                 the call (CkPersistentQuietEntry).
  *
  * Modes that must pass:
  *   ngrelease     2 PEs in one process, the other side of quiet_ng_release:
  *                 PE 1 holds back its quietStart message of the first step,
- *                 so PE 0 is in the step and PE 1 is not. PE 0 asks PE 1
- *                 to let NG's handle go; PE 1 does (not in a step: no
- *                 abort) and forwards the release to PE 0, which handles it
- *                 inside its step, unchecked, as a forwarded destroy. PE 1
- *                 then answers PE 0 (after the release, in the same
- *                 PE-to-PE order), and only then takes its quietStart.
- *   datahold      -start inflight, +region_messages, 2 PEs or more: PE 1
- *                 holds back the first write to a cell that reaches it
- *                 (an entry ckPersistentData), and the first step starts
- *                 only once it is held. As PE 1's step starts, PE 1 hands
- *                 it on: it runs inside the step, let through by the
- *                 delivery check's exemption (CkPersistentRuntimeEntry),
- *                 and applies its write there (checked).
+ *                 so PE 0 is in the step and PE 1 is not (and no balancer
+ *                 decides, so no element migrates). PE 0 asks PE 1 to let
+ *                 NG's handles go, the region's and the counter's; PE 1 does
+ *                 (not in a step: no abort) and forwards both releases to
+ *                 PE 0, which handles them inside its step, unchecked, as a
+ *                 forwarded destroy. PE 1 then tells PE 0, which waits, by
+ *                 messages to itself, until its live count has dropped by
+ *                 the two (checked inside its step), and only then lets PE 1
+ *                 take its quietStart.
  *
  * Under +region_messages (make test-messages) the cells' and W's targets go
  * by messages: no count request, access update or window; -device prints
@@ -123,16 +131,18 @@ enum { END_BOTH, END_DELETE, END_DESTROY };
 enum {
   REFUSE_NONE, REFUSE_GROUPWRITE, REFUSE_JUSTMIGRATED, REFUSE_GET, REFUSE_SIGNAL, REFUSE_RELEASE_REGION,
   REFUSE_RELEASE_COUNTER, REFUSE_DESTROY_REGION, REFUSE_DESTROY_COUNTER, REFUSE_NEW_REGION, REFUSE_NG_RELEASE,
-  REFUSE_N
+  REFUSE_NG_RELEASE_COUNTER, REFUSE_N
 };
 // each mode's name, and the call that its abort names
 static const char* refuseNames[REFUSE_N] = {
     "", "groupwrite", "justmigrated", "quiet_get", "quiet_signal", "quiet_release_region", "quiet_release_counter",
-    "quiet_destroy_region", "quiet_destroy_counter", "quiet_new_region", "quiet_ng_release"};
+    "quiet_destroy_region", "quiet_destroy_counter", "quiet_new_region", "quiet_ng_release",
+    "quiet_ng_release_counter"};
 static const char* refuseCalls[REFUSE_N] = {
     "", "CkPut", "CkPut", "CkGet", "CkSignal", "CkRegion (its handle released: assigned over or destroyed)",
     "CkCounter (its handle released: assigned over or destroyed)", "CkRegion::destroy", "CkCounter::destroy",
-    "CkRegion::alloc", "CkRegion (its handle released: assigned over or destroyed)"};
+    "CkRegion::alloc", "CkRegion (its handle released: assigned over or destroyed)",
+    "CkCounter (its handle released: assigned over or destroyed)"};
 enum { PROBE_NONE, PROBE_NGRELEASE, PROBE_DATAHOLD };
 enum { C_REQUESTS, C_HELD, C_HOLD_COUNTS, C_HOLD_TRANSFERS, C_OUT, C_IN, C_MSG, C_N };
 
@@ -155,6 +165,11 @@ static void refuseSkipped() {
           refuseNames[refuseMode], refuseCalls[refuseMode], CkMyPe());
 }
 static int nCells() { return nx * ny; }
+// -start inflight under +region_messages, but for datahold: the step is
+// declared once every write has landed.
+static bool callsAfterLanding() {
+  return startMode == START_INFLIGHT && CkPersistentMessageMode() && probeMode != PROBE_DATAHOLD;
+}
 static uint8_t pat(int src, int k, size_t b) { return (uint8_t)(src * 29 + k * 101 + b * 7 + 3); }
 static void fill(uint8_t* p, size_t n, int src, int k) {
   for (size_t b = 0; b < n; b++) p[b] = pat(src, k, b);
@@ -238,8 +253,10 @@ class Main : public CBase_Main {
       CkAbort("region_quiet: bad arguments\n");
     if ((refuseMode != REFUSE_NONE || probeMode != PROBE_NONE) && CkNumPes() < 2)
       CkAbort("region_quiet: the modes need 2 PEs\n");
-    const bool ng = refuseMode == REFUSE_NG_RELEASE || probeMode == PROBE_NGRELEASE;
-    if (ng && CkNodeSize(0) < 2) CkAbort("region_quiet: quiet_ng_release and ngrelease need 2 PEs in one process\n");
+    const bool ng = refuseMode == REFUSE_NG_RELEASE || refuseMode == REFUSE_NG_RELEASE_COUNTER ||
+                    probeMode == PROBE_NGRELEASE;
+    if (ng && CkNodeSize(0) < 2)
+      CkAbort("region_quiet: quiet_ng_release, quiet_ng_release_counter and ngrelease need 2 PEs in one process\n");
     if (probeMode == PROBE_DATAHOLD && (startMode != START_INFLIGHT || !CkPersistentMessageMode()))
       CkAbort("region_quiet: datahold needs -start inflight and +region_messages\n");
     if (deviceHalo) {
@@ -284,7 +301,7 @@ class Main : public CBase_Main {
 
   void quiet() { CkStartQuietStep(CkCallback(CkIndex_Main::stepDone(), thisProxy)); }
 
-  // done, under -start qd and inflight
+  // done, on PE 0
   void stepDone() {
     if (++done != step) CkAbort("region_quiet: done %d ran in iteration %d\n", done, step);
     if (done == numSteps) endActions();
@@ -298,6 +315,7 @@ class Main : public CBase_Main {
     delete m;
     if ((int)r != step || ++landedRounds[r] > nCells())
       CkAbort("region_quiet: a round %u completed in iteration %d\n", r, step);
+    if (callsAfterLanding() && landedRounds[r] == nCells()) ctlProxy[CkNumPes() - 1].roundsLanded();
     maybeAfter();
   }
 
@@ -307,7 +325,6 @@ class Main : public CBase_Main {
 
   // every cell checked its state after the step
   void next() {
-    if (startMode == START_GROUP) done++;
     if (step < numSteps) startIteration();
     else CkStartQD(CkCallback(CkIndex_Main::tornDown(), thisProxy));
   }
@@ -352,13 +369,19 @@ class Main : public CBase_Main {
 // are made by rank 0); any PE of the node may let its handle go (drop).
 class NG : public CBase_NG {
   CkRegion R;
+  CkCounter C;
 
  public:
   NG() {
     if (CkMyRank() != 0) CkAbort("region_quiet: the nodegroup's constructor ran on rank %d\n", CkMyRank());
     R = CkRegion::alloc(64);
+    C = CkCounter(1);
   }
-  void drop() { R = CkRegion(); }
+  void drop() {
+    R = CkRegion();
+    C = CkCounter();
+  }
+  void dropCounter() { C = CkCounter(); }
 };
 
 class Ctl : public CBase_Ctl {
@@ -372,6 +395,11 @@ class Ctl : public CBase_Ctl {
   bool firstStep = true;
   // datahold, on the last PE: the first step waits until the write is held
   bool dataIsHeld = false, quietWaiting = false;
+  // callsAfterLanding, on the last PE: the iterations whose cells all
+  // contributed, and those whose rounds all landed
+  int contributed = 0, roundsDone = 0;
+  // ngrelease, on PE 0: its live count before it asked PE 1 to let go
+  int liveBefore = 0;
 
   // PE 1's Charm++ messages in ngrelease and datahold: the first one the mode
   // names is kept back (as in tests/charm++/ckpt_restart/ckpt_singleton.C).
@@ -400,12 +428,7 @@ class Ctl : public CBase_Ctl {
     holding = false;
     if (env != nullptr) _processHandler(env, CkpvAccess(_coreState));
   }
-  void startStep() {
-    if (startMode == START_GROUP)
-      CkStartQuietStep(CkCallback(CkIndex_Cell::afterStep(), cellProxy));
-    else
-      CkStartQuietStep(CkCallback(CkIndex_Main::stepDone(), mainProxy));
-  }
+  void startStep() { CkStartQuietStep(CkCallback(CkIndex_Main::stepDone(), mainProxy)); }
 
  public:
   Ctl() {
@@ -413,13 +436,15 @@ class Ctl : public CBase_Ctl {
     // groupwrite: the write comes as PE 0's first quiet step starts
     if (refuseMode == REFUSE_GROUPWRITE && CkMyPe() == 0)
       b->addBeginReceiver([this] { thisProxy[CkMyPe()].writeNow(); });
-    // quiet_ng_release: PE 1 lets the handle of PE 0's region go as its first step starts
-    if (refuseMode == REFUSE_NG_RELEASE && CkMyPe() == 1)
+    // quiet_ng_release(_counter): PE 1 lets the handle of PE 0's region
+    // (counter) go as its first step starts
+    if ((refuseMode == REFUSE_NG_RELEASE || refuseMode == REFUSE_NG_RELEASE_COUNTER) && CkMyPe() == 1)
       b->addBeginReceiver([] {
-        if (!inQuietStep()) CkAbort("region_quiet: quiet_ng_release: the release ran outside the quiet step\n");
+        if (!inQuietStep()) CkAbort("region_quiet: %s: the release ran outside the quiet step\n", refuseNames[refuseMode]);
 #if CMK_ERROR_CHECKING
-        ngProxy.ckLocalBranch()->drop();
-        CkAbort("region_quiet: quiet_ng_release: the release on PE 1 during its quiet step did not abort\n");
+        if (refuseMode == REFUSE_NG_RELEASE) ngProxy.ckLocalBranch()->drop();
+        else ngProxy.ckLocalBranch()->dropCounter();
+        CkAbort("region_quiet: %s: the release on PE 1 during its quiet step did not abort\n", refuseNames[refuseMode]);
 #else
         refuseSkipped();
 #endif
@@ -429,7 +454,10 @@ class Ctl : public CBase_Ctl {
     // ngrelease: PE 0, in its first step, asks PE 1, not in its step, to let the handle go
     if (probeMode == PROBE_NGRELEASE && CkMyPe() == 0)
       b->addBeginReceiver([this] {
-        if (firstStep) thisProxy[1].ngRelease();
+        if (firstStep) {
+          liveBefore = CkPersistentLiveCount();
+          thisProxy[1].ngRelease();
+        }
         firstStep = false;
       });
     // datahold: PE 1 hands the held write on as its first step starts
@@ -452,7 +480,12 @@ class Ctl : public CBase_Ctl {
       quietWaiting = true;
       return;
     }
+    if (callsAfterLanding() && ++contributed > roundsDone) return;
     startStep();
+  }
+  // callsAfterLanding: every cell's round of this iteration has landed (Main)
+  void roundsLanded() {
+    if (++roundsDone == contributed) startStep();
   }
   // datahold: PE 1 holds the write
   void dataHeld() {
@@ -460,13 +493,18 @@ class Ctl : public CBase_Ctl {
     if (quietWaiting) startStep();
     quietWaiting = false;
   }
+  // the delivery aborts (error-checking builds)
   void handOnData() {
     if (kept == nullptr) CkAbort("region_quiet: datahold: no write held back as PE 1's quiet step started\n");
-    const uint64_t applied = CkPersistentMigrationCountsHere().msgApplied;
+    if (!inQuietStep()) CkAbort("region_quiet: datahold: PE 1 is not in its quiet step\n");
+#if CMK_ERROR_CHECKING
     handOn();
-    if (!inQuietStep() || CkPersistentMigrationCountsHere().msgApplied != applied + 1)
-      CkAbort("region_quiet: datahold: the held write was not applied inside PE 1's quiet step\n");
-    CkPrintf("region_quiet: datahold: a write held back on PE 1 ran as ckPersistentData inside PE 1's quiet step\n");
+    CkAbort("region_quiet: datahold: the write delivered inside PE 1's quiet step did not abort\n");
+#else
+    CkAbort("region_quiet: datahold skipped (no error checking): ckPersistentData: a region write by message "
+            "reached array element (held) on PE %d during a quiet step [combo M146]: it was still in flight at "
+            "CkStartQuietStep\n", CkMyPe());
+#endif
   }
 
   // ngrelease, on PE 1, whose quietStart is held back
@@ -475,11 +513,21 @@ class Ctl : public CBase_Ctl {
     ngProxy.ckLocalBranch()->drop();  // forwarded to PE 0
     thisProxy[0].ngReleased();
   }
-  // PE 0: the release, sent to this PE before this message, was handled in the step
+  // PE 0: PE 1 has let both handles go; waits until their teardowns here are
+  // complete, inside the step (nothing else on PE 0 changes its live count:
+  // no balancer decides while PE 1 holds its quietStart)
   void ngReleased() {
     if (!inQuietStep()) CkAbort("region_quiet: ngrelease: PE 0 is not in its quiet step\n");
-    CkPrintf("region_quiet: ngrelease: PE 1 let the handle of PE 0's nodegroup region go before its quiet step, and "
-             "PE 0 handled the release inside its step\n");
+    const int live = CkPersistentLiveCount();
+    if (live > liveBefore - 2) {
+      thisProxy[0].ngReleased();
+      return;
+    }
+    if (live != liveBefore - 2)
+      CkAbort("region_quiet: ngrelease: PE 0's live count went from %d to %d, expected %d\n", liveBefore, live,
+              liveBefore - 2);
+    CkPrintf("region_quiet: ngrelease: PE 1 let the handles of PE 0's nodegroup region and counter go before its "
+             "quiet step, and PE 0 tore both down inside its step\n");
     thisProxy[1].startHeld();
   }
   void startHeld() { handOn(); }
@@ -621,7 +669,6 @@ class Cell : public CBase_Cell {
     if (inQuietStep()) CkAbort("region_quiet: cell %d: done ran while its PE's quiet step is in flight\n", thisIndex);
     steps++;
     if (steps != round) CkAbort("region_quiet: cell %d: step %d after iteration %d\n", thisIndex, steps, round);
-    if (startMode == START_GROUP && thisIndex == 0 && steps == numSteps) endActions();
     if (CkNumPes() > 1 && CkMyPe() != (prevPe + 1) % CkNumPes())
       CkAbort("region_quiet: cell %d is on PE %d after step %d, expected PE %d (RotateLB)\n", thisIndex, CkMyPe(),
               steps, (prevPe + 1) % CkNumPes());
