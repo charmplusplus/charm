@@ -1276,7 +1276,7 @@ void forwardMessageToChildNodes(envelope *myChildrenMsg, UChar msgType) {
   CkRdmaSendBcastMsgToChildNodes(myChildrenMsg, rootNode);
 }
 
-// Reached only by an immediate group broadcast; reconverse builds set CMK_IMMEDIATE_MSG 0.
+// Forwards only a ForBocMsg, which only an immediate group broadcast has; charmxi allows [immediate] only on nodegroups.
 void forwardMessageToPeerNodes(envelope *myMsg, UChar msgType) {
 #if CMK_SMP
   if(msgType == ForBocMsg) {
