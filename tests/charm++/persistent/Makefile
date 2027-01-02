@@ -852,9 +852,9 @@ test-holds-timing: region_holds
 
 # make test-messages: every line of make test again with +region_messages
 # (doc/internals/persistent-family.md, Message mode), except those that make
-# test runs with it already: the targets of array elements' host regions and
-# counters go by messages; device regions and the regions of groups,
-# nodegroups and chares stay direct. The refusals of a migration outside a
+# test runs with it already: the targets of array elements' host and device
+# regions and counters go by messages; the regions of groups, nodegroups and
+# chares stay direct. The refusals of a migration outside a
 # step that the mode lifts (P3, M24, M40) become passes, each checking its
 # result; MSGMODE says which lines change.
 test-messages:
