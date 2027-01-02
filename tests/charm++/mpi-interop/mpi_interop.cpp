@@ -11,12 +11,17 @@
 #include "mpi-interoperate.h"
 #include "phaselib.h"
 
+// Whether Charm++ is running (between CharmLibInit and CharmLibExit), when a
+// failed check aborts through CmiAbort, whose hook ends the MPI job.
+static bool charmRunning = false;
+
 static void check(bool ok, int rank, const char *what, long got, long want) {
-  if (!ok) {
-    printf("FAIL: rank %d: %s: got %ld, expected %ld\n", rank, what, got, want);
-    fflush(stdout);
-    MPI_Abort(MPI_COMM_WORLD, 1);
-  }
+  if (ok) return;
+  if (charmRunning)
+    CmiAbort("FAIL: rank %d: %s: got %ld, expected %ld", rank, what, got, want);
+  printf("FAIL: rank %d: %s: got %ld, expected %ld\n", rank, what, got, want);
+  fflush(stdout);
+  MPI_Abort(MPI_COMM_WORLD, 1);
 }
 
 int main(int argc, char **argv) {
@@ -55,6 +60,7 @@ int main(int argc, char **argv) {
   argc -= drop;
 
   CharmLibInit(MPI_COMM_WORLD, argc, argv);
+  charmRunning = true;
   check(CkNumNodes() == size, rank, "Charm++ processes", CkNumNodes(), size);
   if (rank == 0)
     printf("CharmLibInit done: %d MPI ranks, %d Charm++ processes, %d PEs\n",
@@ -83,7 +89,10 @@ int main(int argc, char **argv) {
     PhaseRun(iter);
     // The last phase goes straight to CharmLibExit, with no MPI call between,
     // so the exit can start while another process is still ending the phase.
-    if (iter == 3) CharmLibExit();
+    if (iter == 3) {
+      CharmLibExit();
+      charmRunning = false;
+    }
 
     long charmSum = PhaseResult();
     MPI_Bcast(&charmSum, 1, MPI_LONG, 0, MPI_COMM_WORLD);
