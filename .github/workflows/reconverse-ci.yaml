@@ -160,6 +160,9 @@ env:
   # barrier's loop and outside it (no balancer); a deletion sent there as a
   # message (ckDestroy, ckDestroyLater) works and a second step completes with
   # exactly the survivors; CkExit after ckDestroyLater there exits 0.
+  # load_balancing/periodic_lb_broadcast_test: broadcasts to an element while
+  # the periodic balancer (+LBPeriod) migrates it; each broadcast arrives once,
+  # and with more than one PE the element migrates.
   # readonly_zc: readonlies of at least 1 MiB are broadcast at startup by gets
   # down the node spanning tree; every byte checked on every PE, small ones
   # still in the message; 2 and 6 processes cross the network.
@@ -231,6 +234,7 @@ env:
     tests/charm++/load_balancing/array_destroy
     tests/charm++/load_balancing/resume_recheck
     tests/charm++/load_balancing/resume_direct_move
+    tests/charm++/load_balancing/periodic_lb_broadcast_test
     tests/charm++/xarray_section_reduction
     tests/charm++/jacobi3d-coro
     tests/charm++/ckcoro
