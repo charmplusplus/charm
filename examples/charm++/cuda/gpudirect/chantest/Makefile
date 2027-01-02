@@ -133,11 +133,15 @@ test-abort: all
 # one by one). With -S the puts name that stream; built with CUDA 12.8 or later
 # (the run says "batched copies expected"), every PE must then report batched
 # copies, since a refused batch falls back to one copy per put silently.
+# Between hosts the receiver reads, so -b needs one host: on processes
+# spread over hosts it stops at chantest's own check, counted as skipped.
 # $(1): extra flags, $(2): output file
 define expect_batch
 	@CHARM_CHANNEL_STATS=1 $(call run, ./$(TARGET) +p2 -b 4 $(1) ) > $(2) 2>&1; rc=$$?; cat $(2); \
 	lines=$$(grep -c 'batched copies:' $(2)); made=$$(grep -c 'batched copies: [1-9]' $(2)); \
-	if [ $$rc -ne 0 ]; then \
+	if [ $$rc -ne 0 ] && grep -q -- '-b needs one host' $(2); then \
+	  echo "chantest -b $(1) skipped (needs one host)"; exit 0; \
+	elif [ $$rc -ne 0 ]; then \
 	  echo "chantest -b $(1): failed (exit $$rc)"; exit 1; \
 	elif grep -q 'batched copies expected' $(2); then \
 	  if [ $$lines -eq 0 ] || [ $$made -ne $$lines ]; then \
