@@ -18,6 +18,7 @@ mainmodule pup_buffer_step {
   // DistBaseLB that moves every element to the next PE (dist: the move ledger).
   group [migratable] NextPeDistLB : DistBaseLB {
     entry void NextPeDistLB(const CkLBOptions&);
+    entry [reductiontarget] void statsTaken();
   };
 
   mainchare Main {
