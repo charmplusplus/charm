@@ -12033,7 +12033,8 @@ hangs.
 and their receivers migrate as above. Call it only once every put has landed
 and its receiver has taken the ``arrived`` event and called ``release()``;
 from the call until ``done`` no object puts, attaches, releases, constructs or
-destroys a channel, an element's ``ckAboutToMigrate``, ``pup`` and
+destroys a channel (by ``destroy()``, or by destroying the receiver's
+``CkChannel`` object), an element's ``ckAboutToMigrate``, ``pup`` and
 ``ckJustMigrated`` included (``reopen`` and ``arriving`` in the receiver's
 ``pup`` are part of the migration). A build with error checking aborts such a
 call, and the announce of a put still in flight at the call that reaches its

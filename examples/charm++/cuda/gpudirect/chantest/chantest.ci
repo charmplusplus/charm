@@ -24,6 +24,7 @@ mainmodule chantest {
   readonly int script_moves;
   readonly int swap_mode;
   readonly int quiet_mode;
+  readonly int quiet_call;
   readonly CProxy_QuietProbe probe_proxy;
 
   mainchare Main {

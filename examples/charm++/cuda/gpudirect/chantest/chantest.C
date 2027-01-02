@@ -117,20 +117,23 @@
 // credit.
 //
 // -Q, -L, -A and -E run quiet steps (CkStartQuietStep), with +balancer
-// RotateLB: every migratable element moves to the other PE at each step, and
+// RotateLB: every migratable element migrates to the other PE at each step, and
 // done goes to the main chare on PE 0. The channels stay open; each receiver
-// reopens its channel in its pup, and the sender's next put finds it again.
-// -Q: every -p iterations, once quiescence shows every put taken and released,
-// a quiet step; both elements must migrate at each. -L, -A and -E take one or
-// two steps after iteration 0. -E: element 0 calls release() in its
+// reopens its channel in its pup, and the sender's next put finds it again. -Q:
+// every -p iterations, once quiescence shows every put taken and released, a
+// quiet step; both elements must migrate at each. -L, -A and -E take one or two
+// steps after iteration 0. -E: element 0 makes a channel call in its
 // ckJustMigrated at the step, which must abort (a channel call during the
-// step). -L and -A: element 0 is pinned (setMigratable(false)) for the first
-// step, so only element 1 migrates, to PE 0, and element 0's copy of its
-// channel is closed. After done, element 0 is unpinned and attaches (-L) or
-// puts, staged (-A). PE 0 holds back the lookup (-L) or the put's announce
-// (-A) addressed to element 1, the second step starts once it is held, and PE
-// 0 hands it on as its step starts: a lookup is the runtime's own traffic and
-// passes, and the iterations go on; an announced put was still in flight at
+// step); -C names the call: r release() (the default), p a put, a attach(), d
+// destroy(), n a new channel, x the destructor of its owning copy (a copy of it
+// going out of scope). -L and -A: element 0 is pinned (setMigratable(false))
+// for the first step, so only element 1 migrates, to PE 0, and element 0's copy
+// of its channel is closed. After done, element 0 is unpinned and attaches (-L)
+// or puts, staged (-A). PE 0 holds back the lookup (-L) or the put's announce
+// (-A) addressed to element 1, the second step starts once it is held, and PE 0
+// hands it on as its step starts: a lookup passes (the check cannot tell it
+// from a staged put's lookup, which a program that kept the promise can have in
+// flight), and the iterations go on; an announced put was still in flight at
 // the call and must abort.
 //
 // In every other mode put 3 must be complete at the quiescence after put 2's
@@ -179,6 +182,7 @@
 /* readonly */ int script_moves;
 /* readonly */ int swap_mode;
 /* readonly */ int quiet_mode;
+/* readonly */ int quiet_call;
 /* readonly */ CProxy_QuietProbe probe_proxy;
 
 // -H, -Z, -Y, -B, -K, -G: what each element reports to the main chare.
@@ -190,6 +194,20 @@ static const int kHeldTag = 2;     // the put element 0 keeps without taking it
 static const int kStagedTag = 3;   // -G: the staged put read at put 2's release, kept too
 
 static bool inQuietStep() { return LBManager::Object()->quietStepInFlight(); }
+
+// -E: the call -C names, as the runtime's abort names it (ABORT_E<letter> in
+// the Makefile), or nullptr for an unknown letter.
+static const char* quietCallName(int call) {
+  switch (call) {
+    case 'r': return "CkChannel::release";
+    case 'p': return "CkPut (into a CkChannel)";
+    case 'a': return "CkChannel::attach";
+    case 'd': return "CkChannel::destroy";
+    case 'n': return "CkChannel (constructor)";
+    case 'x': return "~CkChannel (destructor of an owner)";
+    default: return nullptr;
+  }
+}
 
 // -G: set by element 0 once it keeps put 3's note (element 1 spins on it), and
 // by element 1 once put 4 is made (element 0 spins on it).
@@ -293,8 +311,9 @@ public:
     script_moves = 1;
     swap_mode = 0;
     quiet_mode = 0;
+    quiet_call = 0;
     int c;
-    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:nob:SHZYBKGm:RDWQLAE")) != -1) {
+    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:nob:SHZYBKGm:RDWQLAEC:")) != -1) {
       switch (c) {
         case 's': block_size = atoi(optarg); break;
         case 'i': n_iters = atoi(optarg); break;
@@ -327,9 +346,10 @@ public:
         case 'L': quiet_mode = 'L'; break;
         case 'A': quiet_mode = 'A'; break;
         case 'E': quiet_mode = 'E'; break;
+        case 'C': quiet_call = optarg[0]; break;
         default: CkAbort("usage: chantest [-s block] [-i iters] [-l] [-p lb_period] [-a] [-q] [-w secs] [-x] [-r] [-e] [-c] "
                          "[-d fillers] [-u us] [-n] [-o] [-b puts [-S]] [-H | -Z | -Y | -B | -K | -G [-m moves]] "
-                         "[-R | -D | -W] [-Q | -L | -A | -E]");
+                         "[-R | -D | -W] [-Q | -L | -A | -E [-C r|p|a|d|n|x]]");
       }
     }
     delete m;
@@ -342,6 +362,10 @@ public:
       CkAbort("chantest: -n and -o run alone");
     if (ng_sender && CkNumNodes() != 1) CkAbort("chantest: -n and -o need both PEs in one process (+p2)");
     if (batch_on_stream && batch_puts == 0) CkAbort("chantest: -S goes with -b");
+    if (quiet_call != 0 && quiet_mode != 'E') CkAbort("chantest: -C goes with -E");
+    if (quiet_mode == 'E' && quiet_call == 0) quiet_call = 'r';
+    if (quiet_mode == 'E' && quietCallName(quiet_call) == nullptr)
+      CkAbort("chantest: -C takes r, p, a, d, n or x");
     if (quiet_mode != 0) {
       if (lb_test || qd_steps || hold_secs > 0 || two_senders || attach_first || put_after_destroy || copy_sender ||
           fillers > 0 || ng_sender || batch_puts != 0 || script_mode != 0 || swap_mode != 0)
@@ -349,7 +373,8 @@ public:
       if (quiet_mode == 'Q')
         CkPrintf("[chantest] -Q: a quiet step every %d iterations, after quiescence; both elements migrate\n", lb_period);
       else if (quiet_mode == 'E')
-        CkPrintf("[chantest] -E: element 0 releases in ckJustMigrated at a quiet step; expect the abort\n");
+        CkPrintf("[chantest] -E -C %c: element 0 calls %s in ckJustMigrated at a quiet step; expect the abort\n",
+                 quiet_call, quietCallName(quiet_call));
       else
         CkPrintf("[chantest] -%c: element 0 %s with element 1's channel closed; PE 0 holds back its %s and hands it "
                  "on inside the next quiet step%s\n", quiet_mode, quiet_mode == 'L' ? "attaches" : "puts",
@@ -1274,17 +1299,44 @@ public:
                CkCallback(CkReductionTarget(Main, asyncDone), main_proxy));
   }
 
+  // -E: element 0's channel call inside the quiet step, in ckJustMigrated on
+  // its new PE: my_ch is reopened (its pup), and peer_ch is element 1's channel.
+  void quietCall() {
+    switch (quiet_call) {
+      case 'r': my_ch.release(); break;
+      case 'p':
+        CkPut(peer_ch, container.d_local_data, sizeof(double) * block_size, CkPutOpts().stream(container.stream));
+        break;
+      case 'a': peer_ch.attach(); break;
+      case 'd': my_ch.destroy(CkCallback(CkCallback::ignore)); break;
+      case 'n': {
+        int dev = 0;
+        hapiCheck(hapiGetDevice(&dev));
+        CkChannel c(container.d_remote_data, sizeof(double) * block_size, CkMem::Device, dev,
+                    CkCallback(CkCallback::ignore));
+        break;
+      }
+      case 'x': {
+        // The copy takes the ownership over (my_ch is left holding nothing);
+        // its destructor then tears the live channel down, as destroy() would.
+        CkChannel gone(my_ch);
+        break;
+      }
+    }
+  }
+
   void ckJustMigrated() {
     ArrayElement::ckJustMigrated();
     if (quiet_mode) {   // counted at the next arrival (home_pe)
       if (!inQuietStep()) CkAbort("[chantest] FAIL: -%c: element %d migrated outside a quiet step\n", quiet_mode, thisIndex);
       if (quiet_mode != 'E' || thisIndex != 0) return;
 #if CMK_ERROR_CHECKING
-      my_ch.release();
-      CkAbort("[chantest] FAIL: -E: a release during the quiet step did not abort\n");
+      quietCall();
+      CkAbort("[chantest] FAIL: -E -C %c: %s during the quiet step did not abort\n", quiet_call,
+              quietCallName(quiet_call));
 #else
-      CkAbort("[chantest] -E skipped (no error checking): CkChannel::release: called on PE %d during a quiet step "
-              "[combo M147]\n", CkMyPe());
+      CkAbort("[chantest] -E skipped (no error checking): %s: called on PE %d during a quiet step [combo M147]\n",
+              quietCallName(quiet_call), CkMyPe());
 #endif
     }
     int migrated = (home_pe != CkMyPe()) ? 1 : 0;
@@ -1376,7 +1428,9 @@ public:
 
 void Main::quietDone() {
   q_steps++;
-  if (quiet_mode == 'E') CkAbort("[chantest] FAIL: -E: the quiet step ended without the release's abort\n");
+  if (quiet_mode == 'E')
+    CkAbort("[chantest] FAIL: -E -C %c: the quiet step ended without the abort of %s\n", quiet_call,
+            quietCallName(quiet_call));
   if (quiet_mode == 'Q' || (quiet_mode == 'L' && q_steps == 2)) {
     if (quiet_mode == 'L' && !probe_proxy.ckLocalBranch()->handedInStep())
       CkAbort("[chantest] FAIL: -L: the held lookup was not handed on inside PE 0's quiet step\n");

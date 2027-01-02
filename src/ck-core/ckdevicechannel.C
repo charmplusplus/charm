@@ -1604,6 +1604,8 @@ CkChannel& CkChannel::operator=(const CkChannel& o) {
 // teardown is in progress (the copy invokes destroy()'s callback).
 CkChannel::~CkChannel() {
   if (is_owner && channel_id != 0 && !destroyed && !channel_exiting) {
+    // not the copy a migration leaves: its pack cleared is_owner
+    chanCheckNotQuiet("~CkChannel (destructor of an owner)");
     CkChannel* t = new CkChannel(*this);
     t->self_owned = true;
     if (t->destroying) t->destroyCheck();

@@ -138,7 +138,7 @@ skipped with two processes. In all four layouts run `chantest +pe 2 -Q
 +balancer RotateLB` and `chantest +pe 2 -L +balancer RotateLB` three times
 each (quiet steps with open channels, cell M147 quietCkChannel; both must
 pass). In this build `make test-abort` counts its quiet-step rows (`-A` and
-`-E`) as "skipped (no error checking)": the checks they test are
+the six `-E` rows) as "skipped (no error checking)": the checks they test are
 compiled only with error checking, and the error-checking build below runs
 them.
 
@@ -174,8 +174,8 @@ cuda -j8 -g --suffix=ec` (a Debug build, directory
 (the first two) run against it: `chantest +pe 2 -L +balancer RotateLB` three
 times (a lookup handed on inside the step must pass the check), `make
 test-abort` in chantest with the launcher above, with and without
-`TESTRUN_PROCS=2` (its `-A` and `-E` rows must abort with `ABORT_A` and
-`ABORT_E`), and `make -C tests/charm++/cuda/persistent test-quiet`. No row
+`TESTRUN_PROCS=2` (its `-A` and `-E` rows must abort with `ABORT_A` and the
+`ABORT_E` messages), and `make -C tests/charm++/cuda/persistent test-quiet`. No row
 in this build may print "skipped (no error checking)": a row that does ran
 against a build without error checking and tested nothing.
 

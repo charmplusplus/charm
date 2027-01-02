@@ -93,9 +93,17 @@ ABORT_c = CkChannel::put \(CkPut\): this object was copied, and the copy holds c
 ABORT_R = CkChannel: channel [0-9a-f]+ was assigned again over a sender's copy that has made [0-9]+ put\(s\)
 ABORT_D = CkChannel: a sender's copy of channel [0-9a-f]+ was assigned over or destroyed with [0-9]+ put\(s\) not done
 # Quiet steps (cell M147 quietCkChannel): a put still in flight at the call,
-# and a channel call during the step. Both rows run with $(QUIET).
+# and a channel call during the step, one row per checked call (-E -C: r
+# release, p put, a attach, d destroy, n constructor, x an owner's destructor).
+# The rows run with $(QUIET).
 ABORT_A = during a quiet step \[combo M147\]: the put was still in flight at CkStartQuietStep
-ABORT_E = CkChannel::release: called on PE [0-9]+ during a quiet step \[combo M147\]
+QUIET_CALL = called on PE [0-9]+ during a quiet step \[combo M147\]
+ABORT_E = CkChannel::release: $(QUIET_CALL)
+ABORT_Ep = CkPut \(into a CkChannel\): $(QUIET_CALL)
+ABORT_Ea = CkChannel::attach: $(QUIET_CALL)
+ABORT_Ed = CkChannel::destroy: $(QUIET_CALL)
+ABORT_En = CkChannel \(constructor\): $(QUIET_CALL)
+ABORT_Ex = ~CkChannel \(destructor of an owner\): $(QUIET_CALL)
 # -Q, -L, -A, -E: every element migrates at each quiet step
 QUIET = +balancer RotateLB
 
@@ -104,19 +112,20 @@ QUIET = +balancer RotateLB
 # -A and -E need a build with error checking: in another, chantest aborts with
 # "[chantest] -A skipped (no error checking): ..." (text that also matches
 # ABORT_A), counted as skipped.
-# $(1): the mode letter; $(2): more arguments
+# $(1): the mode letter; $(2): more arguments; $(3): for -E, the letter of -C
+# (the row's output file and message are abort-E$(3).out and ABORT_E$(3))
 define expect_abort
-	@$(call run, ./$(TARGET) +p2 -$(1) $(2) ) > abort-$(1).out 2>&1; rc=$$?; \
-	if grep -q "need both PEs in one process" abort-$(1).out; then \
-	  echo "chantest -$(1) skipped (needs one process)"; \
-	elif grep -qF "[chantest] -$(1) skipped (no error checking)" abort-$(1).out; then \
-	  echo "chantest -$(1) skipped (no error checking)"; \
+	@$(call run, ./$(TARGET) +p2 -$(1) $(2) $(if $(3),-C $(3)) ) > abort-$(1)$(3).out 2>&1; rc=$$?; \
+	if grep -q "need both PEs in one process" abort-$(1)$(3).out; then \
+	  echo "chantest -$(1)$(if $(3), -C $(3)) skipped (needs one process)"; \
+	elif grep -qF "[chantest] -$(1) skipped (no error checking)" abort-$(1)$(3).out; then \
+	  echo "chantest -$(1)$(if $(3), -C $(3)) skipped (no error checking)"; \
 	elif [ $$rc -eq 0 ]; then \
-	  cat abort-$(1).out; echo "chantest -$(1): expected a nonzero exit"; exit 1; \
-	elif ! grep -qE "$(ABORT_$(1))" abort-$(1).out; then \
-	  cat abort-$(1).out; echo "chantest -$(1): abort message missing"; exit 1; \
+	  cat abort-$(1)$(3).out; echo "chantest -$(1)$(if $(3), -C $(3)): expected a nonzero exit"; exit 1; \
+	elif ! grep -qE "$(ABORT_$(1)$(3))" abort-$(1)$(3).out; then \
+	  cat abort-$(1)$(3).out; echo "chantest -$(1)$(if $(3), -C $(3)): abort message missing"; exit 1; \
 	else \
-	  echo "chantest -$(1) passed (exit $$rc)"; \
+	  echo "chantest -$(1)$(if $(3), -C $(3)) passed (exit $$rc)"; \
 	fi
 endef
 
@@ -141,6 +150,11 @@ test-abort: all
 	$(call expect_abort,D)
 	$(call expect_abort,A,$(QUIET))
 	$(call expect_abort,E,$(QUIET))
+	$(call expect_abort,E,$(QUIET),p)
+	$(call expect_abort,E,$(QUIET),a)
+	$(call expect_abort,E,$(QUIET),d)
+	$(call expect_abort,E,$(QUIET),n)
+	$(call expect_abort,E,$(QUIET),x)
 
 # -b 4: four puts per step from a source that a 10 ms kernel on the element's
 # stream writes. Without a stream each copy must wait for the kernel, and every

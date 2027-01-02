@@ -680,8 +680,11 @@ receiver: between hosts, or staged while the receiver's channel was closed)
 comes from a put made before the call and aborts, naming M147. A DATA event
 goes to the application's `arrived` entry and aborts as any message does. A
 release's credit comes from a program call: `chanCheckNotQuiet` refuses `put`,
-`attach`, `release`, `destroy` and the constructor on a PE whose step is in
-flight; `reopen` and `arriving` in the receiver's `pup` are not checked.
+`attach`, `release`, `destroy`, the constructor and the destructor of a live
+owner (which starts the same teardown as `destroy`) on a PE whose step is in
+flight; `reopen` and `arriving` in the receiver's `pup` are not checked, and
+neither is the destructor of the copy a migration leaves (its pack cleared
+`is_owner`).
 
 A lookup that passes is not always answered inside the step. A receiver that
 has arrived and not yet reopened (`arriving()` only) keeps it in `waiting`
@@ -857,16 +860,18 @@ at each, and the next puts find the receivers again), `-L` (element 0 is pinned
 with `setMigratable(false)` for a first quiet step, so only its receiver
 migrates and its copy is closed; after `done` it attaches, PE 0 holds the
 lookup back and hands it on as the second step starts, and it must pass), and
-nine expected aborts: `-A` (as `-L`, but element 0 puts, staged, and the
-announce handed on inside the step must abort, M147), `-E` (element 0 calls
-`release()` in its `ckJustMigrated` at a quiet step),
+fourteen expected aborts: `-A` (as `-L`, but element 0 puts, staged, and the
+announce handed on inside the step must abort, M147), six `-E` rows (element 0
+makes a channel call in its `ckJustMigrated` at a quiet step; `-C` picks the
+call: `release()` (the default), a put, `attach()`, `destroy()`, a new channel,
+or the destructor of a copy that took the ownership over),
 `-x` (a second sender), `-e` (a put after the destroy), `-c` (a put through the
 original of a copied channel), `-n` (a nodegroup puts from PE 0, then from PE
 1), `-o` (a nodegroup puts from PE 0, then PE 1 assigns over its copy), `-R`
 (the receiver sends its channel again and the sender assigns it over its copy)
 and `-D` (the sender puts and assigns over its copy in the same entry method);
 `-n` and `-o` need one process with `+p2`. `make test-abort` (part of `make
-test`) runs the nine and checks each abort's message; under `TESTRUN_PROCS=2`
+test`) runs the fourteen and checks each abort's message; under `TESTRUN_PROCS=2`
 it counts `-n` and `-o` as skipped. `jacobi3d -k` uses one
 channel per neighbour and iteration parity;
 `benchmarks/charm++/cuda/gpudirect/channel` measures latency and rate against
