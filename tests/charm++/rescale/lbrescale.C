@@ -73,6 +73,11 @@
  * out; with more than one PE, some Cell that does not use AtSync must have
  * migrated.
  *
+ * -quiet: no Cell uses AtSync; at a step iteration Main starts a quiet step
+ * (CkStartQuietStep) after the iteration's reduction, and the step's done
+ * callback stands for the resume. Every request must be carried out at a quiet
+ * step; with more than one PE, some Cell must have migrated.
+ *
  * -asyncjoin: the Cells join each step with ReadyMigrate(false) and
  * AtSync(0), and call ReadyMigrate(true) in ResumeFromSync, so a Cell the
  * balancer moves leaves after the step. The Cells report a fixed load
@@ -183,6 +188,7 @@
 /* readonly */ CProxy_Tally tallyProxy;
 /* readonly */ int numCells;
 /* readonly */ int oneAtSync;
+/* readonly */ int quietSteps;
 /* readonly */ int asyncJoin;
 /* readonly */ int fixedLoads;
 /* readonly */ std::vector<int> pinnedCells;
@@ -193,7 +199,7 @@ namespace {
 
 enum Mode { DEFAULT, WITHHOLD, SAMEENTRY, SUPERSEDE, SUPERSEDE_STEP, SUPERSEDE_REFUSED,
             INLINE_RETRY, ONEATSYNC, ASYNCJOIN, ORDER_RETRY, REFUSE, REFUSE_PERSISTENT, REFUSE_REGION, ASYNC_ELSEWHERE,
-            REQUEST_IN_MAIN, REQUEST_OFF_PE0 };
+            REQUEST_IN_MAIN, REQUEST_OFF_PE0, QUIET };
 
 const int kMaxSteps = 8;
 const int kMaxIters = 400;
@@ -297,6 +303,7 @@ public:
       else if (!strcmp(a, "-supersederefused")) mode = SUPERSEDE_REFUSED;
       else if (!strcmp(a, "-inlineretry")) mode = INLINE_RETRY;
       else if (!strcmp(a, "-oneatsync")) mode = ONEATSYNC;
+      else if (!strcmp(a, "-quiet")) mode = QUIET;
       else if (!strcmp(a, "-asyncjoin")) mode = ASYNCJOIN;
       else if (!strcmp(a, "-orderretry")) mode = ORDER_RETRY;
       else if (!strcmp(a, "-zcpup")) zcPup = 1;
@@ -333,6 +340,7 @@ public:
     numPesAtStart = CkNumPes();
     if (zcPup && mode != DEFAULT) CkAbort("lbrescale: -zcpup goes with the default mode only\n");
     oneAtSync = mode == ONEATSYNC;
+    quietSteps = mode == QUIET;
     asyncJoin = mode == ASYNCJOIN;
     evacuating = stepModes() && (!keepLast || !keepMid);
     if (evacuating) {
@@ -578,11 +586,16 @@ public:
         tallyProxy.parkGets();
         return;
       }
-      if (oneAtSync) cellProxy[0].balance();
+      if (quietSteps) CkStartQuietStep(CkCallback(CkIndex_Main::quietDone(), thisProxy));
+      else if (oneAtSync) cellProxy[0].balance();
       else cellProxy.balance();
     }
     tryAdvance();
   }
+
+  // -quiet: the quiet step's done callback, once every PE has left the step; the
+  // Cells count their migrations themselves (verify).
+  void quietDone() { resumed(0); }
 
   // -zcpup: every PE parks its gets; the step begins
   void zcParked() {
@@ -791,7 +804,7 @@ public:
     CkPrintf("lbrescale: %d requests, %d carried out, %d postponements, %d superseded, %d "
              "refused, %d steps, %d Cell migrations; all checks passed\n",
              requestsMade, carried, totalPostponements, supersededReplies, refusedFinals, steps,
-             oneAtSync ? nonAtSyncMigrations : migrations);
+             oneAtSync || quietSteps ? nonAtSyncMigrations : migrations);
     CkExit(0);
   }
 
@@ -823,13 +836,13 @@ public:
               wanted * holdSteps);
     const int wantPostponements = readyLate || dropLater ? 1 : 0;
     if (((mode == DEFAULT && !zcPup) || mode == SUPERSEDE || mode == SUPERSEDE_STEP ||
-         mode == SUPERSEDE_REFUSED || mode == ONEATSYNC || dropLater) &&
+         mode == SUPERSEDE_REFUSED || mode == ONEATSYNC || mode == QUIET || dropLater) &&
         totalPostponements != wantPostponements)
       CkAbort("lbrescale: %d postponements, expected %d\n", totalPostponements,
               wantPostponements);
     if (mode == DEFAULT && CkNumPes() > 1 && migrations == 0)
       CkAbort("lbrescale: %d steps on %d PEs moved no Cell\n", steps, CkNumPes());
-    if (mode == ONEATSYNC && CkNumPes() > 1 && nonAtSyncMigrations == 0)
+    if ((mode == ONEATSYNC || mode == QUIET) && CkNumPes() > 1 && nonAtSyncMigrations == 0)
       CkAbort("lbrescale: %d steps on %d PEs moved no Cell that does not use AtSync\n", steps,
               CkNumPes());
     if (evacuating) checkCensuses();
@@ -877,7 +890,7 @@ class Cell : public CBase_Cell {
 
 public:
   Cell() : value(thisIndex + 1) {
-    usesAtSync = !oneAtSync || thisIndex == 0;
+    usesAtSync = !quietSteps && (!oneAtSync || thisIndex == 0);
     if (std::find(pinnedCells.begin(), pinnedCells.end(), (int)thisIndex) != pinnedCells.end())
       setMigratable(false);
     if (CkMyPe() == readyLatePe && !usesAtSync) ReadyMigrate(false);

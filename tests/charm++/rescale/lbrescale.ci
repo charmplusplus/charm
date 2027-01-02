@@ -5,6 +5,7 @@ mainmodule lbrescale {
   readonly CProxy_Tally tallyProxy;
   readonly int numCells;
   readonly int oneAtSync;
+  readonly int quietSteps;
   readonly int asyncJoin;
   readonly int fixedLoads;
   readonly std::vector<int> pinnedCells;
@@ -23,6 +24,7 @@ mainmodule lbrescale {
     entry void started();
     entry [reductiontarget] void iterationDone(long sum);
     entry [reductiontarget] void resumed(int migrations);
+    entry void quietDone();
     entry void replied(CkDataMsg *m);
     entry [reductiontarget] void verified(int n[2], int len);
     entry [reductiontarget] void censusDone(int n[len], int len);

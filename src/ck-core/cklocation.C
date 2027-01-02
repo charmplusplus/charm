@@ -3316,9 +3316,11 @@ bool CkLocRec::invokeEntry(CkMigratable* obj, void* msg, int epIdx, bool doFree)
   DEBS((AA "   Invoking entry %d on element %s\n" AB, epIdx, idx2str(idx)));
 #if CMK_ERROR_CHECKING && CMK_LBDB_ON
   // The program promised that no migratable element runs an entry method from
-  // its CkStartQuietStep until the step's done callback. The regions' own
-  // messages of the step's migrations still run (cell M143 quietRegions).
-  if (lbmgr->quietStepInFlight() && !CkPersistentRuntimeEntry(epIdx) &&
+  // its CkStartQuietStep until the step's done callback. The migration
+  // constructor of an element arriving at the step is not one, and the regions'
+  // own messages of the step's migrations run (cell M143 quietRegions).
+  if (lbmgr->quietStepInFlight() && epIdx != _chareTable[_entryTable[epIdx]->chareIdx]->migCtor &&
+      !CkPersistentRuntimeEntry(epIdx) &&
       lbmgr->getLBDB()->LbObj(ldHandle)->ObjData().migratable)
     CkAbort("Entry method %s delivered to migratable array element %s on PE %d during a quiet "
             "step: from CkStartQuietStep until its done callback, the program must not send to "
