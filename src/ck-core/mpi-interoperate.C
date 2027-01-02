@@ -190,6 +190,16 @@ static int _interopMasterFd = -1;
 // LCT_MASTER_FD is never unset.
 static bool _interopMasterFdEnv = false;
 
+// MPI interop (CharmLibInit, CharmMpiMain): the numbering the MPI side expects
+// of the Charm++ start that follows, checked by _interopCheckStart. _interopWho
+// names the caller; nullptr outside MPI interop.
+static const char *_interopWho = nullptr;
+static int _interopRank = -1, _interopSize = 0;
+// The LCT_PMI_BACKEND the user had set, if LCI uses it ("" if none).
+static char _interopUserPmi[32] = "";
+// Main mode (CharmMpiMain): whether MPI provides less than MPI_THREAD_SERIALIZED.
+static bool _mpiMainBelowSerialized = false;
+
 // Closes the rendezvous socket. Safe while PE threads run.
 static void _interopCloseRendezvous() {
 #if !defined(_WIN32)
@@ -271,13 +281,16 @@ int CharmInteropPickRendezvous(char *host, int hostlen) {
 // client and no MPI in LCI: the caller supplies rank, size and the rendezvous
 // endpoint (rank 0 listens there, on the socket CharmInteropPickRendezvous
 // left open, if any, passed in LCT_MASTER_FD). An LCT_PMI_BACKEND set by the
-// user is left alone, and the socket is closed.
+// user is left alone and recorded for _interopCheckStart's message, and the
+// socket is closed.
 void CharmInteropSetTcpBootstrap(int rank, int size, int local_rank,
                                  int local_size, const char *host, int port) {
 #if defined(_WIN32)
   CmiAbort("MPI interop is not supported on Windows");
 #else
-  const bool userPmi = getenv("LCT_PMI_BACKEND") != nullptr;
+  const char *userPmi = getenv("LCT_PMI_BACKEND");
+  if (userPmi)
+    snprintf(_interopUserPmi, sizeof(_interopUserPmi), "%s", userPmi);
   if (userPmi || rank != 0) _interopClearRendezvous();
   if (!userPmi) {
     char buf[32];
@@ -309,42 +322,45 @@ void CharmLibInitWorldTcp(int rank, int size, int local_rank, int local_size,
   CharmLibInitWorld(argc, argv);
 }
 
-// MPI interop, main mode (CharmMpiMain): what the MPI side expects of the
-// Charm++ start that follows. Checked by _interopCheckStart.
-static bool _mpiMainMode = false;
-static int _mpiMainRank = -1, _mpiMainSize = 0;
-static bool _mpiMainSerialized = false;
-static char _mpiMainUserPmi[32] = "";
+// MPI interop: Charm++ process i must be rank i of size ranks; who, a string
+// literal, names the caller. Clears the LCT_PMI_BACKEND recorded by
+// CharmInteropSetTcpBootstrap, which the LCI start calls after this.
+void CharmInteropExpectNumbering(const char *who, int rank, int size) {
+  _interopWho = who;
+  _interopRank = rank;
+  _interopSize = size;
+  _interopUserPmi[0] = '\0';
+}
 
-// Starts Charm++ as an ordinary run, in a process whose MPI rank is rank of
-// size and whose MPI thread level is at least MPI_THREAD_SERIALIZED if
-// serialized is nonzero. Does not return.
-int CharmMpiMainStart(int rank, int size, int serialized, const char *userPmi,
-                      int argc, char **argv) {
-  _mpiMainMode = true;
-  _mpiMainRank = rank;
-  _mpiMainSize = size;
-  _mpiMainSerialized = serialized != 0;
-  snprintf(_mpiMainUserPmi, sizeof(_mpiMainUserPmi), "%s", userPmi ? userPmi : "");
+// Starts Charm++ as an ordinary run, in a process whose MPI thread level is at
+// least MPI_THREAD_SERIALIZED if serialized is nonzero. Does not return.
+int CharmMpiMainStart(int serialized, int argc, char **argv) {
+  _mpiMainBelowSerialized = serialized == 0;
   return charm_main(argc, argv);
 }
 
-// Called by _initCharm on rank 0 of every process, after LCI has started.
-// Closes the rendezvous socket. In main mode, aborts (through CharmMpiMain's
-// abort hook, which ends the MPI job) unless Charm++ process i is MPI rank i
-// and the MPI thread level covers this process's PEs.
+// Called by _initCharm on rank 0 of every process, after LCI has started and
+// before any user code runs in the process. Closes the rendezvous socket. In
+// MPI interop, aborts (through the abort hook, which ends the MPI job) unless
+// Charm++ process i is rank i, and in main mode unless the MPI thread level
+// covers this process's PEs.
 void _interopCheckStart() {
   _interopCloseRendezvous();
-  if (!_mpiMainMode) return;
-  if (CmiMyNode() != _mpiMainRank || CmiNumNodes() != _mpiMainSize)
-    CmiAbort("CharmMpiMain: Charm++ process %d of %d is MPI_COMM_WORLD rank %d "
-             "of %d; the launcher gave Charm++ and MPI different process "
-             "numbering, which MPI interop requires to match.%s",
-             CmiMyNode(), CmiNumNodes(), _mpiMainRank, _mpiMainSize,
-             _mpiMainUserPmi[0] ? " LCT_PMI_BACKEND is set in the environment, "
-             "so LCI did not use the tcp bootstrap that CharmMpiMain sets up; "
-             "unset it for MPI interop." : "");
-  if (CmiMyNodeSize() > 1 && !_mpiMainSerialized)
+  if (_interopWho &&
+      (CmiMyNode() != _interopRank || CmiNumNodes() != _interopSize)) {
+    char pmi[256] = "";
+    if (_interopUserPmi[0])
+      snprintf(pmi, sizeof(pmi), " LCT_PMI_BACKEND=%s was set in the "
+               "environment, so LCI did not use the tcp bootstrap that %s "
+               "sets up; unset it for MPI interop.", _interopUserPmi,
+               _interopWho);
+    CmiAbort("%s: Charm++ process %d of %d is rank %d of %d in the "
+             "communicator; the launcher gave Charm++ and MPI different "
+             "process numbering, which MPI interop requires to match.%s",
+             _interopWho, CmiMyNode(), CmiNumNodes(), _interopRank,
+             _interopSize, pmi);
+  }
+  if (_mpiMainBelowSerialized && CmiMyNodeSize() > 1)
     CmiAbort("CharmMpiMain: this process has %d PEs, but MPI provides a thread "
              "level below MPI_THREAD_SERIALIZED. Use an MPI library that "
              "provides it (if the program initializes MPI itself, with "
