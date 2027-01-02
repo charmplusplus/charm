@@ -660,6 +660,27 @@ later from a credit or resolve handler would otherwise be charged to whatever
 object runs then. The migration hooks above are what let the balancer
 migrate either side at any time.
 
+## Quiet steps
+
+At a quiet step (`CkStartQuietStep`, [async-lb.md](async-lb.md), "Quiet
+steps"; cell M147 quietCkChannel) channels stay open, and a receiver the
+balancer moves migrates as above: its closing and the sender's
+acknowledgement, the answer to a lookup, the DONE of a read and the reads
+themselves are Converse messages, which the step's delivery check never sees.
+The program promises total quiet: every put has landed and been released at
+the call, and no channel call is made until `done`. Of the element entry
+`ckDeviceChannelControl`, the check (`CkLocRec::invokeEntry`, error-checking
+builds) classifies each event with `CkDeviceChannelQuietEntry`: a RESOLVE (a
+sender's lookup) is migration traffic and passes; an ANNOUNCE (a put read by
+the receiver: between hosts, or staged while the receiver's channel was
+closed) comes from a put made before the call and aborts, naming M147. A DATA
+event goes to the application's `arrived` entry and aborts as any message
+does. A release's credit comes from a program call: `chanCheckNotQuiet`
+refuses `put`, `attach`, `release`, `destroy` and the constructor on a PE
+whose step is in flight; `reopen` and `arriving` in the receiver's `pup` are
+not checked. Quiet-step elements get no `ResumeFromSync`, so a `reopen` that
+comes later than the `pup` comes after `done`.
+
 ## What CkDyn shares with it
 
 CkDyn's persistent device buffers (`doc/internals/ckdyn.md`, "Persistent
@@ -816,14 +837,22 @@ is staged; the release of put 2 reads it at once and sends its DONE before put
 2's credit, and the receiver's inline arrival callback has the sender make put
 4 between the two; that credit must not issue put 4 while put 3 is in the
 buffer, the count check in `onCredit`), `-W` (element 0 replaces its idle
-copy with a second channel and puts through it), and seven expected aborts:
+copy with a second channel and puts through it), `-Q` (a quiet step every few
+iterations after quiescence, with `+balancer RotateLB`: both elements migrate
+at each, and the next puts find the receivers again), `-L` (element 0 is pinned
+with `setMigratable(false)` for a first quiet step, so only its receiver
+migrates and its copy is closed; after `done` it attaches, PE 0 holds the
+lookup back and hands it on as the second step starts, and it must pass), and
+nine expected aborts: `-A` (as `-L`, but element 0 puts, staged, and the
+announce handed on inside the step must abort, M147), `-E` (element 0 calls
+`release()` in its `ckJustMigrated` at a quiet step),
 `-x` (a second sender), `-e` (a put after the destroy), `-c` (a put through the
 original of a copied channel), `-n` (a nodegroup puts from PE 0, then from PE
 1), `-o` (a nodegroup puts from PE 0, then PE 1 assigns over its copy), `-R`
 (the receiver sends its channel again and the sender assigns it over its copy)
 and `-D` (the sender puts and assigns over its copy in the same entry method);
 `-n` and `-o` need one process with `+p2`. `make test-abort` (part of `make
-test`) runs the seven and checks each abort's message; under `TESTRUN_PROCS=2`
+test`) runs the nine and checks each abort's message; under `TESTRUN_PROCS=2`
 it counts `-n` and `-o` as skipped. `jacobi3d -k` uses one
 channel per neighbour and iteration parity;
 `benchmarks/charm++/cuda/gpudirect/channel` measures latency and rate against
@@ -880,7 +909,8 @@ and `chanrestart`'s two runs in one process and in two.
   `CkDeviceEndpointGet/Put/Forget`, the handler declarations,
   `CkDeviceChannelInit`, `CkDeviceChannelControl`,
   `CkDeviceChannelsBeforeMigrate`, `CkDeviceChannelsPack`,
-  `CkDeviceChannelsMigrationDropped`, `CkDeviceChannelBatchFlush`.
+  `CkDeviceChannelsMigrationDropped`, `CkDeviceChannelBatchFlush`,
+  `CkDeviceChannelQuietEntry`.
 - `src/arch/cuda/hybridAPI/hapi_impl.cpp`: the vendor calls the channel makes
   through hapi (`hapiAllocationBase`, `hapiPointerDevice`,
   `hapiMemcpyBatchAsync`).
@@ -900,7 +930,8 @@ and `chanrestart`'s two runs in one process and in two.
   `done_bridge`, `resolved_bridge`); `deviceChannelRecordSend`,
   `deviceChannelSrcDoneFn`; the batch (`deviceChannelBatchDoneFn`,
   `deviceChannelBatchFlush`, `deviceChannelBatchAdd`,
-  `CkDeviceChannelBatchFlush`); `CkChannel` (constructors, `takeOver`,
+  `CkDeviceChannelBatchFlush`); `chanCheckNotQuiet` and
+  `CkDeviceChannelQuietEntry` (Quiet steps); `CkChannel` (constructors, `takeOver`,
   `checkLive`, destructor, `retire`, `open`, `reopen`, `destroy`,
   `startDestroy`, `destroyCheck`, `sendClosing`, `event`, `checkOneSender`,
   `replyResolve`, `retireCreditSlot`, `pollShmCredit`, `release`,

@@ -134,7 +134,12 @@ with `TESTRUN_PROCS=2` added), whose `-R` (a channel
 sent again and assigned over a sender's copy that has put) and `-D` (a
 sender's copy assigned over with a put not done) must abort with the messages
 of `ABORT_R` and `ABORT_D` in chantest's Makefile; `-n` and `-o` are counted as
-skipped with two processes.
+skipped with two processes. In all four layouts run `chantest +pe 2 -Q
++balancer RotateLB` and `chantest +pe 2 -L +balancer RotateLB` three times
+each (quiet steps with open channels, cell M147 quietCkChannel; both must
+pass); `make test-abort` also runs `-A` (a put's announce delivered inside a
+quiet step) and `-E` (a release during one), which must abort with
+`ABORT_A` and `ABORT_E`.
 
 Then `make` in `tests/charm++/cuda/chanattach` of the build directory and run
 `chanattach +pe 6` with `-variant 0` to `5` three times each in

@@ -4078,6 +4078,15 @@ The detailed APIs of these two methods are described as follows:
    (``[inline]`` and ``[local]`` entry methods, TRAM's local delivery) are
    not checked.
 
+   The promise is total quiet: at the call no operation the program made is
+   outstanding, so every message to a migratable element has been delivered,
+   region writes and channel puts have landed and counters' rounds have
+   fired, and none is made until ``done``. During the step the only messages
+   delivered to migratable elements are the runtime system's own migration
+   traffic. A build with error checking also aborts a region or channel call
+   during the step, and a region write or channel put that was still in flight
+   at the call (:numref:`regions` and :numref:`gpuchannels`, "Quiet steps").
+
    A balancer must be loaded (``+balancer``). A pending rescale request is
    carried out at a quiet step. Refused, each with an abort that names its
    cell: a registered AtSync client on a PE (a program uses AtSync steps
@@ -12025,6 +12034,20 @@ it only after all of them have arrived. If the step sends both elements to the
 same PE, a ``release()`` left for ``ResumeFromSync`` never runs, and the program
 hangs.
 
+**Quiet steps.** At a quiet step (``CkStartQuietStep``) channels stay open
+and their receivers migrate as above. Call it only once every put has landed
+and its receiver has taken the ``arrived`` event and called ``release()``;
+from the call until ``done`` no object puts, attaches, releases, constructs or
+destroys a channel, an element's ``ckAboutToMigrate``, ``pup`` and
+``ckJustMigrated`` included (``reopen`` and ``arriving`` in the receiver's
+``pup`` are part of the migration). A build with error checking aborts such a
+call, and the announce of a put still in flight at the call that reaches its
+receiver during the step, naming ``[combo M147]``; such a put's ``arrived``
+event aborts as any message to a migratable element does.
+Quiet-step elements get no ``ResumeFromSync``: a receiver that reopens its
+channel later than its ``pup`` does so after ``done``, for example in an entry
+method that ``done``'s object sends to it.
+
 A ``pup`` that reopens the channel on unpack, as above, needs nothing more. A
 ``pup`` that cannot, because the new buffer exists only later (it is allocated
 after load balancing resumes the element, or asynchronously), calls
@@ -12515,20 +12538,19 @@ time.
 **Quiet steps.** A quiet step (``CkStartQuietStep``, "Quiet steps" in
 "Load Balancing Chare Arrays") counts as a step that every element joined
 with a blocking ``AtSync()``: regions and counters, of host or device
-memory, migrate with their elements as described here, writes issued
-before the call that are still in flight delay the owner's migration as
-below, and an owner that migrated may destroy its regions and counters, or
-be deleted, from the step's ``done`` callback on. From the call until
-``done``, no object writes, reads, signals, destroys or makes a region or
-counter, an element's ``ckAboutToMigrate``, ``pup`` and ``ckJustMigrated``
-included; a build with error checking aborts such a call on a PE whose
-quiet step is in flight, naming the quiet step ``[combo M146]``. Under
-``+region_messages`` nothing changes. A write still in flight at the call
-may complete a counter's round during the step, and the counter's action
-then runs: if that action is an entry method of a migratable array
-element, it breaks the promise. So call ``CkStartQuietStep`` only after
-every such round has fired, or give those counters an action on another
-object, such as the chare that starts the step.
+memory, migrate with their elements as described here, and an owner that
+migrated may destroy its regions and counters, or be deleted, from the
+step's ``done`` callback on. The step needs total quiet: call
+``CkStartQuietStep`` only once every write, signal and get has landed and
+every counter's round has fired (from the last round's action, or from a
+reduction that every element joins after its round), and from the call
+until ``done`` no object writes, reads, signals, destroys or makes a region
+or counter, an element's ``ckAboutToMigrate``, ``pup`` and
+``ckJustMigrated`` included. A build with error checking aborts such a call
+on a PE whose quiet step is in flight, and under ``+region_messages`` a
+write that reaches its owner during the step, naming the quiet step
+``[combo M146]``; a direct write still in flight at the call is not
+checked.
 
 **At the step, work in progress delays the element's migration.** The element
 need not wait, before calling ``AtSync``, for its own transfers, for its
