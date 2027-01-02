@@ -7,13 +7,19 @@ RF_MODEL ?= $(dir $(realpath $(firstword $(MAKEFILE_LIST))))../../../../src/ck-l
 # The model reader needs zlib; builds without it (Windows) skip the model run.
 HAVE_ZLIB := $(shell grep -c '^\#define CMK_USE_ZLIB 1' ../../../../include/conv-autoconfig.h 2>/dev/null)
 
-all: period_selection
+all: period_selection contributors
 
 period_selection: period_selection.decl.h period_selection.C
 	$(CHARMC) period_selection.C -o period_selection -module TreeLB
 
 period_selection.decl.h: period_selection.ci
 	$(CHARMC) period_selection.ci
+
+contributors: contributors.decl.h contributors.C
+	$(CHARMC) contributors.C -o contributors -module TreeLB
+
+contributors.decl.h: contributors.ci
+	$(CHARMC) contributors.ci
 
 # The -emptype lines leave one PE without objects, which MetaBalancer handles
 # separately. The -move lines move an element in mid-epoch, which must keep its
@@ -38,7 +44,11 @@ period_selection.decl.h: period_selection.ci
 # element during a resume, with and without MetaBalancer.
 # The model lines have MetaBalancer pick the strategy with its
 # random forest model (src/ck-ldb/rf_model).
-test: period_selection
+# The contributors lines put elements that are non-migratable for a while
+# (-pin), non-migratable throughout (-pinall) or without AtSync (-idle) beside
+# the AtSync elements; a PE must close an index once its AtSync elements have
+# sampled it, with and without +LBObjOnly.
+test: period_selection contributors
 	$(call run, +p1 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p2 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
@@ -67,6 +77,14 @@ test: period_selection
 	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 2 -insert 1 2 -replace +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -anylb -steps 3 -insert resume +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -anylb -steps 3 -insert resume +balancer RotateLB +LBObjOnly)
+	$(call run, +p1 ./contributors -pin 1 +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p2 ./contributors -pin 1 +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./contributors -pin 1 +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./contributors -pin 1 +balancer RotateLB +MetaLB)
+	$(call run, +p4 ./contributors -pinall +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p1 ./contributors -idle +balancer RotateLB +MetaLB)
+	$(call run, +p4 ./contributors -idle +balancer RotateLB +MetaLB)
+	$(call run, +p4 ./contributors -idle +balancer RotateLB +MetaLB +LBObjOnly)
 ifeq ($(HAVE_ZLIB),1)
 	# The model's features need the recording of communication.
 	$(call run, +p4 ./period_selection -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly) > model.out 2>&1 || { cat model.out; exit 1; }
@@ -86,5 +104,5 @@ smptest: period_selection
 	$(call run, +p4 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly ++ppn 2)
 
 clean:
-	rm -rf *.decl.h *.def.h period_selection charmrun
+	rm -rf *.decl.h *.def.h period_selection contributors charmrun
 

@@ -19,7 +19,7 @@ Balancing Chare Arrays".
 | `lbStepPending` | the element has joined a step that has not been handed back |
 | `waitParked` | the element is stopped in `AtSyncWait()` |
 | `lbWaitEpoch` | the resume epoch it waits past: when it joined, the larger of `LBManager::resumeEpoch()` and its `lbResumedEpoch` |
-| `lbResumedEpoch` | `resumeEpoch()` when its last step ended here (`ResumeFromSyncHelper`, or on arrival in `lbCheckWaitRelease`); for a new element, its PE's `resumeEpoch()` when it is created; -1 for one restored from a checkpoint; on MetaBalancer's wall-time path also set when the element arrives from an epoch its new PE has finished (`metaLBJoinOnUnpack`) |
+| `lbResumedEpoch` | `resumeEpoch()` when its last step ended here (`ResumeFromSyncHelper`, or on arrival in `lbCheckWaitRelease`); for a new element, its PE's `resumeEpoch()` when it is created; -1 for one restored from a checkpoint; on MetaBalancer's wall-time path also set when the element arrives from an epoch its new PE has finished (`metaLBJoin`) |
 | `lbMeasurementClosed` | its measurement window is closed (below) |
 | `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `lbStepBlockedWait` | GPU trigger state (below) |
 | `atsync_iteration` | MetaBalancer's sample count (below) |
@@ -503,6 +503,34 @@ reaches the other processes with the decisions.
   restores `decided_avail`, and outside PE 0's process the process's vector
   from it.
 
+## MetaBalancer: which elements count
+
+MetaBalancer (src/ck-ldb/MetaBalancer.{h,C}) closes a sample index on a PE
+once each of the PE's contributors has sampled it or is credited for it. The
+contributors are the PE's elements that use `AtSync`, the clients of its
+`CkSyncBarrier` (`MetaBalancer::contributors()`, `CkSyncBarrier::numClients()`),
+whether or not they are migratable at the moment (`setMigratable`), and
+whatever `+LBObjOnly` makes the load balancing database count. An element that
+does not use `AtSync` never samples and is not counted. A client added with
+`LBManager::AddLocalBarrierClient` (NAMD's `LdbCoordinator`) is counted and
+never samples: MetaBalancer does not work with such clients, whose objects do
+not sample either.
+
+An element joins the count in `ckFinishConstruction`, right after it becomes a
+barrier client (`metaLBJoin`): after its constructor for a new element, at the
+end of its unpack for an arrival or a restored one. It leaves the count in
+`~CkMigratable`, where it is removed from the barrier before
+`AdjustCountForDeadContributor`, so that call compares the counts of the open
+indices with the contributors that remain, and `NoteDeparture` reports the PE
+empty when none remain. In the sections below a PE "without objects" is a PE
+without contributors; a PE whose only elements do not use `AtSync` reports as
+one (`ReportNoObj`, `TriggerAdaptiveReduction`, `GpuEmptyReport`).
+
+The same count scales the PE's background and idle time to one sample index
+(`ContributeStats`), bounds the contributions to an index (`max_objs_vec`),
+and is the PE's `SUM_OBJ_COUNT` in the statistics, which PE 0 divides the
+summed load by for the average load per element.
+
 ## MetaBalancer's GPU trigger
 
 With `+MetaLBGpuTrigger` (src/ck-ldb/MetaBalancer.{h,C}) each sample index
@@ -553,7 +581,7 @@ elements that arrive later join the stream where the other PEs are.
 
 A newcomer's credit (`AdjustCountForNewContributor`) can complete an index: the
 indices it credits are contributed, in order, when their count reaches the
-object count, as `AdjustCountForDeadContributor` does for a departure. No
+count of contributors, as `AdjustCountForDeadContributor` does for a departure. No
 element contributes index 0, so both start at 1 (`firstOpenIndex`) even while
 nothing has finished.
 
@@ -598,8 +626,8 @@ element can still exist then, counted on no PE: in transit, or arrived on a PE
 that had already contributed the index empty (its sample is dropped), or
 created on a PE that has just contributed it. So a PE that has reported empty
 in this epoch (`reported_empty_`: it registered or contributed empty) and then
-gets an object (`NoteObjectArrived`, from the normal constructor and the
-unpack) sends PE 0 one `ObjectNotice(epoch, finished index)`. PE 0 then
+gets an object (`NoteObjectArrived`, from `metaLBJoin` for a new, restored or
+arriving element) sends PE 0 one `ObjectNotice(epoch, finished index)`. PE 0 then
 triggers the withheld index, or, if the notice comes first, triggers the
 statistics of any index up to the noticed one when they arrive
 (`noticed_iter_`). A step clears the withheld index (`StartLBStep`), so a
@@ -624,8 +652,8 @@ An element's sample count (`atsync_iteration`) is the number of its `AtSync`
 calls since its last step, minus one; `sampleMetaLBLoad` increments it and
 contributes it as the sample index (index 0 is not contributed), and the
 step's resume sets it back to -1 (`clearMetaLBData`). A PE contributes an
-index once its count of that index (`total_count_vec`) reaches its object
-count. An element that joins a PE is credited (`AdjustCountForNewContributor`)
+index once its count of that index (`total_count_vec`) reaches its count of
+contributors. An element that joins a PE is credited (`AdjustCountForNewContributor`)
 for the indices up to its count that are still open there, so they can close
 without it, and the PE's highest index (`get_iteration()`) becomes at least its
 count.
@@ -638,7 +666,7 @@ count: in `ResumeFromSyncHelper` the return for a step handed back already
 comes before the reset.
 
 An element that migrates carries its count (`CkMigratable::pup`), and its
-destination places it when the unpack is done (`metaLBJoinOnUnpack`), by the
+destination places it when the unpack is done (`metaLBJoin`), by the
 epoch the element last resumed (`lbResumedEpoch`, -1 read as 0) against the
 destination's `resumeEpoch()`:
 
@@ -674,10 +702,9 @@ in `~CkMigratable` (`AdjustCountForDeadContributor`), which closes the indices
 the others had finished.
 
 Under the GPU trigger an arrival joins its new PE's stream at its first
-sample, as a new element does. A new element, a restored one (disk or
-in-memory restart) and an arrival that does not use `AtSync` start from the
-PE's index (`get_iteration()`), and the next `AtSync` takes the index after
-it. On a PE with objects that is the highest index sampled or credited there;
+sample, as a new element does. A new element and a restored one (disk or
+in-memory restart) start from the PE's index (`get_iteration()`), and the next
+`AtSync` takes the index after it. On a PE with objects that is the highest index sampled or credited there;
 on a PE without objects it is the last index contributed empty, which is not
 exact for every order. With c the iteration (counted from 0 at the start or at
 the last resume) in which a PE without objects handles the creation, and m the
@@ -803,7 +830,8 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
 - src/ck-core/ckmigratable.h, cklocation.C: `CkMigratable::AtSync`,
   `AtSyncStart`, `lbStart`, `lbJoinStep`, `AtSyncWait`, `AtSyncSample`,
   `AtSyncPending`, `ResumeFromSyncHelper`, `lbCheckWaitRelease`,
-  `lbSetMeasurementClosed`, `recvLBPeriod`, `sampleMetaLBLoad`;
+  `lbSetMeasurementClosed`, `recvLBPeriod`, `sampleMetaLBLoad`,
+  `ckFinishConstruction` and `metaLBJoin` (MetaBalancer's count);
   `CkLocRec::recvMigrate`, `takeDeferredMove`, `_lbDeferredMoveHandler`;
   `CkLocMgr::emigrate`, `immigrateWithDevice` (ledger stamps and acks,
   asynchronous arrivals).
@@ -815,13 +843,17 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   (restart); DistributedLB.C, DiffusionLB.C: their `pup`.
 - src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread, the
   availability vector's hand-off.
-- src/ck-ldb/MetaBalancer.{h,C,ci}: GPU sample stream and vote.
+- src/ck-ldb/MetaBalancer.{h,C,ci}: GPU sample stream and vote;
+  `contributors()`, the count a sample index closes at
+  (src/ck-core/cksyncbarrier.h `numClients`).
 - src/ck-ldb/LBObj.{h,C}, LBDatabase.{h,C}, LBComm.{h,C}, lbdb.h: window,
   scaling.
 - src/arch/cuda/hybridAPI/hapi.h, hapi_impl.cpp: joined-object exclusion,
   flush flag.
 - tests/charm++/load_balancing/async_arrival; lbsweep (`-leave`, `-return`,
-  `-availpe`, the `decider` lines); ckpt_async (restarts under a CentralLB
+  `-availpe`, the `decider` lines); meta_lb_test (period_selection: sample
+  counts across migrations, empty PEs and steps; contributors: non-migratable
+  elements and elements without `AtSync`); ckpt_async (restarts under a CentralLB
   balancer, DistributedLB and DiffusionLB). tests/charm++/ckpt_restart (two
   DistBaseLB balancers, a restart on more PEs and processes) and
   restart_manual_lb (`-manual`: `CkStartLB` after a restart, also with a

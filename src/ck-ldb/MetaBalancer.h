@@ -306,10 +306,10 @@ private:
   // broadcast time to arrive before any chare can reach the agreed count.
   //
   // On every PE: the largest lbIterNo any local chare has reached.
-  // Largest object count seen while a sample index was open. The bound on
-  // contributions to an index is not the object count now, but the most this PE
-  // ever held while that index was accepting them: an object that contributes
-  // and then migrates away leaves its contribution counted while GetObjDataSz
+  // Largest count of contributors seen while a sample index was open. The bound
+  // on contributions to an index is not the count now, but the most this PE
+  // ever held while that index was accepting them: an element that contributes
+  // and then migrates away leaves its contribution counted while contributors()
   // drops beneath it.
   std::vector<int> max_objs_vec;
 
@@ -360,6 +360,10 @@ public:
   bool lb_in_progress;
 
   inline bool gpuTriggerOn() const { return _lb_args.metaLbGpuTrigger(); }
+  // The elements on this PE that use AtSync, the clients of its AtSync barrier:
+  // a sample index closes here once they have all sampled it or are credited
+  // for it (doc/internals/async-lb.md, "MetaBalancer: which elements count").
+  int contributors() const;
   // On PE 0, under the GPU trigger: the highest sample index decided so far
   // (evaluated, or given up), -1 before the first.
   int gpuSamplesDecided() const { return gpu_sample_evaluated_; }
