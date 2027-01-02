@@ -647,14 +647,16 @@ int64_t* stagedOwedOf(CkPersistentObj* po, const CkOriginRec& k) {
 // Message mode: d messages of origin k.origin through target k applied here
 // (d > 0) or reported by it (d < 0). The part of the balance below zero is
 // owed (stagedOwed), so a destroy waits for exactly the messages the origins
-// it asked reported and that have not arrived.
+// it asked reported and that have not arrived. A positive balance of an
+// origin whose array is destroyed here goes, as CkPersistentArrayGone's do:
+// no detach reply will report it (a device put applied at its copy's end).
 void stagedBalance(CkPersistentObj* po, const CkOriginRec& k, int64_t d) {
   auto it = po->msgBal.try_emplace(k, 0).first;  // no node made when the key is there
   const int64_t before = it->second, after = before + d;
   const int64_t owed = std::max<int64_t>(0, -after) - std::max<int64_t>(0, -before);
   if (owed != 0)
     if (int64_t* o = stagedOwedOf(po, k)) *o += owed;
-  if (after == 0) po->msgBal.erase(it);
+  if (after == 0 || (after > 0 && arrayGoneHere(k.origin))) po->msgBal.erase(it);
   else it->second = after;
 }
 

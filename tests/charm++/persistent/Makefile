@@ -367,7 +367,8 @@ endif
 #                             with its messages in flight, before and after
 #                             the owner migrates; an origin array destroyed
 #                             after its messages were applied, whose balance
-#                             goes, the owner then migrating twice; with two
+#                             goes, the owner then migrating twice (-device:
+#                             applied after it, at device copies' end); with two
 #                             processes, an origin array destroyed with its
 #                             messages in flight while the owner migrates
 #   region_sdag priority, region_async -reinsert with +region_messages:
@@ -499,6 +500,7 @@ ifeq ($(GPU_BUILD),)
 	$(call run, ./region_async +p4 -gate streamorder +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate nostop +balancer RotateLB +region_messages )
 	$(call expect_abort,region_async,-gate=destroy-step,$(DESTROY_STEP_MSG),$(STEP) +region_messages)
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origin_deleted_applied -device -fifo +region_messages )
 	$(call expect_abort,region_async,-gate=origin-gone,$(ORIGIN_GONE_MSG),+region_messages)
 	$(call expect_abort,region_bound,bound_owner_absent_device,$(UNJOINED_DEVICE_MSG),$(STEP) $(MSGOPT))
 	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_absent_device $(STEP) $(MSGOPT) )

@@ -1548,7 +1548,12 @@ destruction reaches the owner's PE, `CkPersistentArrayGone` erases its
 elements' positive balances, messages applied that no reply will report, so
 they do not travel with every later migration of the owner; a negative one
 stays, since the messages it owes are on their way and their arrival clears
-it (test `region_msgdestroy origin_deleted_applied`).
+it (test `region_msgdestroy origin_deleted_applied`). A message applied after
+that, a put into a device region whose copy completes once its origin's
+array is gone here, leaves no positive balance either: `stagedBalance`
+erases it (after the message's +1, which clears a negative one; test
+`region_msgdestroy origin_deleted_applied -device`, the owner's copies held
+by the test gate).
 A message applied here
 adds its contribution to the counter's `expected` (`handleOwnerData`), since
 `CmiCounterLanded` counts the contribution `CmiCounterContribute` made; both

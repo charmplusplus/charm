@@ -98,6 +98,13 @@
  * destroys R and C, which wait for nothing (no origin record is left).
  * Checked: 4 applied, none dropped, both destroy callbacks come, and no
  * region, counter or destroy is left on PE 1 (CkPersistentLiveCount 0).
+ * With -device (mock device operations) R is device memory, and PE 0's test
+ * gate (CkPersistentGateCopiesForTest) holds the owner's copies of the 4
+ * puts into it: A's destruction reaches PEs 1, 2 and then 0 while all 4
+ * are held (no balance yet, checked), and the gate then opens. The puts are
+ * applied after their origin's array is gone here, so the +4 they add must
+ * not stay (checked when C's round has fired: no message balance on PE 0).
+ * Without that, the balance stays with DOwner[0] for ever.
  *
  * array_gone_migrated (+p4, two processes): GOwner[0] (PE 0) owns a region
  * R1 whose target GOrigin[1] (PE 1, array A) holds, and a region R2 that stays
@@ -152,6 +159,7 @@
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ CProxy_Tally tally;
 /*readonly*/ int mode;
+/*readonly*/ int device;  // -device (origin_deleted_applied)
 
 enum {
   CounterFirst,
@@ -199,6 +207,15 @@ static void spinUntil(const std::atomic<int>& flag, int n, const char* what) {
 
 static void detachReplied(const CkObjId&, const CkObjId&) { yReplied.store(1, std::memory_order_release); }
 
+// -device: the mock device operations on every process
+void useMockDevice() {
+#if !CMK_GPU
+  char** argv = CkGetArgv();
+  for (int i = 1; argv[i] != nullptr; i++)
+    if (!strcmp(argv[i], "-device")) CkPersistentUseMockDeviceForTest();
+#endif
+}
+
 enum { kApplied, kDropped, kToDestroying, kN };
 
 class Main : public CBase_Main {
@@ -207,11 +224,13 @@ class Main : public CBase_Main {
  public:
   Main(CkArgMsg* m) {
     mode = -1;
+    device = 0;
     for (int a = 1; a < m->argc; a++) {
       int k = 0;
       while (k < NModes && strcmp(m->argv[a], modeNames[k])) k++;
       if (k < NModes) mode = k;
       else if (!strcmp(m->argv[a], "-fifo")) fifo = true;
+      else if (!strcmp(m->argv[a], "-device")) device = 1;
       else if (m->argv[a][0] != '+') CkAbort("region_msgdestroy: unknown argument %s\n", m->argv[a]);
     }
     delete m;
@@ -220,6 +239,14 @@ class Main : public CBase_Main {
               "origins_gone_migrated, lost_count, origin_deleted, origin_deleted_migrated, origin_deleted_applied, "
               "array_gone_migrated, detach_gone_migrated or teardown_gone_migrated\n");
     if (!CkPersistentMessageMode()) CkAbort("region_msgdestroy: run it with +region_messages\n");
+    if (device && mode != OriginDeletedApplied) CkAbort("region_msgdestroy: -device goes with origin_deleted_applied\n");
+#if CMK_GPU
+    if (device) {
+      CkPrintf("region_msgdestroy: skipped: -device runs under the mock device operations\nregion_msgdestroy: PASS\n");
+      CkExit();
+      return;
+    }
+#endif
     mainProxy = thisProxy;
     if (goneModes()) {
       pes = mode == ArrayGoneMigrated ? 2 : 3;  // PEs 0 to pes-1 in PE 0's process
@@ -537,11 +564,13 @@ class DOwner : public CBase_DOwner {
  public:
   DOwner(CkArrayID a) : aid(a) {
     CProxy_GOrigin origins(aid);
-    reg = CkRegion::alloc(W_INTS * sizeof(int));
+    reg = device ? CkRegion::alloc(W_INTS * sizeof(int), CkMem::Device, 0) : CkRegion::alloc(W_INTS * sizeof(int));
     reg.addPiece(0, W_INTS * sizeof(int));
     C = CkCounter(G_PUTS, CkCallback(CkIndex_DOwner::fired(NULL), thisProxy[thisIndex]));
+    if (device) CkPersistentGateCopiesForTest(1u << CkCopyOwnerPut);  // this PE's copies into R
     origins[1].take(reg.target(0, C, CkOrigin(origins[1])));
-    if (mode != OriginDeletedApplied) thisProxy[thisIndex].tear();  // there: after the round (fired)
+    if (device) thisProxy[thisIndex].waitParked();
+    else if (mode != OriginDeletedApplied) thisProxy[thisIndex].tear();  // there: after the round (fired)
   }
   DOwner(CkMigrateMessage*) {}
   void pup(PUP::er& p) override {
@@ -579,13 +608,38 @@ class DOwner : public CBase_DOwner {
     ckMigrate(2);  // the element has left
     spinUntil(destroysCalled, 1, "DOwner[0]'s destroys on PE 2");
   }
+  // origin_deleted_applied -device, on PE 0: once the copies of the 4 puts
+  // are held, A's destruction reaches PEs 1, 2 and 0; then the gate opens
+  void waitParked() {
+    if (CkPersistentMigrationCountsHere().msgCopiesParked < (uint64_t)G_PUTS) {
+      thisProxy[thisIndex].waitParked();
+      return;
+    }
+    tally[1].killArray(aid);  // deletes GOrigin[1]
+    tally[2].killArray(aid);
+    spinUntil(goneEarly, 2, "A's destruction on PEs 1 and 2");
+    CProxy_CkArray(aid).ckLocalBranch()->ckDestroy();
+    if (CkPersistentMigrationCountsHere().msgApplied != 0 || CkPersistentMsgBalancesHere() != 0)
+      CkAbort("region_msgdestroy %s -device: FAIL: %llu puts applied, %zu message balances on PE 0 before the "
+              "gate opens (want 0, 0)\n", modeNames[mode],
+              (unsigned long long)CkPersistentMigrationCountsHere().msgApplied, CkPersistentMsgBalancesHere());
+    CkPersistentGateCopiesForTest(0);  // the copies complete from the scheduler, and C fires
+  }
   // origin_deleted_applied, on PE 0 once C's round has fired (the 4 puts
   // applied): A's destruction reaches PEs 1 and 2 first (GOrigin[1] is
   // deleted), then this PE, which erases GOrigin[1]'s balance of +4
+  // (-device: A is gone everywhere, and the 4 left no balance)
   void dropOrigins() {
     if (CkPersistentMigrationCountsHere().msgApplied != (uint64_t)G_PUTS)
       CkAbort("region_msgdestroy %s: FAIL: C fired with %llu puts applied\n", modeNames[mode],
               (unsigned long long)CkPersistentMigrationCountsHere().msgApplied);
+    if (device) {
+      if (CkPersistentMsgBalancesHere() != 0)
+        CkAbort("region_msgdestroy %s -device: FAIL: %zu message balances on PE 0 after the puts of A, gone here, "
+                "were applied (want 0)\n", modeNames[mode], CkPersistentMsgBalancesHere());
+      ckMigrate(2);  // the element has left
+      return;
+    }
     tally[1].killArray(aid);  // deletes GOrigin[1]
     tally[2].killArray(aid);
     spinUntil(goneEarly, 2, "A's destruction on PEs 1 and 2");

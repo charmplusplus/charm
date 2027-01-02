@@ -2,6 +2,9 @@ mainmodule region_msgdestroy {
   readonly CProxy_Main mainProxy;
   readonly CProxy_Tally tally;
   readonly int mode;
+  readonly int device;
+
+  initnode void useMockDevice(void);
 
   mainchare Main {
     entry Main(CkArgMsg *m);
@@ -63,6 +66,7 @@ mainmodule region_msgdestroy {
     entry DOwner(CkArrayID a);
     entry void tear();
     entry void fired(CkDataMsg *m);
+    entry void waitParked();
     entry void dropOrigins();
     entry void hop();
     entry void destroyed();
