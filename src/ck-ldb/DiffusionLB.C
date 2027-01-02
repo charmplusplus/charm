@@ -97,38 +97,8 @@ void DiffusionLB::Strategy(const DistBaseLB::LDStats* const stats)
   std::sort(objsOut.begin(), objsOut.end(), [](const LDObjData& a, const LDObjData& b) {
     return a.omID() != b.omID() ? a.omID() < b.omID() : a.objID() < b.objID();
   });
-  // A record names the PE its first send of the interval went to, which after a
-  // migration can be the receiver's previous PE; the root reads the process
-  // from it, so name where this PE's location table has the receiver now.
-  std::vector<LDCommData> comm;
-  if (numProcs > 1) comm = stats->commData;
-  CkGroupID lastOm;
-  const CkLocMgr* mgr = nullptr;
-  int refreshed = 0, objRecords = 0;
-  for (LDCommData& rec : comm)
-  {
-    if (rec.from_proc() || rec.recv_type() != LD_OBJ_MSG) continue;
-    LDObjKey dest = rec.receiver.get_destObj();
-    if (mgr == nullptr || !(dest.omID().id == lastOm))
-    {
-      lastOm = dest.omID().id;
-      mgr = dynamic_cast<const CkLocMgr*>(static_cast<IrrGroup*>(CkLocalBranch(lastOm)));
-    }
-#if CMK_GLOBAL_LOCATION_UPDATE
-    const CmiUInt8 eid = ck::ObjID(dest.objID()).getElementID();  // see CkLocMgr::lbObjID
-#else
-    const CmiUInt8 eid = dest.objID();
-#endif
-    const int pe = mgr != nullptr ? mgr->whichPe(eid) : -1;
-    objRecords++;
-    if (pe < 0 || pe >= CkNumPes() || pe == rec.receiver.lastKnown()) continue;
-    rec.receiver.init_objmsg(dest.omID(), dest.objID(), pe);
-    refreshed++;
-  }
-  if (_lb_args.debug() >= 2 && numProcs > 1)
-    CkPrintf("[DiffusionLB] step %d PE %d: receiver PE updated in %d of %d record(s)\n", step(),
-             CkMyPe(), refreshed, objRecords);
-  thisProxy[procRoot].ReceiveStats(CkMyPe(), stats->total_walltime, objsOut, comm);
+  thisProxy[procRoot].ReceiveStats(CkMyPe(), stats->total_walltime, objsOut,
+                                   numProcs > 1 ? stats->commData : std::vector<LDCommData>());
 }
 
 // Root: the process's statistics, in PE order once every PE's are in (each
