@@ -3,12 +3,16 @@
 // with one literal left, go back at a conflict). Unlike fib's, the tree is
 // irregular, and nothing but the search tells how large a subtree is.
 //
-//   ./seedSat +pe <PEs> [variables] [budget] [instance] [lifo] [clauses]
+//   ./seedSat +pe <PEs> [variables] [budget] [instance] [lifo] [shed] [clauses]
 //
-// A chare, created on CK_PE_ANY, tries `budget` assignments depth first. Each
-// branch still open then becomes a new chare. So the budget bounds the grain
-// size, and the tree of chares is the same on any number of PEs and with any
-// balancer. Every PE generates the same formula from the number `instance`; a
+// A chare, created on CK_PE_ANY, searches depth first and counts the assignments
+// it tries. With shed = 0 it ends after `budget` of them, and each branch still
+// open becomes a new chare. With shed > 0 it goes on until its subtree is done,
+// but after every `budget` assignments it gives the `shed` open branches nearest
+// the root, usually the largest, to new chares. Small subtrees then mostly end
+// where they began. (Kale, Richards and Allen, Efficient Parallel Graph Coloring
+// with Prioritization, 1995, section 3.4.) Either way the tree of chares is the
+// same on any number of PEs and with any balancer. Every PE generates the same formula from the number `instance`; a
 // seed carries only the decisions that lead to it.
 //
 // With 4.26 clauses per variable (the default) the formula is near the point
@@ -23,6 +27,7 @@
 #include "seedSat.decl.h"
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <vector>
 
 /* readonly */ CProxy_Main mainProxy;
@@ -32,6 +37,7 @@
 /* readonly */ int instance;
 /* readonly */ int budget;
 /* readonly */ int lifo;
+/* readonly */ int shed;
 
 // A literal is 2v for variable v, 2v+1 for its negation.
 class Solver : public CBase_Solver {
@@ -127,6 +133,44 @@ public:
     }
   }
 
+  // Searches below the present assignment, which has no conflict, to the end,
+  // and calls give(decisions) for the branches it gives away. Those are not
+  // tried here: the new chare does that.
+  template <class F> void searchAll(F give) {
+    struct Branch { size_t depth, length; int lit; };  // decisions and trail before it
+    std::deque<Branch> stack;
+    auto expand = [&] {
+      if (satisfied_ == numClauses) {
+        if (!check()) CkAbort("seedSat: a solution does not satisfy the formula");
+        ++solutions;
+        return;
+      }
+      int lit = choose();
+      stack.push_back({decisions.size(), trail_.size(), lit ^ 1});
+      stack.push_back({decisions.size(), trail_.size(), lit});
+    };
+    expand();
+    while (!stack.empty()) {
+      Branch b = stack.back();
+      stack.pop_back();
+      undo(b.length);
+      decisions.resize(b.depth);
+      decisions.push_back(b.lit);
+      ++tried;
+      if (assign(b.lit)) expand();
+      if (--left > 0) continue;
+      left = budget;
+      for (int i = 0; i < shed && !stack.empty(); ++i) {
+        // An open branch leaves from a node on the path to the present one.
+        Branch low = stack.front();
+        stack.pop_front();
+        std::vector<short> d(decisions.begin(), decisions.begin() + low.depth);
+        d.push_back(low.lit);
+        give(d);
+      }
+    }
+  }
+
   void report() {
     double v[2] = {(double)chares, busy};
     contribute(sizeof(v), v, CkReduction::sum_double,
@@ -188,9 +232,10 @@ public:
     budget = m->argc > 2 ? std::atoi(m->argv[2]) : 20;
     instance = m->argc > 3 ? std::atoi(m->argv[3]) : 1;
     lifo = m->argc > 4 ? std::atoi(m->argv[4]) : 0;
-    numClauses = m->argc > 5 ? std::atoi(m->argv[5]) : (int)(4.26 * numVars);
+    shed = m->argc > 5 ? std::atoi(m->argv[5]) : 0;
+    numClauses = m->argc > 6 ? std::atoi(m->argv[6]) : (int)(4.26 * numVars);
     delete m;
-    if (numVars < 3 || numVars > 16000 || budget < 1 || numClauses < 1)
+    if (numVars < 3 || numVars > 16000 || budget < 1 || shed < 0 || numClauses < 1)
       CkAbort("seedSat: bad arguments");
     mainProxy = thisProxy;
     solverProxy = CProxy_Solver::ckNew();
@@ -204,8 +249,8 @@ public:
 
   void done(long tried, long solutions) {
     time_ = CkWallTimer() - startTime_;
-    CkPrintf("seedSat: %s variables %d clauses %d instance %d budget %d%s PEs %d time %.6f s\n",
-             CldGetStrategy(), numVars, numClauses, instance, budget,
+    CkPrintf("seedSat: %s variables %d clauses %d instance %d budget %d shed %d%s PEs %d time %.6f s\n",
+             CldGetStrategy(), numVars, numClauses, instance, budget, shed,
              lifo ? " lifo" : "", CkNumPes(), time_);
     CkPrintf("seedSat: assignments tried %ld solutions %ld\n", tried, solutions);
     solverProxy.report();
@@ -234,7 +279,7 @@ class Search : public CBase_Search {
   CProxy_Search parent_;
   bool isRoot_;
   long tried_, solutions_;
-  int pending_;
+  int pending_ = 0;
 
 public:
   Search(bool isRoot, CProxy_Search parent, int n, short* decisions)
@@ -244,23 +289,23 @@ public:
     s.tried = s.solutions = 0;
     s.left = budget;
     s.decisions.assign(decisions, decisions + n);
-    for (int i = 0; i < n; ++i)
-      if (!s.assign(decisions[i])) CkAbort("seedSat: conflict in a seed");
-    s.search();
+    bool open = true;
+    for (int i = 0; i < n; ++i) open = s.assign(decisions[i]);
+    if (shed > 0) {
+      // The last decision has not been tried yet.
+      if (n > 0) ++s.tried;
+      if (open) s.searchAll([this](const std::vector<short>& d) { create(d); });
+    } else {
+      if (!open) CkAbort("seedSat: conflict in a seed");
+      s.search();
+      for (const std::vector<short>& d : s.open) create(d);
+      s.open.clear();
+    }
     s.undo(0);
     tried_ = s.tried;
     solutions_ = s.solutions;
-    pending_ = s.open.size();
     ++s.chares;
     s.busy += CkWallTimer() - start;
-
-    // No chare ids, for the memory; see seedFib.C.
-    CkEntryOptions opts;
-    if (lifo) opts.setQueueing(CK_QUEUEING_LIFO);
-    for (std::vector<short>& d : s.open)
-      CProxy_Search::ckNew(false, thisProxy, d.size(), d.data(),
-                           (CkChareID*)nullptr, CK_PE_ANY, &opts);
-    s.open.clear();
     if (pending_ == 0) respond();
   }
 
@@ -271,6 +316,14 @@ public:
   }
 
 private:
+  void create(const std::vector<short>& decisions) {
+    CkEntryOptions opts;
+    if (lifo) opts.setQueueing(CK_QUEUEING_LIFO);
+    // No chare ids, for the memory; see seedFib.C.
+    CProxy_Search::ckNew(false, thisProxy, decisions.size(), decisions.data(),
+                         (CkChareID*)nullptr, CK_PE_ANY, &opts);
+    ++pending_;
+  }
   void respond() {
     if (isRoot_) mainProxy.done(tried_, solutions_);
     else         parent_.response(tried_, solutions_);

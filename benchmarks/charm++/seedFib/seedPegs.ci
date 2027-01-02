@@ -1,0 +1,34 @@
+mainmodule seedPegs {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Tables tablesProxy;
+  readonly int goalLevels;
+  readonly int grain;
+  readonly int all;
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry [reductiontarget] void start();
+    entry void layerDone();
+    entry void searchDone();
+    entry [expedited] void meeting(unsigned int key);
+    entry [expedited] void ancestor(int dir, unsigned long long board, unsigned int parent);
+    entry [reductiontarget] void sums(int n, long v[n]);
+    entry [reductiontarget] void leasts(long v);
+    entry [reductiontarget] void mosts(long v);
+  };
+
+  // The part of one PE of the distributed hash tables.
+  group Tables {
+    entry Tables();
+    // Boards reached from the board `parent`; the new ones are explored.
+    entry [expedited] void insert(int dir, unsigned int parent, int n, unsigned long long boards[n]);
+    entry [expedited] void find(int dir, unsigned int key);
+    entry [expedited] void stop();
+    entry void report();
+  };
+
+  // Generates the boards `grain` moves away from one board.
+  chare Explore {
+    entry Explore(int dir, unsigned long long board);
+  };
+};

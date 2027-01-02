@@ -6,6 +6,7 @@ mainmodule seedSat {
   readonly int instance;
   readonly int budget;
   readonly int lifo;
+  readonly int shed;
 
   mainchare Main {
     entry Main(CkArgMsg* m);
