@@ -22,9 +22,9 @@
 * chare has reached the tentative period and is waiting for the final period to
 * be announced.
 *
-* To handle the case of no objects on a particular processor, a timer call is
-* set which checks for the number of objects and if found to be == 0,
-* contributes to the reduction which collects minimum statistics.
+* A processor with no elements that use AtSync registers with the root and
+* contributes empty statistics when the root asks for them (ReportNoObj,
+* TriggerAdaptiveReduction; doc/internals/async-lb.md).
 */
 
 #ifndef METABALANCER_H

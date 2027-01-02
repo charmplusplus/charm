@@ -512,24 +512,41 @@ contributors are the PE's elements that use `AtSync`, the clients of its
 whether or not they are migratable at the moment (`setMigratable`), and
 whatever `+LBObjOnly` makes the load balancing database count. An element that
 does not use `AtSync` never samples and is not counted. A client added with
-`LBManager::AddLocalBarrierClient` (NAMD's `LdbCoordinator`) is counted and
-never samples: MetaBalancer does not work with such clients, whose objects do
-not sample either.
+`LBManager::AddLocalBarrierClient` (NAMD's `LdbCoordinator`) would be counted
+and never sample, so `AddLocalBarrierClient` aborts under `+MetaLB`
+(`[combo M150]`).
 
 An element joins the count in `ckFinishConstruction`, right after it becomes a
-barrier client (`metaLBJoin`): after its constructor for a new element, at the
-end of its unpack for an arrival or a restored one. It leaves the count in
+barrier client (`metaLBJoin`; `barrierRegistered` is set only then, and only
+for an element with `usesAtSync`): after its constructor for a new element, at
+the end of its unpack for an arrival or a restored one. It leaves the count in
 `~CkMigratable`, where it is removed from the barrier before
 `AdjustCountForDeadContributor`, so that call compares the counts of the open
-indices with the contributors that remain, and `NoteDeparture` reports the PE
-empty when none remain. In the sections below a PE "without objects" is a PE
-without contributors; a PE whose only elements do not use `AtSync` reports as
-one (`ReportNoObj`, `TriggerAdaptiveReduction`, `GpuEmptyReport`).
+indices with the contributors that remain and closes, in order, the ones now
+complete; and `NoteDeparture` reports the PE empty when none remain. Under the
+GPU trigger an element that leaves before its first sample on the PE
+(`atsync_iteration` -1) makes the same call: its debit is empty, and the
+indices the others completed close. In the sections below a PE "without
+objects" is a PE without contributors; a PE whose only elements do not use
+`AtSync` reports as one (`ReportNoObj`, `TriggerAdaptiveReduction`,
+`GpuEmptyReport`).
 
 The same count scales the PE's background and idle time to one sample index
 (`ContributeStats`), bounds the contributions to an index (`max_objs_vec`),
 and is the PE's `SUM_OBJ_COUNT` in the statistics, which PE 0 divides the
 summed load by for the average load per element.
+
+Two limits follow from sampling only in `AtSync` (cells M148 metaLbPinnedAtSync
+and M149 metaLbNonAtSyncElems in feature-combinations.md):
+
+- The load of an element that does not use `AtSync` is in no sample, and not in
+  the background either: the background is the PE's time minus the time of
+  every load balancing object (`LBDatabase::BackgroundLoad`, `obj_walltime`).
+  MetaBalancer's view of a PE's load leaves it out.
+- The elements of bound arrays share one location record and its load
+  balancing object. Each of them that uses `AtSync` reads the record's load in
+  its own samples (`myRec->getObjTime()`, each with its own `prev_load`), so the
+  record's load is counted once per such element.
 
 ## MetaBalancer's GPU trigger
 
@@ -852,8 +869,10 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   flush flag.
 - tests/charm++/load_balancing/async_arrival; lbsweep (`-leave`, `-return`,
   `-availpe`, the `decider` lines); meta_lb_test (period_selection: sample
-  counts across migrations, empty PEs and steps; contributors: non-migratable
-  elements and elements without `AtSync`); ckpt_async (restarts under a CentralLB
+  counts across migrations, empty PEs and steps, PEs whose only element does
+  not use `AtSync` (`-idle`); contributors: non-migratable elements, elements
+  without `AtSync`, a departure and insertions while an index is open, the
+  M150 refusal); ckpt_async (restarts under a CentralLB
   balancer, DistributedLB and DiffusionLB). tests/charm++/ckpt_restart (two
   DistBaseLB balancers, a restart on more PEs and processes) and
   restart_manual_lb (`-manual`: `CkStartLB` after a restart, also with a
