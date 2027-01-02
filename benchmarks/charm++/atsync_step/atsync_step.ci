@@ -7,7 +7,7 @@ mainmodule atsync_step {
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry [reductiontarget] void ready();
-    entry [reductiontarget] void itersDone();
+    entry [reductiontarget] void itersDone(int n, double sums[n]);
     entry [reductiontarget] void stepDone(int unpacks);
   };
 
