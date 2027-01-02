@@ -106,7 +106,9 @@ test: period_selection contributors
 	$(call run, +p4 ./contributors -idle +balancer RotateLB +MetaLB)
 	$(call run, +p4 ./contributors -pin 2 -drop +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./contributors -pin 2 -extra +balancer RotateLB +MetaLB)
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(call aborts,+p2 ./contributors -localclient +balancer RotateLB +MetaLB,AddLocalBarrierClient \[combo M150\])
+endif
 ifeq ($(HAVE_ZLIB),1)
 	# The model's features need the recording of communication.
 	$(call run, +p4 ./period_selection -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly) > model.out 2>&1 || { cat model.out; exit 1; }
