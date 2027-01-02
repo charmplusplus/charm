@@ -126,8 +126,11 @@
  * and no stream. So every put and get is copied into or out of the region at
  * the owner, a device source at the origin before its message, and a get's
  * reply into device memory (Message mode, "Device regions"). The run also
- * checks that copies were made and, without -lbasync, that a migration was
- * held for transfers in flight (the neighbor's ckMigrate right after a put).
+ * checks that copies were made and, without -lbasync or -nostop, that a
+ * migration was held for transfers in flight (the neighbor's ckMigrate right
+ * after a put). With -nostop (M42 under +region_messages) the round-2 puts
+ * into an element's device region, and the get from it, are copied at its
+ * new PE.
  *
  * -async-held (mock device operations; 2 PEs; run with +balancer
  * GreedyCentralLB, a CentralLB strategy, since TreeLB refuses the arrival of

@@ -679,6 +679,7 @@ ifeq ($(GPU_BUILD),)
 	$(call run, ./region_async +p4 -n 3 -r 9 -device +region_messages )
 	$(call run, ./region_async +p4 -prio -device +randomized_msgq +region_messages )
 	$(call run, ./region_async +p4 -lbasync -device +LBAsync +balancer RotateLB +region_messages )
+	$(call run, ./region_async +p4 -nostop -device +balancer RotateLB +region_messages )
 	$(call expect_abort,region_bound,bound_owner_absent_device,$(UNJOINED_DEVICE_MSG),$(STEP) +LBAsync $(MSGOPT))
 endif
 	$(call expect_abort,region_errors,msg_too_big,$(SIZE_MSG),+region_messages)
