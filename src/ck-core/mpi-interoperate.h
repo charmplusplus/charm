@@ -27,8 +27,8 @@ void CharmLibInitWorldTcp(int rank, int size, int local_rank, int local_size,
                           const char *host, int port, int argc, char **argv);
 void CharmInteropSetTcpBootstrap(int rank, int size, int local_rank,
                                  int local_size, const char *host, int port);
-int CharmMpiMainStart(int rank, int size, int serialized, const char *userPmi,
-                      int argc, char **argv);
+void CharmInteropExpectNumbering(const char *who, int rank, int size);
+int CharmMpiMainStart(int serialized, int argc, char **argv);
 
 void CharmBeginInit(int argc, char** argv);
 void CharmFinishInit();
@@ -74,26 +74,22 @@ static inline void CharmInteropAbortHook(int code, const char *msg) {
 
 // The part of an MPI interop start that needs MPI, shared by CharmLibInit and
 // CharmMpiMain (who names the caller in messages). It registers the abort
-// hook and returns this process's rank in userComm and the number of ranks.
-// It warns if the launcher appears to have started every process as its own
-// 1-rank MPI job.
+// hook and has the runtime check, before any mainchare, that Charm++ process
+// i is rank i of userComm (CharmInteropExpectNumbering). It warns if the
+// launcher appears to have started every process as its own 1-rank MPI job.
 // With the LCW backend over MPI (+backend lcw; CmiInteropMpiTransport),
 // Charm++ messages travel through MPI on a duplicate of userComm, which may
 // be any intracommunicator, and that is all the set-up there is. Otherwise
 // (LCI) it checks that userComm is MPI_COMM_WORLD or congruent to it and
 // selects LCT's tcp bootstrap for LCI with the rendezvous at rank 0, so the
-// launcher's PMI is left to MPI; userPmi gets the LCT_PMI_BACKEND the user
-// had set ("" if none).
+// launcher's PMI is left to MPI.
 static inline void CharmInteropBootstrap(MPI_Comm userComm, const char *who,
-                                         char **argv, int *rankOut,
-                                         int *sizeOut, char *userPmi,
-                                         int userPmiLen) {
+                                         char **argv) {
 #if defined(_WIN32)
   fprintf(stderr, "%s: MPI interop is not supported on Windows\n", who);
   fflush(stderr);
   MPI_Abort(MPI_COMM_WORLD, 1);
 #endif
-  userPmi[0] = '\0';
   int cmp = MPI_UNEQUAL, rank = -1, size = 0;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &size);
@@ -129,8 +125,9 @@ static inline void CharmInteropBootstrap(MPI_Comm userComm, const char *who,
       fflush(stderr);
       MPI_Abort(MPI_COMM_WORLD, 1);
     }
-    MPI_Comm_rank(userComm, rankOut);
-    MPI_Comm_size(userComm, sizeOut);
+    MPI_Comm_rank(userComm, &rank);
+    MPI_Comm_size(userComm, &size);
+    CharmInteropExpectNumbering(who, rank, size);
     // Before Charm++ starts, so that an abort during startup ends the job too.
     CmiSetAbortHook(CharmInteropAbortHook);
     CmiInteropSetMpiComm(MPI_Comm_c2f(userComm));
@@ -164,15 +161,10 @@ static inline void CharmInteropBootstrap(MPI_Comm userComm, const char *who,
   MPI_Comm_rank(local, &local_rank);
   MPI_Comm_size(local, &local_size);
   MPI_Comm_free(&local);
-  // Read before CharmInteropSetTcpBootstrap, which sets the variable when it
-  // is unset.
-  if (const char *p = getenv("LCT_PMI_BACKEND"))
-    snprintf(userPmi, userPmiLen, "%s", p);
+  CharmInteropExpectNumbering(who, rank, size);
   // Before Charm++ starts, so that an abort during startup ends the job too.
   CmiSetAbortHook(CharmInteropAbortHook);
   CharmInteropSetTcpBootstrap(rank, size, local_rank, local_size, host, port);
-  *rankOut = rank;
-  *sizeOut = size;
 }
 
 // Library mode: starts Charm++ inside an MPI program, on the ranks of
@@ -192,25 +184,8 @@ static inline void CharmInteropBootstrap(MPI_Comm userComm, const char *who,
 // MPI_THREAD_SERIALIZED. The run aborts at startup if MPI provides less. The
 // program and Charm++ must be built with the same MPI library.
 static inline void CharmLibInit(MPI_Comm userComm, int argc, char **argv) {
-  int rank = -1, size = 0;
-  char userPmi[32] = "";
-  CharmInteropBootstrap(userComm, "CharmLibInit", argv, &rank, &size, userPmi,
-                        sizeof(userPmi));
+  CharmInteropBootstrap(userComm, "CharmLibInit", argv);
   CharmLibInitWorld(argc, argv);
-  if (CmiMyNode() != rank || CmiNumNodes() != size) {
-    fprintf(stderr,
-            "CharmLibInit: Charm++ process %d of %d is rank %d of %d in the "
-            "communicator; the launcher gave Charm++ and MPI different "
-            "process numbering, which MPI interop requires to match.\n",
-            CmiMyNode(), CmiNumNodes(), rank, size);
-    if (userPmi[0])
-      fprintf(stderr,
-              "CharmLibInit: LCT_PMI_BACKEND=%s was set in the environment, "
-              "so LCI did not use the tcp bootstrap that CharmLibInit sets "
-              "up; unset it for MPI interop.\n", userPmi);
-    fflush(stderr);
-    MPI_Abort(MPI_COMM_WORLD, 1);
-  }
 }
 
 // CharmMpiMain's exit hook (CmiSetExitHook): the runtime calls it once per
@@ -251,13 +226,9 @@ static inline int CharmMpiMain(int argc, char **argv) {
                     CmiInteropMpiTransport(argv) ? MPI_THREAD_MULTIPLE
                                                  : MPI_THREAD_SERIALIZED,
                     &provided);
-  int rank = -1, size = 0;
-  char userPmi[32] = "";
-  CharmInteropBootstrap(MPI_COMM_WORLD, "CharmMpiMain", argv, &rank, &size,
-                        userPmi, sizeof(userPmi));
+  CharmInteropBootstrap(MPI_COMM_WORLD, "CharmMpiMain", argv);
   CmiSetExitHook(CharmInteropExitHook);
-  return CharmMpiMainStart(rank, size, provided >= MPI_THREAD_SERIALIZED,
-                           userPmi, argc, argv);
+  return CharmMpiMainStart(provided >= MPI_THREAD_SERIALIZED, argc, argv);
 }
 #endif
 

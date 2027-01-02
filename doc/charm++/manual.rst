@@ -13212,7 +13212,11 @@ Charm++ runs on every MPI rank of the job, with Charm++ process *i* on
 MPI: ``CharmLibInit`` starts Charm++'s network layer (LCI) through LCI's
 own TCP bootstrap, with MPI rank 0 as the rendezvous point, so the
 launcher's PMI service is left to MPI. Setting ``LCT_PMI_BACKEND``
-selects a different LCI bootstrap backend instead. An example program to demonstrate the interoperation is available in
+selects a different LCI bootstrap backend instead; if that backend numbers
+the processes differently from MPI, the run aborts at startup. Each
+process checks its own number before any program code runs in it, so
+with a numbering that only reorders the processes, a process whose
+number matches may begin the program before the abort ends the job. An example program to demonstrate the interoperation is available in
 ``examples/charm++/mpi-coexist``. In the following text, we will refer to
 this example program for the ease of understanding.
 
@@ -13435,7 +13439,11 @@ this.
 
 A ``CkAbort`` (or ``CmiAbort``) in any process ends the whole job:
 ``CharmLibInit`` registers an abort hook (``CmiSetAbortHook``) that calls
-``MPI_Abort``, and ``CharmLibExit`` removes it. With several PEs per
+``MPI_Abort``, and ``CharmLibExit`` removes it. Between ``CharmLibInit``
+and ``CharmLibExit`` a program aborts with ``CkAbort`` or ``CmiAbort``,
+which print the message and a stack trace before the hook ends the job;
+it calls ``MPI_Abort`` only before ``CharmLibInit`` or after
+``CharmLibExit``. With several PEs per
 process, the PE that aborts calls ``MPI_Abort`` from a thread MPI did not
 create, so initialize MPI with
 ``MPI_Init_thread(&argc, &argv, MPI_THREAD_SERIALIZED, &provided)``
