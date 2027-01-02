@@ -159,6 +159,20 @@ void Entry::check() {
                      "sends [combo P61]",
                      first_line_);
 
+  // Rule P88: [inline] and [local] entry methods take plain parameters only.
+  // One rule for every container and parameter kind, though the shapes it
+  // refuses differed (some did not compile, some worked, and a chare or group
+  // [inline] call on the receiver's PE skipped the transfer): none has a user.
+  if ((isInline() || isLocal()) && param && param->hasRdma()) {
+    const char* attr = isInline() ? "'inline'" : "'local'";
+    XStr msg;
+    msg << "the " << attr << " entry method " << container->baseName(0) << "::" << name
+        << " cannot take nocopy, nocopypost or nocopydevice parameters: [inline] and "
+           "[local] entry methods take plain parameters only; remove the "
+        << attr << " attribute, or use plain parameters [combo P88]";
+    XLAT_ERROR_NOCOL(msg.get_string(), first_line_);
+  }
+
   // ckNew marks a collection's creation message CMK_ZC_BCAST_SEND_MSG, but the
   // creation paths never call CkRdmaPrepareZCMsg. A chare constructor is a
   // point-to-point send and is not affected.

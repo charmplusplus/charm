@@ -1276,18 +1276,14 @@ void forwardMessageToChildNodes(envelope *myChildrenMsg, UChar msgType) {
   CkRdmaSendBcastMsgToChildNodes(myChildrenMsg, rootNode);
 }
 
-// Method forwards a message to all the peer nodes
+// Forwards only a ForBocMsg, which only an immediate group broadcast has; charmxi allows [immediate] only on nodegroups.
 void forwardMessageToPeerNodes(envelope *myMsg, UChar msgType) {
 #if CMK_SMP
-#if CMK_NODE_QUEUE_AVAILABLE
   if(msgType == ForBocMsg) {
-#endif // CMK_NODE_QUEUE_AVAILABLE
     if(CMI_ZC_MSGTYPE(myMsg) == CMK_ZC_SEND_DONE_MSG)
       CkPackMessage(&myMsg);
     CmiForwardMsgToPeers(myMsg->getTotalsize(), (char *)myMsg);
-#if CMK_NODE_QUEUE_AVAILABLE
   }
-#endif // CMK_NODE_QUEUE_AVAILABLE
 #endif
 }
 

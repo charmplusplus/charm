@@ -51,7 +51,7 @@ HUGE_MSG = Zero-copy post to PostSize::recvHuge: the source of operation $(1) is
 # an inline post that wrote its length: $(1): the entry; $(2): the operation; $(3): the posted bytes
 LENGTH_MSG = Zero-copy post: the post entry method changed the length parameter of PostSize::$(1), operation $(2): posted $(3) bytes, sent 1048576; set only the pointer; to post a larger buffer use CkPostBuffer with an explicit size
 
-test: all
+test: all xi-errors
 	$(call run, ./zc_post_rules +p2 hold_me -start pre )
 	$(call run, ./zc_post_rules +p2 hold_me -start post )
 	$(call run, ./zc_post_rules +p2 hold_me -start obj )
@@ -131,6 +131,20 @@ endif
 	$(call expect_abort,smaller_second,$(call LENGTH_MSG,recv2,1,1048575),+p2)
 	$(call expect_abort,huge_inline,$(call HUGE_MSG,0),+p2)
 	$(call expect_abort,huge_late,$(call HUGE_MSG,0 (tag 5)),+p2)
+
+# Zero-copy parameters that charmxi rejects: the first line of each file in
+# xi_errors gives part of the error charmxi must print.
+xi-errors:
+	@for f in xi_errors/*.ci; do \
+	  [ -f $$f ] || { echo "no files in xi_errors"; exit 1; }; \
+	  want=$$(sed -n '1s|^// error: ||p' $$f); \
+	  out=$$($(CHARMC) $$f 2>&1); \
+	  if [ $$? -eq 0 ]; then echo "$$f: charmxi accepted it"; exit 1; fi; \
+	  case "$$out" in \
+	    *"$$want"*) echo "$$f: rejected as expected" ;; \
+	    *) echo "$$f: expected \"$$want\"; charmxi printed:"; echo "$$out"; exit 1 ;; \
+	  esac; \
+	done
 
 testp: all
 	$(call run, ./zc_post_rules +p$(P) held_back )

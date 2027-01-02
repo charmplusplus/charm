@@ -5732,7 +5732,9 @@ inline
    compatibility with existing code. If the recipient resides on a
    different PE, a regular message is sent with the message arguments
    packed up using PUP, and inline has no effect. An example “inlineem”
-   can be found in ``tests/charm++/megatest``.
+   can be found in ``tests/charm++/megatest``. An inline entry method
+   cannot take ``nocopy``, ``nocopypost`` or ``nocopydevice`` parameters;
+   charmxi refuses such a declaration.
 
 local
    entry methods are equivalent to normal function calls: the entry
@@ -5747,8 +5749,10 @@ local
    of perfect forwarding for inline entry methods also applies to local
    entry methods. Furthermore, input parameters are not required to be
    PUPable. Considering that these entry methods always execute
-   immediately, they are allowed to have a non-void return value. An
-   example can be found in ``examples/charm++/hello/local``.
+   immediately, they are allowed to have a non-void return value. A local
+   entry method cannot take ``nocopy``, ``nocopypost`` or ``nocopydevice``
+   parameters; charmxi refuses such a declaration. An example can be found
+   in ``examples/charm++/hello/local``.
 
 whenidle
    a local entry method meant to be used with ``CkCallWhenIdle``,
@@ -6035,6 +6039,9 @@ There are three APIs that provide zero copy semantics in Charm++:
 - `Zero Copy Direct API <#zero-copy-direct-api>`__
 - `Zero Copy Entry Method Send API <#zero-copy-entry-method-send-api>`__
 - `Zero Copy Entry Method Post API <#zero-copy-entry-method-post-api>`__
+
+An ``[inline]`` or ``[local]`` entry method cannot take ``nocopy``, ``nocopypost`` or
+``nocopydevice`` parameters; charmxi refuses such a declaration.
 
 Zero Copy Direct API
 ^^^^^^^^^^^^^^^^^^^^
@@ -10809,13 +10816,14 @@ source code. The interface functions of this library are as follows:
    build uses.
 
 -  void **CkLoop_SetSchedPolicy**\ (CkLoop_sched
-   schedPolicy=CKLOOP_NODE_QUEUE) : This function sets the scheduling
+   schedPolicy) : This function sets the scheduling
    policy of CkLoop work, three options available: ``CKLOOP_NODE_QUEUE``,
-   ``CKLOOP_TREE`` and ``CKLOOP_LIST``. The default policy, ``CKLOOP_NODE_QUEUE`` on
-   supported environments is to use node_queue message so that master or
-   another idle PE delievers the CkLoop work to all other PEs.
-   ``CKLOOP_TREE`` policy is set by default for builds not supporting a node
-   queue. This policy delivers CkLoop messages on the implicit tree.
+   ``CKLOOP_TREE`` and ``CKLOOP_LIST``. The default policy is
+   ``CKLOOP_NODE_QUEUE`` when a process has 8 or more PEs, and
+   ``CKLOOP_LIST`` when it has fewer. ``CKLOOP_NODE_QUEUE`` uses a
+   node_queue message so that the master or another idle PE delivers the
+   CkLoop work to all other PEs.
+   ``CKLOOP_TREE`` delivers CkLoop messages on the implicit tree.
    ``CKLOOP_LIST`` uses list to deliver the messages.
 
 -  void **CkLoop_Exit**\ (CProxy_FuncCkLoop ckLoop): This function is

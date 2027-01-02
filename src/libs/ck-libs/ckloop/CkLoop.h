@@ -303,10 +303,6 @@ public:
         return schedPolicy;
     }
     void setSchedPolicy(CkLoop_sched schedPolicy) {
-#if !CMK_NODE_QUEUE_AVAILABLE && CMK_ERROR_CHECKING
-      if (schedPolicy == CKLOOP_NODE_QUEUE)
-        CkAbort("SchedPolicy, CKLOOP_NODE_QUEUE is not available on this environment\n");
-#endif
       this->schedPolicy = schedPolicy;
     }
     void parallelizeFunc(HelperFn func, /* the function that finishes a partial work on another thread */

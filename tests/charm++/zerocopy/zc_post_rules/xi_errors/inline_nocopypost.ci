@@ -1,0 +1,7 @@
+// error: the 'inline' entry method G::f cannot take nocopy, nocopypost or nocopydevice parameters
+module xe_inline_nocopypost {
+  group G {
+    entry G();
+    entry [inline] void f(int n, nocopypost double data[n]);
+  };
+};
