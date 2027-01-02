@@ -90,6 +90,8 @@ mainmodule region_async {
     entry void zeroGetDone();
     entry void afterPut();
     entry void afterGet();
+    entry void joinStep();
+    entry void heldAtStep();
   };
 
   array [1D] O {

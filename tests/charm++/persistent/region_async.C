@@ -203,6 +203,19 @@
  *           into device memory with .done, then destroys X's array: both
  *           transfers have completed, so it passes (fails if a copy's step
  *           leaves the origin's count raised)
+ *   nostop  (run with +balancer RotateLB; cell M42 noStopRegionsPost with a
+ *           device region) X[1] closes its PE's gate for its put's source
+ *           copy, calls AtSync() and, in the same entry, puts from device
+ *           memory with a stream and .done into X[0]'s region, then keeps
+ *           running: it sends itself a message until the balancer's order
+ *           for it is deferred (pendingMigrateTo), checks that a hold for
+ *           transfers was raised (holdTransfers rose; migrationHolds) and
+ *           opens the gate. X[0] joins the step with AtSync() too. Checked:
+ *           X[0]'s action finds the bytes, both elements migrate at the step
+ *           (no owner packed outside it) and each ResumeFromSync runs once.
+ *           Without the hold at a step the migration of X[1] leaves with
+ *           the copy in flight, and its pack aborts ("transfers are in
+ *           flight")
  */
 #include "region_async.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere, the gate
@@ -230,10 +243,10 @@
 /*readonly*/ int heldLate;  // -async-held -late: each Y makes its region after the order
 static const int kHeld = 4;  // -async-held: elements
 enum { GateOwner, GateOrigin, GateGet, GateDelete, GateOwnerGet, GateOriginDone, GateStreamOrder, GateOriginGone,
-       GateOriginGoneGet, GateOriginAfter, GateSelfGone, kGateKinds };
+       GateOriginGoneGet, GateOriginAfter, GateSelfGone, GateNoStop, kGateKinds };
 static const char* kGates[] = {"owner",    "origin",      "get",         "delete",
                                "ownerget", "origin-done", "streamorder", "origin-gone",
-                               "origin-gone-get", "origin-after", "self-gone"};
+                               "origin-gone-get", "origin-after", "self-gone", "nostop"};
 
 static const int W = 64;  // ints per piece
 static const int K = 8;   // -delete: puts into the deleted owner
@@ -495,7 +508,11 @@ class Main : public CBase_Main {
   // also the source's completion), then quiescence and the counts
   int gateEvents = 0;
   void gateEvent() {
-    const int want = gateKind == GateOrigin || gateKind == GateOriginDone ? 3 : gateKind == GateOriginAfter ? 1 : 2;
+    // nostop: the held check, X[0]'s action, X[1]'s .done, two migrations and two ResumeFromSync
+    const int want = gateKind == GateNoStop                                     ? 7
+                     : gateKind == GateOrigin || gateKind == GateOriginDone ? 3
+                     : gateKind == GateOriginAfter                          ? 1
+                                                                            : 2;
     if (++gateEvents == want) CkStartQD(CkCallback(CkIndex_Main::gateQuiet(), thisProxy));
   }
   void gateQuiet() { tally.gateReport(); }
@@ -521,6 +538,9 @@ class Main : public CBase_Main {
                             : gateKind != GateDelete && gateKind != GateStreamOrder && gateKind != GateOriginAfter &&
                                   v[kTransfers] == 0)
       CkAbort("region_async: FAIL: -gate %s: no migration held\n", kGates[gateKind]);
+    if (gateKind == GateNoStop && (v[kPacks] != 0 || v[kResumes] != 2))
+      CkAbort("region_async: FAIL: -gate nostop: %llu owners packed outside the step, %llu ResumeFromSync calls "
+              "(want 0, 2)\n", (unsigned long long)v[kPacks], (unsigned long long)v[kResumes]);
     delete msg;
     CkPrintf("region_async: PASS\n");
     CkExit();
@@ -1059,6 +1079,8 @@ class X : public CBase_X {
   void* dev = nullptr;  // X[1]: the device source or destination (this process's mock memory),
                         // whose bytes its pup carries
   int round = 0;        // X[0], -gate streamorder: C's rounds
+  uint64_t holdsBefore = 0;  // X[1], -gate nostop: holdTransfers on its PE before the step
+  bool resumed = false;      // -gate nostop: ResumeFromSync has run
 
   CkCallback cbOf(int ep) const { return CkCallback(ep, thisProxy[thisIndex]); }
   void check(const int* v, int from, int to, int plus, const char* what) const {
@@ -1071,6 +1093,7 @@ class X : public CBase_X {
   bool srcCompleted = false;  // X[1]: its put's .local or .done has run
 
   X() {
+    usesAtSync = gateKind == GateNoStop;
     if (thisIndex == 1) {
       dev = devAlloc(sizeof(src));
       return;
@@ -1090,6 +1113,7 @@ class X : public CBase_X {
       return;  // the hook deletes this element (aborts, M123)
     }
     thisProxy[1].takeTarget(reg.target(0, c, CkOrigin(thisProxy[1])));
+    if (gateKind == GateNoStop) thisProxy[0].joinStep();
   }
   X(CkMigrateMessage*) {}
   // a device source left behind is scribbled, so that a copy that reads it
@@ -1107,6 +1131,8 @@ class X : public CBase_X {
     p | t;
     PUParray(p, src, W);
     p | round;
+    p | holdsBefore;
+    p | resumed;
     p | srcCompleted;
     if (thisIndex == 1) {
       if (p.isUnpacking()) dev = devAlloc(sizeof(src));
@@ -1152,6 +1178,16 @@ class X : public CBase_X {
         ckMigrate(1 - CkMyPe());  // last: without the hold the element is gone here
         break;
       }
+      case GateNoStop:
+        // the source's copy is held on this PE; X[1] joins the step and
+        // goes on (M42): the put, in this entry, follows its AtSync
+        CkPersistentGateCopiesForTest(1u << CkCopyPutSource);
+        memcpy(dev, src, sizeof(src));
+        holdsBefore = CkPersistentMigrationCountsHere().holdTransfers;
+        AtSync();
+        CkPut(t, dev, sizeof(src), CkPutOpts().done(cbOf(CkIndex_X::srcDoneCb())).stream(&strm));
+        thisProxy[thisIndex].heldAtStep();
+        break;
       case GateStreamOrder:
         // dev gets its bytes only through a copy queued on strm before the
         // put, which must read dev after it (the mock runs a PE's copies in
@@ -1235,6 +1271,30 @@ class X : public CBase_X {
     CProxy_CkArray(thisProxy.ckGetArrayID()).ckDestroy();  // must not abort (M123)
     mainProxy.gateEvent();
   }
+  // -gate nostop, X[0]: joins the step with a blocking AtSync
+  void joinStep() { AtSync(); }
+  // -gate nostop, X[1]: a message to itself until the balancer's order for it
+  // is deferred, which only its put's copy in flight can do; then the gate opens
+  void heldAtStep() {
+    const CkLocRec* rec = getCkLocRec();
+    if (rec->pendingMigrateTo == -1) {
+      thisProxy[thisIndex].heldAtStep();
+      return;
+    }
+    const uint64_t holds = CkPersistentMigrationCountsHere().holdTransfers;
+    if (holds == holdsBefore || rec->migrationHolds <= 0)
+      CkAbort("region_async: FAIL: -gate nostop: X[1]'s migration at the step is deferred without a hold for its "
+              "transfer (holdTransfers %llu, was %llu; migrationHolds %d)\n",
+              (unsigned long long)holds, (unsigned long long)holdsBefore, rec->migrationHolds);
+    CkPersistentGateCopiesForTest(0);  // the held step runs from the scheduler
+    mainProxy.gateEvent();
+  }
+  void ResumeFromSync() override {
+    resumesHere++;
+    if (resumed) CkAbort("region_async: FAIL: -gate nostop: X[%d]'s ResumeFromSync ran twice\n", thisIndex);
+    resumed = true;
+    mainProxy.gateEvent();
+  }
   // from the hook: the held copy is this element's; it migrates to the other
   // PE, which a hold must keep it from until the copy's next step has run
   void migrateNow() {
@@ -1249,7 +1309,8 @@ class X : public CBase_X {
   }
   void ckJustMigrated() override {
     ArrayElement::ckJustMigrated();
-    if (thisIndex == 0) check((const int*)reg.data(), 0, W, 0, "the region at the owner's new PE");
+    // nostop: the put may land after the migration (checked at the action)
+    if (thisIndex == 0 && gateKind != GateNoStop) check((const int*)reg.data(), 0, W, 0, "the region at the owner's new PE");
     mainProxy.gateEvent();
   }
   // X[0]: C's action
@@ -1284,7 +1345,7 @@ class X : public CBase_X {
   // X[1]: .done of a put
   void srcDoneCb() {
     srcCompleted = true;
-    if (gateKind == GateOriginDone) mainProxy.gateEvent();
+    if (gateKind == GateOriginDone || gateKind == GateNoStop) mainProxy.gateEvent();
   }
   // X[1]: .done of the get, on either PE: the bytes were copied into dev (or
   // src, from host memory) before the migration, whose pup carried them
@@ -1305,6 +1366,8 @@ static void parkedHook(const CkObjId&, int kind) {
       return;
     case GateSelfGone:  // X[0] alone (M123)
       tally[0].deleteOwner();
+      return;
+    case GateNoStop:  // X[1] opens the gate once its migration is held
       return;
     case GateOrigin: {  // the put's .local waits for its source's copy
       X* x = xProxy[1].ckLocal();

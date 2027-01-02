@@ -384,7 +384,9 @@ endif
 #                             bound_absent_device: device regions of array
 #                             elements under +region_messages, an owner of one
 #                             migrating mid-round or at a step it keeps
-#                             computing through (M42), each hold on its device
+#                             computing through (M42; -gate nostop: an origin's
+#                             migration at such a step held for its device
+#                             put's copy), each hold on its device
 #                             copies (the test gate), a put's wait for its
 #                             stream, M123's abort for an origin array
 #                             destroyed early, M122's refusal and the cases it
@@ -491,6 +493,7 @@ ifeq ($(GPU_BUILD),)
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate origin-done +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate streamorder +region_messages )
 	$(call run, ./region_async +p4 -gate streamorder +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate nostop +balancer RotateLB +region_messages )
 	$(call expect_abort,region_async,-gate=origin-gone,$(ORIGIN_GONE_MSG),+region_messages)
 	$(call expect_abort,region_bound,bound_owner_absent_device,$(UNJOINED_DEVICE_MSG),$(STEP) $(MSGOPT))
 	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_absent_device $(STEP) $(MSGOPT) )
