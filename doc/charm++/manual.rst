@@ -3706,7 +3706,13 @@ automatically invoke the load balancing strategy based on the imbalance
 observed. This option needs to be specified alongside the *+balancer*
 option to specify the load balancing strategy to use. Metabalancer
 relies on the AtSync() calls specified in Section :numref:`lbarray`
-to collect load statistics.
+to collect load statistics. On each PE it waits for a sample from every
+element that uses AtSync, migratable or not (``setMigratable(false)``,
+*+LBObjOnly*); elements that do not use AtSync are not waited for, and their
+load is in none of Metabalancer's samples. Elements of bound arrays that use
+AtSync each sample the load of the location they share, so that load counts
+once per such element. ``LBManager::AddLocalBarrierClient`` aborts under
+*+MetaLB*: such a client never samples.
 
 On a GPU build, *+MetaLBGpuTrigger* makes Metabalancer decide from the
 device loads instead: it balances when the most loaded device carries

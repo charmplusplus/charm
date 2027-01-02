@@ -1469,8 +1469,15 @@ void LBManager::UpdateDataAfterLB(double mLoad, double mCpuLoad, double avgLoad)
 #endif
 }
 
+// MetaBalancer waits for a sample from every client of the barrier, and only
+// array elements that call AtSync sample (doc/internals/async-lb.md).
 LDBarrierClient LBManager::AddLocalBarrierClient(Chare* obj, std::function<void()> fn)
 {
+  if (_lb_args.metaLbOn())
+    CkAbort("Charm++: +MetaLB cannot be combined with LBManager::AddLocalBarrierClient "
+            "[combo M150]: MetaBalancer waits for an AtSync sample from every client of the "
+            "barrier, and such a client never samples. Run without +MetaLB, or make the "
+            "objects array elements that use AtSync.\n");
   return CkSyncBarrier::object()->addClient(obj, fn);
 }
 

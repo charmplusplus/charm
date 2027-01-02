@@ -7,13 +7,31 @@ RF_MODEL ?= $(dir $(realpath $(firstword $(MAKEFILE_LIST))))../../../../src/ck-l
 # The model reader needs zlib; builds without it (Windows) skip the model run.
 HAVE_ZLIB := $(shell grep -c '^\#define CMK_USE_ZLIB 1' ../../../../include/conv-autoconfig.h 2>/dev/null)
 
-all: period_selection
+all: period_selection contributors
+
+# A run that must abort with a message matching $(2).
+define aborts
+	@TESTRUN_PROCS=1 $(call run, $(1)) > abort.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort.out; echo "meta_lb_test $(1): expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(2)" abort.out; then \
+	  cat abort.out; echo "meta_lb_test $(1): abort message missing"; exit 1; \
+	else \
+	  echo "meta_lb_test $(1) aborted as expected (exit $$rc)"; rm -f abort.out; \
+	fi
+endef
 
 period_selection: period_selection.decl.h period_selection.C
 	$(CHARMC) period_selection.C -o period_selection -module TreeLB
 
 period_selection.decl.h: period_selection.ci
 	$(CHARMC) period_selection.ci
+
+contributors: contributors.decl.h contributors.C
+	$(CHARMC) contributors.C -o contributors -module TreeLB
+
+contributors.decl.h: contributors.ci
+	$(CHARMC) contributors.ci
 
 # The -emptype lines leave one PE without objects, which MetaBalancer handles
 # separately. The -move lines move an element in mid-epoch, which must keep its
@@ -35,10 +53,19 @@ period_selection.decl.h: period_selection.ci
 # the next index empty (in epoch 0, and after a step before its PE has
 # contributed index 1), or is destroyed and replaced on its PE: the other PEs
 # must be asked for the indices after it. The -insert resume lines insert an
-# element during a resume, with and without MetaBalancer.
+# element during a resume, with and without MetaBalancer. The -idle lines add
+# one element per PE that does not use AtSync: with -emptype the PE that holds
+# only that element must be handled as a PE without objects.
 # The model lines have MetaBalancer pick the strategy with its
 # random forest model (src/ck-ldb/rf_model).
-test: period_selection
+# The contributors lines put elements that are non-migratable for a while
+# (-pin), non-migratable throughout (-pinall) or without AtSync (-idle) beside
+# the AtSync elements; a PE must close an index once its AtSync elements have
+# sampled it, with and without +LBObjOnly. With -drop a pinned element leaves
+# while the index waits for it, and with -extra elements with and without
+# AtSync are inserted then. A barrier client added with
+# LBManager::AddLocalBarrierClient is refused under +MetaLB [combo M150].
+test: period_selection contributors
 	$(call run, +p1 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p2 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
@@ -67,6 +94,21 @@ test: period_selection
 	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 2 -insert 1 2 -replace +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -anylb -steps 3 -insert resume +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -anylb -steps 3 -insert resume +balancer RotateLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -steps 3 -idle +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 0 1 first empty -idle +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 0 after empty -move 2 1 after full -alone -idle +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p1 ./contributors -pin 1 +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p2 ./contributors -pin 1 +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./contributors -pin 1 +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./contributors -pin 1 +balancer RotateLB +MetaLB)
+	$(call run, +p4 ./contributors -pinall +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p1 ./contributors -idle +balancer RotateLB +MetaLB)
+	$(call run, +p4 ./contributors -idle +balancer RotateLB +MetaLB)
+	$(call run, +p4 ./contributors -pin 2 -drop +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./contributors -pin 2 -extra +balancer RotateLB +MetaLB)
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+	$(call aborts,+p2 ./contributors -localclient +balancer RotateLB +MetaLB,AddLocalBarrierClient \[combo M150\])
+endif
 ifeq ($(HAVE_ZLIB),1)
 	# The model's features need the recording of communication.
 	$(call run, +p4 ./period_selection -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly) > model.out 2>&1 || { cat model.out; exit 1; }
@@ -86,5 +128,5 @@ smptest: period_selection
 	$(call run, +p4 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly ++ppn 2)
 
 clean:
-	rm -rf *.decl.h *.def.h period_selection charmrun
+	rm -rf *.decl.h *.def.h period_selection contributors charmrun abort.out
 

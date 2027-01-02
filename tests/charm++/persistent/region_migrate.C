@@ -516,7 +516,7 @@ class Main : public CBase_Main {
     peA = CkNumPes() - 2;
     peB = CkNumPes() - 1;
     mover = CProxy_Mover::ckNew();
-    // only for d: MetaLB would wait for samples from an element that never calls AtSync
+    // only for d, the one mode that uses it
     if (CkNumPes() >= 2 && std::find(modes.begin(), modes.end(), (int)D) != modes.end()) mover[0].insert(peA);
     mover.doneInserting();
     CkPrintf("region_migrate: %d PEs, %d processes\n", CkNumPes(), CkNumNodes());

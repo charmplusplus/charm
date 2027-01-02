@@ -359,7 +359,7 @@ void MetaBalancer::ResetSampleStream() {
 // the startup request runs again, and flushes this group's reductions. It runs
 // after the PEs' elements are removed and before they are restored: on the
 // wall-time path every PE starts the sample stream again, which the restored
-// elements join at index -1 (metaLBJoinOnUnpack), whatever index each PE had
+// elements join at index -1 (metaLBJoin), whatever index each PE had
 // reached or contributed empty before the flush. While the rollback runs, the
 // removal neither closes indices (~CkMigratable) nor reports a PE empty
 // (NoteDeparture), and triggers are ignored (TriggerAdaptiveReduction); the
@@ -394,6 +394,8 @@ int MetaBalancer::get_finished_iteration() {
 // the closing loop there, and would sit in ring slot 0 until index VEC_SIZE.
 static inline int firstOpenIndex(int finished) { return finished + 1 > 1 ? finished + 1 : 1; }
 
+int MetaBalancer::contributors() const { return CkSyncBarrier::object()->numClients(); }
+
 void MetaBalancer::AdjustCountForNewContributor(int it_n) {
 #if CMK_LBDB_ON
   int index;
@@ -421,7 +423,7 @@ void MetaBalancer::AdjustCountForNewContributor(int it_n) {
   // again.
   for (int i = first; i <= it_n; i++) {
     index = i % VEC_SIZE;
-    if (total_count_vec[index] != lbmanager->GetObjDataSz()) break;
+    if (total_count_vec[index] != contributors()) break;
     ContributeStats(i);
   }
 #endif
@@ -445,19 +447,20 @@ void MetaBalancer::AdjustCountForDeadContributor(int it_n) {
   // still open: an element that has not sampled since the last resume has
   // it_n -1, and index 0 is never contributed.
   const int closeFrom = std::max(it_n + 1, firstOpenIndex(get_finished_iteration()));
+  // The element has already left the barrier (~CkMigratable), so the count of
+  // contributors no longer includes it.
   for (int i = closeFrom; i <= adaptive_struct.lb_iteration_no; i++) {
     index = i % VEC_SIZE;
-    // When this contributor dies, the objDataCount gets updated only later so
-    // we need to account for that by -1
-    if (total_count_vec[index] != (lbmanager->GetObjDataSz() - 1)) break;
+    if (total_count_vec[index] != contributors()) break;
     ContributeStats(i);
   }
 #endif
 }
 
-// An element is leaving this PE (migrateMe, a step's move, deletion), whether
-// or not it ever joined the sample stream; it is still counted here. If it was
-// the last one, the PE reports as an empty PE from now on (ReportEmpty), or PE
+// An element that uses AtSync is leaving this PE (migrateMe, a step's
+// migration, deletion), whether or not it ever joined the sample stream; it has
+// already left the barrier (~CkMigratable). If it was the last one, the PE
+// reports as an empty PE from now on (ReportEmpty), or PE
 // 0 waits for its samples until an object arrives. Under the GPU trigger this
 // also asks it for the index PE 0 is waiting on now, which covers a report
 // dropped earlier while an element that never sampled was here
@@ -467,7 +470,7 @@ void MetaBalancer::AdjustCountForDeadContributor(int it_n) {
 void MetaBalancer::NoteDeparture() {
 #if CMK_LBDB_ON
   if (!gpuTriggerOn() && (CkSyncBarrier::object()->stepInFlight() || CkInRestarting())) return;
-  if (lbmanager->GetObjDataSz() > 1) return;
+  if (contributors() > 0) return;
   ReportEmpty();
 #endif
 }
@@ -483,13 +486,13 @@ bool MetaBalancer::AddLoad(int it_n, double load) {
   int index = it_n % VEC_SIZE;
   total_count_vec[index]++;
   {
-    const int now = lbmanager->GetObjDataSz();
+    const int now = contributors();
     if (now > max_objs_vec[index]) max_objs_vec[index] = now;
   }
   adaptive_struct.total_syncs_called++;
   DEBAD(("At PE %d Total contribution for iteration %d is %d \
-      total objs %d\n", CkMyPe(), it_n, total_count_vec[index],
-      lbmanager->GetObjDataSz()));
+      contributors %d\n", CkMyPe(), it_n, total_count_vec[index],
+      contributors()));
 
   // sampleMetaLBLoad drops the samples of a migrant for indices this PE closed
   // without it, so this is a second contribution.
@@ -511,7 +514,7 @@ bool MetaBalancer::AddLoad(int it_n, double load) {
         total_count_vec[index], max_objs_vec[index]);
     CkAbort("Abort!!! Received more contribution");
   }
-  if (total_count_vec[index] == lbmanager->GetObjDataSz()){
+  if (total_count_vec[index] == contributors()){
     ContributeStats(it_n);
   }
 #endif
@@ -533,9 +536,11 @@ void MetaBalancer::ContributeStats(int it_n) {
       outsidepebytes, num_nghbors, hops, hopbytes);
 
 
-  int sync_for_bg = adaptive_struct.total_syncs_called +
-    lbmanager->GetObjDataSz();
-  bg_walltime = bg_walltime * lbmanager->GetObjDataSz() / sync_for_bg;
+  // One sample per contributor and index. An index that the departure of the
+  // PE's last contributor closes has none.
+  const int n_contrib = contributors();
+  int sync_for_bg = adaptive_struct.total_syncs_called + n_contrib;
+  if (sync_for_bg != 0) bg_walltime = bg_walltime * n_contrib / sync_for_bg;
 
   if (it_n < NEGLECT_IDLE) {
     prev_idle = idle_time;
@@ -545,9 +550,9 @@ void MetaBalancer::ContributeStats(int it_n) {
   // The chares do not contribute their 0th iteration load. So the total syncs
   // in reality is total_syncs_called + obj_counts
   int total_countable_syncs = adaptive_struct.total_syncs_called +
-    (1 - NEGLECT_IDLE) * lbmanager->GetObjDataSz(); // TODO: Fix me!
+    (1 - NEGLECT_IDLE) * n_contrib; // TODO: Fix me!
   if (total_countable_syncs != 0) {
-    idle_time = idle_time * lbmanager->GetObjDataSz() / total_countable_syncs;
+    idle_time = idle_time * n_contrib / total_countable_syncs;
   }
 
   // One device entry when this PE is reporting GPU load, none otherwise. Sized
@@ -583,7 +588,7 @@ void MetaBalancer::ContributeStats(int it_n) {
   lb_data[OUTSIDE_PE_KBYTES] = ((double) outsidepebytes/1024.0);
   lb_data[SUM_COMM_NEIGHBORS] = num_nghbors;
   lb_data[MAX_COMM_NEIGHBORS] = 0; // TODO
-  lb_data[SUM_OBJ_COUNT] = lbmanager->GetObjDataSz();
+  lb_data[SUM_OBJ_COUNT] = n_contrib;
   lb_data[MAX_OBJ_COUNT] = lb_data[SUM_OBJ_COUNT];
   lb_data[SUM_OBJ_LOAD] = total_load_vec[index];
   lb_data[MAX_OBJ_LOAD] = max_load_vec[index];
@@ -1493,7 +1498,7 @@ void MetaBalancer::RequestNoObjReport() {
 // its sample index, so the elements of the first iteration all start at -1.
 void MetaBalancer::ReportNoObj() {
 #if CMK_LBDB_ON
-  if (lbmanager->GetObjDataSz() != 0) return;
+  if (contributors() != 0) return;
   ReportEmpty();
 #endif
 }
@@ -1607,7 +1612,7 @@ void MetaBalancer::RequestEmptyReports(int index) {
 // element arriving here joins it where the other PEs are.
 void MetaBalancer::GpuEmptyReport(int index) {
 #if CMK_LBDB_ON
-  if (lbmanager->GetObjDataSz() != 0) return;  // has objects again; they report
+  if (contributors() != 0) return;  // has objects again; they report
   if (index <= adaptive_struct.finished_iteration_no) return;
   adaptive_struct.finished_iteration_no = index;
   adaptive_struct.lb_iteration_no = index;
@@ -1625,7 +1630,7 @@ void MetaBalancer::TriggerAdaptiveReduction(int epoch, int index) {
   // An in-memory rollback flushes this group's reductions: a contribution made
   // while its elements are removed could reach a PE after that PE's flush.
   if (CkInRestarting()) return;
-  if (lbmanager->GetObjDataSz() == 0) {
+  if (contributors() == 0) {
     adaptive_struct.finished_iteration_no++;
     adaptive_struct.lb_iteration_no++;
     reported_empty_ = true;

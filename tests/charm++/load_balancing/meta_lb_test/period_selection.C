@@ -63,6 +63,11 @@
 //
 // With -single (with -emptype and -anylb) the array has one element, on PE 1.
 //
+// With -idle a second array has one element per PE that does not use AtSync.
+// MetaBalancer does not count it, so with -emptype the PE that holds only that
+// element is a PE without objects. The element and PE counts below are of the
+// elements that use AtSync (MetaBalancer::contributors()).
+//
 // With -destroy end, Main destroys the array once the run is over, and with
 // -destroy resume right after the first balancing step's resume; it then waits
 // for quiescence. PE 0 may contribute one more sample index after the destroy
@@ -162,6 +167,7 @@ public:
     aheadMode = 0;
     insertMode = 0;
     singleMode = false;
+    bool idleMode = false;
     for (int a = 1; a < msg->argc; a++) {
       if (!strcmp(msg->argv[a], "-ahead")) {
         aheadMode = 1;
@@ -170,6 +176,7 @@ public:
         else if (a + 1 < msg->argc && !strcmp(msg->argv[a + 1], "ringmove")) aheadMode = 4, a++;
       }
       if (!strcmp(msg->argv[a], "-single")) singleMode = true;
+      if (!strcmp(msg->argv[a], "-idle")) idleMode = true;
       if (!strcmp(msg->argv[a], "-replace")) replace = true;
       if (!strcmp(msg->argv[a], "-insert") && a + 1 < msg->argc &&
           !strcmp(msg->argv[a + 1], "resume")) {
@@ -211,6 +218,7 @@ public:
     if (replace && (!singleMode || insertMode != 1))
       CkAbort("period_selection: -replace needs -single and -insert E K\n");
     if (minSteps > 0 || !moves.empty()) stepCount = CProxy_StepCount::ckNew();
+    if (idleMode) CProxy_Idle::ckNew(CkNumPes());
     initialElements = singleMode ? 1 : (emptyPe ? CkNumPes() - 1 : CkNumPes()) * OBJS_PER_PE;
     moverIndex = insertMode == 1 ? initialElements : 0;
     if (singleMode) {
@@ -252,7 +260,7 @@ public:
   // is not contributed.
   void checkSampleIndex() {
     if (!_lb_args.metaLbOn() || LBManager::Object()->resumeEpoch() != 0 || iteration == 0) return;
-    const bool empty = LBManager::Object()->GetObjDataSz() == 0;
+    const bool empty = MetaBalancer::Object()->contributors() == 0;
     const int expected = empty ? iteration + 1 : iteration;
     const int finished = MetaBalancer::Object()->get_finished_iteration();
     if (finished != expected)
@@ -509,7 +517,7 @@ class StepCount : public CBase_StepCount {
 public:
   void countObjs() {
     std::vector<int> counts(CkNumPes(), 0);
-    counts[CkMyPe()] = LBManager::Object()->GetObjDataSz();
+    counts[CkMyPe()] = MetaBalancer::Object()->contributors();
     contribute(counts, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, objCounts), mainProxy));
   }
@@ -729,6 +737,12 @@ public:
         contribute(CkCallback(CkReductionTarget(Main, migrated), mainProxy));
     }
   }
+};
+
+class Idle : public CBase_Idle {
+public:
+  Idle() {}
+  Idle(CkMigrateMessage* msg) { delete msg; }
 };
 
 #include "period_selection.def.h"

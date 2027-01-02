@@ -1831,21 +1831,10 @@ CkMigratable::CkMigratable(void)
   // ResumeFromSync) skips it, as does a PE still in that step if the element
   // moves there (ResumeFromSyncHelper).
   lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
-  // A new element starts at its PE's sample index on the wall-time path, a
-  // count of this resume epoch, which a move carries with lbResumedEpoch
-  // (metaLBJoinOnUnpack). Under the GPU trigger it joins its PE's sample
-  // stream at its first sample (sampleMetaLBLoad): joining records the index
-  // it will first contribute to, which is true only of the instant it is done.
-  if (_lb_args.metaLbOn() && !_lb_args.metaLbGpuTrigger())
-  {
-    atsync_iteration = myRec->getMetaBalancer()->get_iteration();
-    myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
-    myRec->getMetaBalancer()->NoteObjectArrived();
-  }
 #endif
 }
-// An arrival or a restored element: its MetaBalancer count is placed once it
-// is unpacked (metaLBJoinOnUnpack), when usesAtSync is known.
+// MetaBalancer counts an element that uses AtSync from ckFinishConstruction,
+// once its constructor or unpack is done and usesAtSync is known (metaLBJoin).
 CkMigratable::CkMigratable(CkMigrateMessage* m) : Chare(m) { commonInit(); }
 
 int CkMigratable::ckGetChareType(void) const { return thisChareType; }
@@ -1876,7 +1865,7 @@ void CkMigratable::pup(PUP::er& p)
   {
     if (p.isPacking())
     {
-      epoch = (*ldBarrierHandle)->epoch;
+      epoch = barrierRegistered ? (*ldBarrierHandle)->epoch : -1;
     }
     p | epoch;
     // +LBAsync wait state. An element can be stopped in AtSyncWait() at the
@@ -1898,21 +1887,16 @@ void CkMigratable::pup(PUP::er& p)
     if (p.isUnpacking()) lbSetMeasurementClosed(lbMeasurementClosed);
   }
 
-  if (p.isUnpacking())
-  {
-#if CMK_LBDB_ON
-    metaLBJoinOnUnpack(p.isMigration());
-#endif
-    ckFinishConstruction(epoch);
-  }
+  if (p.isUnpacking()) ckFinishConstruction(epoch, p.isMigration());
 }
 
 #if CMK_LBDB_ON
-// Places an unpacked element in this PE's MetaBalancer sample count
-// (doc/internals/async-lb.md, "MetaBalancer: where an element starts"). An
-// AtSync element that migrated keeps the count it carried if it comes from
-// this PE's resume epoch; any other element starts at this PE's index.
-void CkMigratable::metaLBJoinOnUnpack(bool migrated)
+// Places an element that uses AtSync, just added to this PE's barrier, in the
+// PE's MetaBalancer sample count (doc/internals/async-lb.md, "MetaBalancer:
+// where an element starts"). One that migrated keeps the count it carried if it
+// comes from this PE's resume epoch; a new or restored element starts at this
+// PE's index.
+void CkMigratable::metaLBJoin(bool migrated)
 {
 #if CMK_OUT_OF_CORE
   if (CkpvAccess(CkSaveRestorePrefetch)) return;
@@ -1921,11 +1905,11 @@ void CkMigratable::metaLBJoinOnUnpack(bool migrated)
   MetaBalancer* mlb = myRec->getMetaBalancer();
   if (_lb_args.metaLbGpuTrigger())
   {
-    // Joins this PE's sample stream at its first sample, as a new element does.
+    // Joins this PE's sample stream at its first sample.
     atsync_iteration = -1;
     return;
   }
-  if (!usesAtSync || !migrated)
+  if (!migrated)
   {
     atsync_iteration = mlb->get_iteration();
     mlb->AdjustCountForNewContributor(atsync_iteration);
@@ -2006,23 +1990,22 @@ CkMigratable::~CkMigratable()
   if (barrierRegistered)
   {
     DEBL((AA "Removing barrier for element %s\n" AB, idx2str(thisIndexMax)));
-    if (usesAtSync)
-      myRec->getSyncBarrier()->removeClient(ldBarrierHandle);
+    myRec->getSyncBarrier()->removeClient(ldBarrierHandle);
   }
 
-  // Under the GPU trigger atsync_iteration == -1 means this element never
-  // joined its PE's sample stream, so no sample is waiting on it. An element
-  // still ahead of this PE was never credited here. An in-memory rollback
-  // removes every element and then restarts the wall-time stream
-  // (MetaBalancer::flushStates): closing indices here would contribute across
-  // that flush.
-  if (_lb_args.metaLbOn() && !metaLBAhead &&
-      (!_lb_args.metaLbGpuTrigger() || atsync_iteration != -1) &&
-      (_lb_args.metaLbGpuTrigger() || !CkInRestarting()))
+  // MetaBalancer counts the barrier's clients, so the element is no longer
+  // counted here, and indices the others have completed close. Under the GPU
+  // trigger an element that has not sampled on this PE (atsync_iteration -1)
+  // holds no contribution, and the debit is empty. An element still ahead of
+  // this PE was never credited here. An in-memory rollback removes every
+  // element and then restarts the wall-time stream (MetaBalancer::flushStates):
+  // closing indices here would contribute across that flush.
+  if (_lb_args.metaLbOn() && barrierRegistered)
   {
-    myRec->getMetaBalancer()->AdjustCountForDeadContributor(atsync_iteration);
+    if (!metaLBAhead && (_lb_args.metaLbGpuTrigger() || !CkInRestarting()))
+      myRec->getMetaBalancer()->AdjustCountForDeadContributor(atsync_iteration);
+    myRec->getMetaBalancer()->NoteDeparture();
   }
-  if (_lb_args.metaLbOn()) myRec->getMetaBalancer()->NoteDeparture();
 #endif
   myRec->destroy(); /* Attempt to delete myRec if it's no longer in use */
   // To detect use-after-delete
@@ -2178,7 +2161,7 @@ void CkMigratable::recvLBPeriod(void* data)
 // AtSyncStart returns Blocked as before.
 void CkMigratable::metaLBCallLB()
 {
-  if (!usesAtSync) return;
+  if (!barrierRegistered) return;
   if (local_state == PAUSE || local_state == LOAD_BALANCE)
   {
     // Stopped since AtSyncStart, so the step's resume hands it back -- set
@@ -2195,7 +2178,7 @@ void CkMigratable::metaLBCallLB()
   myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
 }
 
-void CkMigratable::ckFinishConstruction(int epoch)
+void CkMigratable::ckFinishConstruction(int epoch, bool migrated)
 {
   //	if ((!usesAtSync) || barrierRegistered) return;
   if (usesAtSync && _lb_args.lbperiod() != -1.0)
@@ -2208,8 +2191,10 @@ void CkMigratable::ckFinishConstruction(int epoch)
   {
     ldBarrierHandle = myRec->getSyncBarrier()->addClient(
         this, [=]() { this->ResumeFromSyncHelper(); }, epoch);
+    barrierRegistered = true;
+    // After addClient: MetaBalancer's count of contributors includes it now.
+    metaLBJoin(migrated);
   }
-  barrierRegistered = true;
 }
 
 // The unsplit call: the two halves, back to back, so there is one way to join
@@ -2564,7 +2549,7 @@ void CkMigratable::lbCheckWaitRelease()
   lbStepPending = false;
   lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
   // MetaBalancer's state needs no reset here: an element that arrived from the
-  // step this PE has resumed starts this PE's epoch at -1 (metaLBJoinOnUnpack),
+  // step this PE has resumed starts this PE's epoch at -1 (metaLBJoin),
   // and one whose move was dropped or put back was reset by the resume that
   // skipped it (ResumeFromSyncHelper).
   if (!waitParked) return;  // AtSyncWait() will find the step over
@@ -2619,7 +2604,7 @@ void CkMigratable::ResumeFromSyncHelper()
   // The element's MetaBalancer state is reset with its PE's, also for the
   // return below: one skipped for its waiting move is not reset by the
   // hand-back if the move is dropped or put back (lbCheckWaitRelease), and a
-  // move made later carries the reset count (metaLBJoinOnUnpack); the source's
+  // migration made later carries the reset count (metaLBJoin); the source's
   // destructor then finds no stale index to retire
   // (AdjustCountForDeadContributor).
   if (_lb_args.metaLbOn()) clearMetaLBData();

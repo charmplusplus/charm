@@ -83,7 +83,7 @@ private:
 protected:
   bool usesAtSync;//You must set this in the constructor to use AtSync().
   bool usesAutoMeasure; //You must set this to use auto lb instrumentation.
-  bool barrierRegistered;//True iff barrier handle below is set
+  bool barrierRegistered;//True iff barrier handle below is set: usesAtSync, added to the PE's barrier
 
 private: //Load balancer state:
   LDBarrierClient ldBarrierHandle;//Transient (not migrated)
@@ -130,7 +130,7 @@ public:
   void clearMetaLBData(void);
 #if CMK_LBDB_ON
 private:
-  void metaLBJoinOnUnpack(bool migrated);
+  void metaLBJoin(bool migrated);
 public:
 #endif
 
@@ -250,7 +250,7 @@ private:
 public:
 
   void ReadyMigrate(bool ready);
-  void ckFinishConstruction(int epoch = -1);
+  void ckFinishConstruction(int epoch = -1, bool migrated = false);
   void setMigratable(int migratable);
   void setPupSize(size_t obj_pup_size);
   void setGPUPupSize(size_t obj_gpu_pup_size);
@@ -268,7 +268,7 @@ public:
   void setPupSize(size_t obj_pup_size) { }
   void setGPUPupSize(size_t obj_gpu_pup_size) { }
 public:
-  void ckFinishConstruction(int epoch = -1) { }
+  void ckFinishConstruction(int epoch = -1, bool migrated = false) { }
 #endif
 
 #if CMK_OUT_OF_CORE

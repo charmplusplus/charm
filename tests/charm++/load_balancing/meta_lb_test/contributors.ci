@@ -1,0 +1,36 @@
+mainmodule contributors {
+
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Worker workers;
+  readonly int pinMode;
+  readonly int pinFirst;
+  readonly bool dropMode;
+  readonly bool localClient;
+
+  mainchare Main {
+    entry Main(CkArgMsg* msg);
+    entry void late();
+    entry [reductiontarget] void resume();
+    entry void next();
+    entry [reductiontarget] void steps(int n, int counts[n]);
+  };
+
+  group StepCount {
+    entry StepCount();
+    entry void report();
+  };
+
+  array [1D] Worker {
+    entry Worker();
+    entry void step(int iteration);
+    entry void late(int iteration);
+  };
+
+  array [1D] Idle {
+    entry Idle();
+  };
+
+  array [1D] Extra {
+    entry Extra(bool atSync);
+  };
+};

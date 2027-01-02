@@ -37,6 +37,10 @@ mainmodule period_selection {
     entry void countObjs();
   };
 
+  array [1D] Idle {
+    entry Idle();
+  };
+
   array [1D] TestArray {
     entry TestArray();
     entry void balance(int iteration);

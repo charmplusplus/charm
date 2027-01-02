@@ -167,6 +167,9 @@ public:
   // The barrier fired on this PE and the step it started has not resumed its
   // clients yet.
   bool stepInFlight() const { return startedAtSync; }
+  // The clients on this PE: its elements that use AtSync, and any client added
+  // with LBManager::AddLocalBarrierClient.
+  int numClients() const { return clients.size(); }
 
   void resumeClients();
 
