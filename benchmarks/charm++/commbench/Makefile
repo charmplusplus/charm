@@ -61,9 +61,10 @@ patterns.o: patterns.C $(HEADERS)
 # regions under +region_messages, whose puts must go as messages (path
 # charm_message, region_msgs_sent counted); then both patterns on 6 PEs (a
 # 3x2x1 grid: 3 wide, where a piece sent to the wrong neighbor shows; 6 also
-# divides into 2 processes, so both CI tiers run them), every method, one
-# size. A run exits 1 if validation fails. (No commas inside $(call run, ...):
-# make would split the argument there.)
+# divides into 2 processes, so the rows run with TESTRUN_PROCS=2 as well),
+# every method, one size. A run exits 1 if validation fails. commbench is not
+# in CI's TEST_DIRS. (No commas inside $(call run, ...): make would split the
+# argument there.)
 test: all
 	$(call run, ./commbench +p2 --sizes 8 --extra-sizes 8097 --reps 1 --sample-time 0.001 --out test-run.jsonl)
 	$(call run, ./commbench +p2 --entities array --methods region --sizes 8 --reps 1 --sample-time 0.001 --out test-msg.jsonl +region_messages)
