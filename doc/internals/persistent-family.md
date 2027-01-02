@@ -1399,7 +1399,7 @@ transfers of some targets are Charm++ messages instead of Converse
 transfers, so that their owners and origins may migrate at any time
 (feature-combination cells P3, M24, M40; design 10.4, a mode chosen per
 run), and an element may keep using its targets after its `AtSync` (M42:
-`region_async -nostop`). Nothing protects an element whose `[threaded]` entry method is
+`region_async -nostop`, also with `-device`). Nothing protects an element whose `[threaded]` entry method is
 suspended (for example in a get's `.done` with `CkCallbackResumeThread`): its
 thread does not migrate, and the manual's rule (Kale's decision Q252) forbids
 its migration until the entry method returns. The Gets hold ends in
