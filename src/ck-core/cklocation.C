@@ -3316,8 +3316,10 @@ bool CkLocRec::invokeEntry(CkMigratable* obj, void* msg, int epIdx, bool doFree)
   DEBS((AA "   Invoking entry %d on element %s\n" AB, epIdx, idx2str(idx)));
 #if CMK_ERROR_CHECKING && CMK_LBDB_ON
   // The program promised that no migratable element runs an entry method from
-  // its CkStartQuietStep until the step's done callback.
-  if (lbmgr->quietStepInFlight() && lbmgr->getLBDB()->LbObj(ldHandle)->ObjData().migratable)
+  // its CkStartQuietStep until the step's done callback. The regions' own
+  // messages of the step's migrations still run (cell M143 quietRegions).
+  if (lbmgr->quietStepInFlight() && !CkPersistentRuntimeEntry(epIdx) &&
+      lbmgr->getLBDB()->LbObj(ldHandle)->ObjData().migratable)
     CkAbort("Entry method %s delivered to migratable array element %s on PE %d during a quiet "
             "step: from CkStartQuietStep until its done callback, the program must not send to "
             "migratable array elements\n",
@@ -5382,16 +5384,19 @@ static void ckNotePackSource(void* ctx, const void* src, size_t bytes, void* str
 
 // The migration to toPe is the one a load-balancing step ordered for an
 // element whose every bound element joined that step with a blocking AtSync
-// (waitForMigration), outside +LBAsync: the only migration of an element with
-// regions, counters or attachments of the persistent family, except those
-// that +region_messages lets migrate at any time (CkPersistentBeforeMigrate).
-// absent: the arrays whose element of rec did not join the step with a
-// blocking AtSync, when that is why the migration is refused.
+// (waitForMigration), or that a quiet step ordered, outside +LBAsync: the only
+// migration of an element with regions, counters or attachments of the
+// persistent family, except those that +region_messages lets migrate at any
+// time (CkPersistentBeforeMigrate). absent: the arrays whose element of rec did
+// not join the step with a blocking AtSync, when that is why the migration is
+// refused.
 bool CkLocMgr::migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& absent)
 {
 #if CMK_LBDB_ON
   if (_lb_args.lbAsync() || !rec->isLBOrderedMigrate() || rec->lbOrderedTo != toPe) return false;
-  for (auto itr = managers.begin(); itr != managers.end(); ++itr)
+  // At a quiet step the program has stopped every element (cell M143 quietRegions)
+  const bool quiet = lbmgr->quietStepInFlight();
+  for (auto itr = managers.begin(); itr != managers.end() && !quiet; ++itr)
   {
     CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
     // AtSync(0) joins the step too, and the element keeps running

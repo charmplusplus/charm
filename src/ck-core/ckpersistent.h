@@ -113,6 +113,13 @@
  * array there is allowed, and its destroys wait for every origin in another
  * array to have the new access.
  *
+ * A quiet step (CkStartQuietStep) counts as such a step for every element,
+ * whether or not it uses AtSync: its migrations follow the rules above, and an
+ * owner that migrated at it may destroy and be deleted again from the step's
+ * done callback on. From the call until done, no object writes, reads,
+ * signals, destroys or makes a region or counter (error-checking builds
+ * abort on a PE whose quiet step is in flight).
+ *
  * Under +region_messages the targets of an array element's host regions and
  * counters go as messages to the owner element (the manual's "Message Mode";
  * doc/internals/persistent-family.md, Message mode). Such an owner (one with
@@ -422,7 +429,8 @@ class CkMigratable;
 void CkPersistentInit(char** argv);
 // CkLocMgr::emigrate, first: aborts unless an element that owns live regions
 // or counters, or holds attachments, is migrating at a load-balancing step it
-// joined with a blocking AtSync (atSync, CkLocMgr::migratesAtSyncStep);
+// joined with a blocking AtSync, or at a quiet step (atSync,
+// CkLocMgr::migratesAtSyncStep);
 // under +region_messages, also an owner whose targets all go by messages and
 // an origin with no attachment, at any time. At such a step, or for such a
 // migration outside one, raises a migration hold of rec while the element has
@@ -464,8 +472,14 @@ void CkPersistentElementDeleted(CkMigratable* elt);
 // ResumeFromSync: aborts if an element of its location record owns live
 // regions or counters with origins other than itself (Kale's decision Q63).
 void CkPersistentReadyMigrateOff(CkMigratable* elt);
-// This PE's quiet step resumes (CkSyncBarrier::resumeClients, before its flag clears).
+// This PE's quiet step resumes (CkSyncBarrier::resumeClients, before its flag
+// clears): the owners that arrived here at the step may destroy and be deleted
+// again, as at ResumeFromSync.
 void CkPersistentQuietStepResumed();
+// The runtime's entry methods of an array element for its regions, counters
+// and targets (ckPersistentControl, ckPersistentData), which run during a quiet
+// step (CkLocRec::invokeEntry).
+bool CkPersistentRuntimeEntry(int epIdx);
 // A load-balancing migration that CkPersistentBeforeMigrate let through is dropped
 // without a pack: the counts its owners asked for are let go.
 void CkPersistentMigrationDropped(CkLocRec* rec);
