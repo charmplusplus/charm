@@ -77,8 +77,10 @@
  *                MEASURE key=value ... for scripts. In direct mode also the
  *                owner's wait from its count requests to its origins (one
  *                per origin object) to the release of its migration hold
- *                (countwait_us). With one PE per process the origins sit in
- *                P - 1 other processes.
+ *                (countwait_us). With one PE per process, an owner leaving
+ *                PE 0 has all P - 1 origins in other processes; leaving PE
+ *                j > 0, it has one (Mor[j-1]) on its own PE and P - 2 in
+ *                other processes.
  *
  *   flip         (-flip K) Steps with owners and steps without (Synchronized
  *                resume). max(4, PEs) elements of array Flip, element i on
@@ -451,9 +453,9 @@ class Main : public CBase_Main {
              "us, %.0f origin objects\n",
              st.ackWait.n, 1e6 * st.ackWait.min, 1e6 * st.ackWait.mean(), 1e6 * st.ackWait.max, st.origins.mean());
     CkPrintf("region_migrate: measure: count requests to the hold's release per migration, %" PRIu64 ": min %.1f "
-             "mean %.1f max %.1f us, %d origin objects asked\n",
+             "mean %.1f max %.1f us, %.0f origin objects\n",
              st.countWait.n, 1e6 * st.countWait.min, 1e6 * st.countWait.mean(), 1e6 * st.countWait.max,
-             CkPersistentMessageMode() ? 0 : CkNumPes() > 1 ? CkNumPes() - 1 : 1);
+             st.origins.mean());
     CkPrintf("region_migrate: measure: re-attach per origin object, %" PRIu64 ": from the owner's arrival min %.1f "
              "mean %.1f max %.1f us; from the access update mean %.1f us\n",
              st.reattachLocal.n, 1e6 * st.reattach.min, 1e6 * st.reattach.mean(), 1e6 * st.reattach.max,
