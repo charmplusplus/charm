@@ -8,7 +8,6 @@
 #define __SEARCHENGINE__
 
 #include "charm++.h"
-#include "cmipool.h"
 
 #define ADAPTIVE     1
 

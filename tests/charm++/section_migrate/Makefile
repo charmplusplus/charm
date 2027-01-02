@@ -11,8 +11,8 @@ section_migrate: section_migrate.C section_migrate.decl.h section_migrate.def.h
 	$(CHARMC) -language charm++ section_migrate.C -o section_migrate -module CkMulticast -module CommonLBs
 
 # The program aborts on its own after 20 s without progress. The checks of the
-# recorded communication run only with a balancer and +LBCommOn; -comm fails
-# without them.
+# recorded communication run only with a balancer and an option that turns
+# recording on (+LBCommOn, or +LBPrintSummary); -comm fails without one.
 test: section_migrate
 	$(call run, ./section_migrate +p4)
 	$(call run, ./section_migrate +p4 -auto)
@@ -39,6 +39,7 @@ test: section_migrate
 	$(call run, ./section_migrate +p3 -double -lb -inflight -every +balancer RotateLB +randomized_msgq +randomized_seed 2)
 	$(call run, ./section_migrate +p4 -lb +balancer RotateLB -comm +LBCommOn)
 	$(call run, ./section_migrate +p4 -lb +balancer MetisLB -comm +LBCommOn)
+	$(call run, ./section_migrate +p4 -lb +balancer RotateLB -comm +LBPrintSummary)
 	$(call run, ./section_migrate +p4 -unbounded -lb +balancer RotateLB -comm +LBCommOn)
 	$(call run, ./section_migrate +p4 -unbounded -early -lb +balancer RotateLB -comm +LBCommOn)
 	$(call run, ./section_migrate +p4 -unbounded -lb -auto -inflight -every +balancer RotateLB -comm +LBCommOn +randomized_msgq +randomized_seed 11)

@@ -72,10 +72,10 @@ struct CkRescaleReply {
 // request is refused if too few wait. It must not be smaller. The step
 // moves the array elements off the PEs that leave; everything else on them is
 // lost. The PEs that stay keep their order and are numbered from 0 without
-// gaps. A process that leaves returns from charm_main. Removing and adding PEs
-// is experimental, and refused in a program that has made sections. Under the
-// test option +rescale_test_evacuate the step only empties the PEs, which stay.
-// Aborts off PE 0 and before startup has finished. The manual, section "No-restart rescale", lists the refusals and
+// gaps. A process
+// that leaves returns from charm_main. Under the test option
+// +rescale_test_evacuate the step only empties the PEs, which stay. Aborts off PE 0 and before startup has
+// finished. The manual, section "No-restart rescale", lists the refusals and
 // the rule for programs.
 //
 // giveUpAfter > 0 is for PEs that will be taken away: the seconds after which
@@ -88,8 +88,8 @@ int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply
                      double giveUpAfter = 0);
 
 // On PE 0: the number of processes that wait to join this job. They were
-// started with the same program and options plus +newcomer, and both they and
-// the job with +coordinator <host>:<port>. A process that joins gets the readonlies
+// started with the same program and +newcomer, run with the job's options, and
+// both they and the job have +coordinator <host>:<port>. A process that joins gets the readonlies
 // and PE 0's copy of every group and nodegroup, as a restart on more PEs does,
 // so these need migration constructors and pup routines. Array
 // elements come to it in the load balancing step that takes it in.
@@ -139,16 +139,42 @@ void _ckRescaleOrderRequestPoint(const CkCallback &done, const std::vector<char>
 // destroys in progress of the persistent family; device channel ends;
 // Converse persistent channel ends.
 void _ckRescaleRefusedState(int *counts);
+// CkMulticastMgr's sections homed on this PE that a rescale cannot carry over
+// when only the PEs with a nonzero stays do, and the CkDyn sections made here.
+int CkSectionsRefusingRemoval(const std::vector<char> &stays);
+// Nonzero if this PE's sections have changed since CkSectionsSend sent them.
+int CkSectionsChanged();
+// ckdyn.C: the entries of this PE's table of CkDyn sections, which hold PE numbers.
+int CkDynSectionsMade();
+// On every PE at the end of a step that carries a request that removes PEs, with
+// the step's availability vector. An unavailable PE sends its sections to the PE
+// that has them if it leaves; arrived is sent as many times as this returns.
+int CkSectionsSend(const std::vector<char> &avail, const CkCallback &arrived);
+// On every PE that stays, after a rescale that changed the oldPes PEs.
+void CkSectionRescaleReset(int oldPes);
+// On every PE, after a rescale that removed PEs, when the homes of the array
+// elements know where these are: builds the trees of the sections homed here.
+// Counted with _ckRescaleHomeNotice.
+void CkSectionBuildTrees();
+class CkSectionInfo;
+// Replaces the tree entry in a member's cookie from before a rescale that
+// removed PEs by the one of this PE. False if this PE has none.
+bool CkSectionRefreshCookie(CkSectionInfo &id);
+// What a PE that joins needs to know of the sections.
+void CkPupSectionHomes(PUP::er &p);
 // This PE has just joined and is unpacking the state of the running job.
 bool _ckRescaleJoining();
 // The end of the survivor pass of _initCharm, on every PE.
 void CkRescaleResume();
 
-// Counts what this PE waits for at the end of a rescale (1: begun, -1: done):
-// its notices to the homes of its elements.
+// Counts what this PE waits for in the present stage of the end of a rescale
+// (1: begun, -1: done). First stage: notices to the homes of the elements.
+// Second, only if PEs left: CkSectionBuildTrees.
 void _ckRescaleHomeNotice(int n);
 // PE 0: no PE waits any more.
-void _ckRescaleHomesInformed();
+void _ckRescaleStageDone();
+// Every PE: the second stage.
+void _ckRescaleSectionStage();
 
 // This process's number before the last rescale.
 int _ckRescaleOldNode();

@@ -120,7 +120,7 @@
  * once (the moves waited for ReadyMigrate(true)) and then carried out.
  *
  * -slowstep: at the request's step a MigrationDone function on every PE takes
- * 100 ms, as a slow rescale would. The next step must not count it as load, or
+ * 1 s, as a slow rescale would. The next step must not count it as load, or
  * it leaves the dropped PE empty.
  *
  * -avail N: Main makes PE N unavailable with set_avail_vector before the
@@ -184,6 +184,7 @@
 /* readonly */ int numCells;
 /* readonly */ int oneAtSync;
 /* readonly */ int asyncJoin;
+/* readonly */ int fixedLoads;
 /* readonly */ std::vector<int> pinnedCells;
 /* readonly */ int readyLatePe;
 /* readonly */ int zcPup;
@@ -340,6 +341,8 @@ public:
       if (!keepMid) dropPes.push_back(CkNumPes() / 2);
       if (!keepLast && CkNumPes() - 1 != CkNumPes() / 2) dropPes.push_back(CkNumPes() - 1);
     }
+    // Measured loads, on a busy machine, can leave a PE without Cells.
+    fixedLoads = asyncJoin || evacuating;
     auto dropped = [&](int pe) {
       return std::find(dropPes.begin(), dropPes.end(), pe) != dropPes.end();
     };
@@ -878,7 +881,7 @@ public:
     if (std::find(pinnedCells.begin(), pinnedCells.end(), (int)thisIndex) != pinnedCells.end())
       setMigratable(false);
     if (CkMyPe() == readyLatePe && !usesAtSync) ReadyMigrate(false);
-    if (asyncJoin) usesAutoMeasure = false;
+    if (fixedLoads) usesAutoMeasure = false;
     if (zcPup) {
       zcBuf = (char *)zcAlloc(kZcBytes);
       for (size_t i = 0; i < kZcBytes; i++) zcBuf[i] = zcPattern(i, thisIndex);
@@ -894,8 +897,9 @@ public:
                 CkMyPe());
   }
 
-  // -asyncjoin: the load every step's statistics give the balancer.
-  void UserSetLBLoad() override { setObjTime(0.001); }
+  // fixedLoads: the load every step's statistics give the balancer. -slowstep's
+  // 1 s must exceed a PE's share many times.
+  void UserSetLBLoad() override { setObjTime(0.01); }  // called at AtSync only
 
   void pup(PUP::er &p) {
     p | value;
@@ -924,6 +928,7 @@ public:
     stepsDone++;
     stepFor = it;
     held = withhold && thisIndex == 0;
+    if (fixedLoads && !usesAtSync) UserSetLBLoad();
     if (!oneAtSync || thisIndex != 0) {
       const double start = CkWallTimer();
       while (CkWallTimer() - start < 0.001) {}
@@ -1081,7 +1086,7 @@ public:
   void slowRequestStep() {
     LBManager::Object()->AddMigrationDoneFn([] {
       const double start = CkWallTimer();
-      while (LBManager::Object()->stepRescale() != 0 && CkWallTimer() - start < 0.1) {}
+      while (LBManager::Object()->stepRescale() != 0 && CkWallTimer() - start < 1.0) {}
     });
   }
 

@@ -11,6 +11,8 @@
 #include "spanningTree.h"
 #include "LBManager.h"
 #include "cksyncbarrier.h"
+#include "ckpersistent-impl.h"
+#include "cksingleton.h"
 #include "TopoManager.h"
 #include <algorithm>
 
@@ -54,9 +56,12 @@ struct RescaleStateMsg {
   size_t size;
 };
 
-// The rescale point being reached changes the set of PEs (every process).
+// The rescale point being reached changes the set of PEs, and removes some
+// (every process).
 bool g_changes = false;
-bool g_leaves = false;  // ... and removes this one
+bool g_removes = false;
+bool g_leaves = false;  // ... this one among them
+std::vector<char> g_keep;  // the PEs that stay, if g_removes
 bool g_renumbers = false;  // ... and gives this one another number
 bool g_joining = false;    // _ckRescaleJoining
 
@@ -137,8 +142,9 @@ void pointCheck(long *v) {
   v[8] = g_changes ? (long)qd->getCreated() : 0;
   v[9] = g_changes ? (long)qd->getProcessed() : 0;
   v[10] = g_changes && qd->active();
-  // One can have been made, or have arrived, after the step counted them.
-  v[11] = g_changes ? r.sectionsMade : 0;
+  v[11] = g_removes ? CkSectionsRefusingRemoval(g_keep) : 0;
+  if (g_leaves) v[11] += CkSectionsChanged();
+  // One can have arrived after the step counted them.
   char what[128];
   long buffered = 0;
   v[12] = g_leaves ? CkLocalElements(what, sizeof(what), &buffered) : 0;
@@ -260,6 +266,8 @@ void _ckRescalePointHandler(void *msg) {
             CkMyPe());
   // One PE per process: a PE's number is its process's.
   const int left = std::count(keep.begin(), keep.end(), 0);
+  g_removes = left > 0;
+  if (g_removes) g_keep = keep;
   g_changes = left > 0 || joining > 0;
   g_leaves = left > 0 && !keep[CmiMyNode()];
   g_renumbers = left > 0 && !g_leaves && std::count(keep.begin(), keep.begin() + CmiMyNode(), 0) > 0;
@@ -271,23 +279,29 @@ void _ckRescalePointHandler(void *msg) {
   CmiSetRescalePending(1);
   if (ConverseCleanup() == CMI_RESCALE_POSTPONED) {
     CmiSetRescalePending(0);
-    g_changes = g_leaves = g_renumbers = false;
+    g_changes = g_removes = g_leaves = g_renumbers = false;
     if (CkMyPe() == 0) finishOrder(CK_RESCALE_POSTPONED);
   }
 }
 
-// PE 0's readonlies, groups and nodegroups, in the order of a checkpoint.
-static void pupState(PUP::er &p) {
+// PE 0's readonlies, groups and nodegroups, in the order of a checkpoint, and
+// homes to compare.
+static void pupState(PUP::er &p, std::vector<int> &homes) {
   CkPupROData(p);
+  CkSingletonPupKeys(p);
+  CkPupSectionHomes(p);
   CkPupGroupData(p);
   CkPupNodeGroupData(p);
+  p | homes;
 }
 
 // PE 0, after its resets and before anything else runs: sends the state to
 // every PE that has just joined.
 static void sendState() {
+  std::vector<int> homes;  // before the sizing: a map may keep what it computes
+  CkLocationRescaleGetHomes(homes);
   PUP::sizer s(PUP::er::IS_CHECKPOINT);
-  pupState(s);
+  pupState(s, homes);
   for (int pe = CmiRescaleKeptNodes(); pe < CkNumPes(); pe++) {
     const size_t bytes = sizeof(RescaleStateMsg) + s.size();
     if (bytes > INT_MAX)
@@ -303,8 +317,11 @@ static void sendState() {
     m->syncResume = _lb_args.syncResume();
     m->size = s.size();
     PUP::toMem p(m + 1, PUP::er::IS_CHECKPOINT);
-    pupState(p);
-    CkAssert(p.size() == s.size());
+    pupState(p, homes);
+    if (p.size() != s.size())
+      CkAbort("Rescale: the readonlies and groups for a new PE took %zu bytes when sized, and %zu "
+              "when packed: a pup method gives a different size the second time\n",
+              s.size(), p.size());
     CmiSetHandler(m, _ckRescaleStateHandlerIdx);
     CmiSyncSendAndFree(pe, (int)bytes, (char *)m);
   }
@@ -331,8 +348,23 @@ static void setGroupNumbers() {
 
 // What this PE waits for, and one while it is still beginning.
 static int g_notices = 0;
+static bool g_sectionStage = false;  // PE 0: it is still to come
 
-void _ckRescaleHomesInformed() { finishOrder(CK_RESCALE_CARRIED_OUT); }
+void _ckRescaleStageDone() {
+  if (!g_sectionStage) {
+    finishOrder(CK_RESCALE_CARRIED_OUT);
+    return;
+  }
+  g_sectionStage = false;
+  LBManager *mgr = LBManager::Object();
+  CProxy_LBManager(mgr->ckGetGroupID()).RescaleSectionStage();
+}
+
+void _ckRescaleSectionStage() {
+  g_notices = 1;
+  CkSectionBuildTrees();
+  _ckRescaleHomeNotice(-1);
+}
 
 void _ckRescaleHomeNotice(int n) {
   g_notices += n;
@@ -352,8 +384,10 @@ void _ckRescaleStateHandler(void *msg) {
   _lb_args.syncResume() = m->syncResume != 0;
   _inrestart = g_joining = true;
   PUP::fromMem p(m + 1, PUP::er::IS_CHECKPOINT);
-  pupState(p);
+  std::vector<int> homes;
+  pupState(p, homes);
   CkAssert(p.size() == m->size);
+  CkLocationRescaleCheckHomes(homes);
   _inrestart = g_joining = false;
   if (CkSyncBarrier::object() != nullptr) CkSyncBarrier::object()->setEpoch(m->barrierEpoch);
 #if CMK_LBDB_ON
@@ -367,7 +401,7 @@ void _ckRescaleStateHandler(void *msg) {
 }
 
 void CkRescaleResume() {
-  g_changes = g_leaves = g_renumbers = false;
+  g_changes = g_removes = g_leaves = g_renumbers = false;
   const bool joined = CmiRescaleFirstPass() == CmiRescalePass();
   if (CmiRescaleMembershipChanged()) {
     if (g_startNode < 0 && !joined) {
@@ -395,9 +429,12 @@ void CkRescaleResume() {
     return;
   }
   CkReductionRescaleReset();
+  CkSectionRescaleReset(g_oldCount);
+  CkSingletonRescale(g_oldCount);
+  g_sectionStage = CmiRescaleKeptNodes() < g_oldCount;
   g_notices = 1;
   CkLocationRescaleReset();
   if (CkMyPe() == 0 && CmiRescaleKeptNodes() < CkNumPes()) sendState();
-  // PE 0 goes on (_ckRescaleHomesInformed) when every PE has got here and has its answers.
+  // PE 0 goes on (_ckRescaleStageDone) when every PE has got here and has its answers.
   _ckRescaleHomeNotice(-1);
 }

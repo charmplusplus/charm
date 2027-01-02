@@ -4,6 +4,7 @@ rescale.ckpt
 lbrescale
 lbrescale.out
 shrink
+shrink_other
 shrink_traced
 shrink_traced.*
 shrink.out

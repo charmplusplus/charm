@@ -200,7 +200,8 @@ public:
   virtual void pup(PUP::er& p);
 
   // The number of PEs changed: recompute what depends on it, the same on every
-  // PE. Called once per array, so more than once for a map that arrays share.
+  // PE. Called once for each map on every PE that stays, used by an array or not.
+  // It recomputes the map's own data, and creates no group or array.
   // CkLocMgr wraps the answers of a map that does not.
   virtual void rescaleReset() {}
 
@@ -779,6 +780,8 @@ public:
   // After a rescale point: forgets what this PE recorded as a home and tells every
   // local element's home, under the current PE count, where it is.
   void rescaleReset();
+  // next null: appends the homes of some indices. Else compares them with homes[*next...].
+  void rescaleHomes(std::vector<int>& homes, size_t* next);
 
   CkGroupID getLocationCache() const { return cacheID; }
 
@@ -1116,5 +1119,9 @@ inline CmiUInt8 CkLocCache::key(const CmiUInt8 id) const
 /// elements that are here, and every location manager resets (rescaleReset). See
 /// doc/internals/rescale.md, "Location managers".
 void CkLocationRescaleReset();
+/// Homes of some indices of each array: collected on PE 0, and compared on a PE that
+/// joins with the homes that its own array maps give.
+void CkLocationRescaleGetHomes(std::vector<int>& homes);
+void CkLocationRescaleCheckHomes(std::vector<int>& homes);
 
 #endif /*def(thisHeader)*/

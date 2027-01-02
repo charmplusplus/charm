@@ -1843,6 +1843,11 @@ CkReduction::CkReduction() {} //Dummy private constructor
 CkReduction::reducerType CkReduction::addReducer(reducerFn fn, bool streamable, const char* name)
 {
   CkAssert(CmiMyRank() == 0);
+  if (_registerIsDone())  // counts as a late registration
+  {
+    _registerLateBegin();
+    _registerLateEnd();
+  }
   reducerType index = (reducerType)reducerTable().size();
   reducerTable().emplace_back(fn, streamable, name);
   return index;
@@ -2002,6 +2007,13 @@ std::vector<CkReduction::reducerStruct>& CkReduction::reducerTable()
 {
   static std::vector<CkReduction::reducerStruct> table = initReducerTable();
   return table;
+}
+
+std::vector<const char*> CkReduction::reducerNames()
+{
+  std::vector<const char*> names;
+  for (const reducerStruct& r : reducerTable()) names.push_back(r.name);
+  return names;
 }
 
 /********** Code added by Sayantan *********************/

@@ -63,8 +63,8 @@ and flags, and contiguous from `ClassRec::relayFirst`; its `EpRec::relayTo`
 names the main chare entry it stands for. A `TARGET` callback to a main chare
 is sent to the relay entry on `CkDynMgr` of the main chare's PE (see
 Callbacks and futures), because the main chare's `CkChareID` holds an object
-pointer (`thishandle.objPtr` is the object itself for main chares, which are
-not in `chare_objs`) and a process restarted from a checkpoint allocates the
+pointer (`thishandle.objPtr` is the object itself for main chares, which have no
+object id) and a process restarted from a checkpoint allocates the
 main chare elsewhere.
 
 `ckFlagsOf` maps the entry attributes to Charm++ entry flags, for the
@@ -131,7 +131,7 @@ What sizes itself by the entry or chare count, and how a late class fares:
 | `_debugEntryTable` (debug-charm.C, `CMK_CHARMDEBUG` only) | `CpdFinishInitialization`, before `_registerDone` | a breakpoint on a late entry indexes past the table |
 | readonlies (`_readonlyTable`) | broadcast once at start-up | a readonly registered late is never broadcast; CkDyn registers `ckdyn_ro` in `CkDynInit`, before start |
 | `_mainTable` | main chares are created at start-up | a `MAINCHARE` class registered late is never constructed |
-| checkpoint restart | the restarting run registers classes at start-up | a checkpoint holding objects of a late class restarts only if the restarted program registers the same classes, in the same order, at start-up |
+| checkpoint restart, rescale | the restarting run, or the process that joins, registers classes at start-up | a checkpoint written after a late registration is refused: the build identity's registration hash (ckcheckpoint.C, `pupBuildIdentity`) differs. A rescale request that adds PEs after one is refused at the request (`LBManager::rescaleRefusal`, P84) |
 
 The `ADAPT_SCHED_MEM` table of memory-critical entries (init.C) is built at
 start-up too, but CkDyn never sets `CK_EP_MEMCRITICAL`.
@@ -181,7 +181,7 @@ always taken from `g_hooks`.
 | `reduce(global, reducer_id, views, n, builder)` | `ckdynForeignReduce` | combining contributions to the foreign reducer |
 | `future(global, pe, id, view)` | `CkDynMgr::deposit` | a value for a binding future arrives |
 | `section_joined(bd, handle, sid)` | `sectionJoin` | a member received its section's creation multicast; optional (NULL: not called) |
-| `map_proc_num(bd, handle, aid, ndims, index)` | `ArrayMapDyn::procNum` | the array manager asks where an index lives |
+| `map_proc_num(bd, handle, aid, ndims, index)` | `ArrayMapDyn::procNum` | the array manager asks where an index lives; compute the answer from the current number of PEs at each call, because there is no hook for `rescaleReset()`; it can be asked for any index within the bounds, also one without an element |
 | `resume_from_sync(bd, handle)` | `ArrayElemDyn::ResumeFromSync` | after a load balancing step, only for elements created with `CKDYN_MSG_USESATSYNC` |
 | `error(global, what)` | `bindingError` | before CkDyn aborts on the binding's behalf |
 
@@ -194,7 +194,7 @@ index for arrays. CkDyn converts array indices to and from `CkArrayIndex`
 (`mkIndex`, `fillIndex`), which stores four to six dimensions as shorts;
 `mkIndex` aborts on a component outside 16 bits in that case. A `MAINCHARE`
 target is resolved through `_mainTable[...]->getObj()` (`localChare`),
-because main chares are not in `chare_objs`.
+because main chares have no object id.
 
 All hooks run on the PE that owns the object, inside the scheduler, except
 `reduce`, which runs inside the reduction manager on whichever PE combines.
@@ -417,9 +417,10 @@ the constructor ep into the header and call `CkCreateChare`,
 `CkDynCreateArray` sets `ArrayEltInitMsg` and builds `CkArrayOptions` from
 `CkDynArrayOpts` (dimensions, map, `bindTo`, anytime migration, static
 insertion); it aborts when the dimension count differs from the class's.
-`CkDynCreateChare` returns in `*out` the id `CkCreateChare` fills in, a
-virtual chare id (negative PE) that is usable for sends and callbacks at
-once; `construct` receives the real id. `CkDynArrayInsert` takes the
+`CkDynCreateChare` returns in `*out` the handle `CkCreateChare` fills in: the
+chare's id with a negative PE, because the chare is not placed yet, usable for
+sends and callbacks at once; `construct` receives the chare's own handle, the
+same id with its PE. `CkDynArrayInsert` takes the
 constructor ep from the message header, so the binding must have finished the
 message with the class's `first_ep`; it aborts unless that ep is the
 constructor of an array class, or when that class differs from the array's.
@@ -717,7 +718,7 @@ combine with remote parts learns only later). Generation 0 is never valid.
 `reserved` holds `CkDynMgr::restarts`, the number of restarts from a
 checkpoint (modulo 256): `CkDynMgr::pup` writes it, and unpacking it on a
 restart adds one; a PE that joins a running job takes PE 0's number as it is.
-A request that removes or adds PEs is refused once a section has been made
+A request that removes PEs is refused once a section has been made
 ([rescale.md](rescale.md), "Refusals"). The section table is not checkpointed,
 so after a restart `newSection` hands out index 0, generation 1 again, and an
 id held in restored object state would otherwise name the new section.

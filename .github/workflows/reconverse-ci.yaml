@@ -172,11 +172,14 @@ env:
   # the nodes but the sender's, to a subset with the sender's node last, to
   # every node twice, to no node and to an [immediate] entry; each node gets
   # the payload once per listing (2 and 3 processes reach other nodes).
+  # ckloop: CkLoop loops and reductions with several callers at once, with and
+  # without sync, under each notification schedule.
   TEST_DIRS: >-
     tests/charm++/megatest
     tests/charm++/simplearrayhello
     tests/charm++/cxx_standard
     tests/charm++/ckdyn
+    tests/charm++/ckloop
     tests/charm++/anytime_migration
     tests/charm++/sdag
     tests/charm++/amr_1d_simple
@@ -197,6 +200,8 @@ env:
     tests/charm++/io_post_tag
     tests/charm++/io_serveread
     tests/charm++/groupdep_creator
+    tests/charm++/singleton_ids
+    tests/charm++/create_in_init
     tests/charm++/objid_boundrecreate
     tests/charm++/anytime_bcastred
     tests/charm++/objloads
@@ -277,6 +282,7 @@ env:
     tests/charm++/simplearrayhello
     tests/charm++/cxx_standard
     tests/charm++/ckdyn
+    tests/charm++/ckloop
     tests/charm++/anytime_migration
     tests/charm++/amr_1d_simple
     tests/charm++/objid_insert
@@ -605,7 +611,8 @@ jobs:
         run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         id: build
-        run: ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand -j4 -g
+        # --enable-replay: rescale tests that a recorded run refuses a request
+        run: ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand --enable-replay -j4 -g
       - name: build tests
         run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
       - name: test (single process)
@@ -768,6 +775,15 @@ jobs:
       - name: test (2 processes, lcrun)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_PROCS=2 .github/ci/run-tests.sh test 2p
+      # Ranks that resume on another PE, in optimized code: only there does the
+      # compiler keep a thread-local's address across a suspend. The top-level
+      # bin, lib and include then point to this build.
+      - name: production build of AMPI, ranks that change PE
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.ampi != 'false' }}
+        run: |
+          ./build AMPI reconverse-linux-arm8 --with-production --suffix=prod -j4
+          timeout 300 make -C tests/ampi/chkpt test
+          timeout 300 make -C tests/ampi/async_migrate test
       - name: keep the results
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -1022,8 +1038,9 @@ jobs:
           submodules: true
       - name: install dependencies
         run: .github/ci/apt-install.sh cmake libfabric-dev
-      - name: build (error checking on)
-        run: ./build charm++ reconverse-linux-x86_64 -j4 -g --enable-error-checking
+      # --enable-task-queue: no other job builds with it; the ckloop step uses it.
+      - name: build (error checking and the task queue on)
+        run: ./build charm++ reconverse-linux-x86_64 -j4 -g --enable-error-checking --enable-task-queue
       - name: build stress tests
         run: |
           set -e
@@ -1031,6 +1048,9 @@ jobs:
           make -C tests/charm++/anytime_bcastred CHARMC=$B/bin/charmc
           make -C tests/charm++/qd CHARMC=$B/bin/charmc
           make -C tests/charm++/megatest CHARMC=$B/bin/charmc
+          make -C tests/charm++/ckloop CHARMC=$B/bin/charmc
+      - name: ckloop with the task queue
+        run: timeout 300 tests/charm++/ckloop/ckloop_test -taskqueue +pe 4
       # Heavy migration config (-m 1 -c 8): every step migrates 8 of the 8
       # elements; -u repeats it on an unbounded array (hashed element ids,
       # whose home is rank 0 of a process chosen by the index hash). Exercises the #3939 class (obligation-free PEs vs reduction

@@ -15,7 +15,9 @@ void init_hello(int argc, char** argv) {
     array_size = atoi(argv[1]);
   }
 
-  CkAssert(array_size >= CkNumPes() && "This program requires at least as many array elements as the number of PEs.");
+  if (array_size <= 0)
+    CkAbort("hello_user: argv[1] is \"%s\": an option Charm++ consumed is still in main's argv\n",
+            argv[1] ? argv[1] : "(none)");
 
   helloProxy = CProxy_Hello::ckNew(array_size);
 }
@@ -65,8 +67,9 @@ int main(int argc, char** argv) {
   CharmBeginInit(argc, argv);
 
   // Initialize readonlies and create any initial groups/nodegroups from PE 0.
+  // argv has lost the runtime's options, but argc still counts them.
   if (CkMyPe() == 0) {
-    init_hello(argc, argv);
+    init_hello(CmiGetArgc(argv), argv);
   }
 
   // Tell the runtime to finish initialization, which sends out readonlies and

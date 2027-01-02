@@ -1,0 +1,21 @@
+mainmodule ckloop_test {
+  readonly CProxy_Main mainProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void start();
+    entry void destroyed();
+    entry [reductiontarget] void withoutHelpers();
+    entry [reductiontarget] void next();
+    entry [reductiontarget] void finished(int errors);
+  };
+
+  group Caller {
+    entry Caller(int needTaskQueue);
+    entry void setPolicy(int sched);
+    entry void run(LoopCase c);
+    entry void destroyHelpers();
+    entry void helperGone();
+    entry void checkDestroyed();
+  };
+};

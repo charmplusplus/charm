@@ -179,8 +179,8 @@ CkReductionMsg *allMeasuresReduction(int nMsg,CkReductionMsg **msgs){
 }
 
 
-/// Registers the control point framework's reduction handlers at startup on each PE
-/*initproc*/ void registerCPReductions(void) {
+/// Registers the control point framework's reduction handlers at startup on each process
+/*initnode*/ void registerCPReductions(void) {
   idleTimeReductionType=CkReduction::addReducer(idleTimeReduction, false, "idleTimeReduction");
   allMeasuresReductionType=CkReduction::addReducer(allMeasuresReduction, false, "allMeasuresReduction");
 }
@@ -569,6 +569,7 @@ void controlPointManager::setFrameworkAdvancePhase(bool _frameworkShouldAdvanceP
 	    CkPrintf("USER EVENT: %s\n", userEventString);
 	    
 	    traceRegisterUserEvent(userEventString, userEventCounter); 
+	    delete [] userEventString;
 	    traceUserBracketEvent(userEventCounter, beginTime, CmiWallTimer());
 	    userEventCounter++;
 	    

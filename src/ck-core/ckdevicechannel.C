@@ -42,10 +42,12 @@ static bool deviceChannelDebug() {
   return on;
 }
 
-// The element whose entry method is running, or NULL (a group, the main
-// chare, a Converse handler).
+// The element whose entry method is running, or that the runtime is calling
+// under a CkPersistentScope (its ckJustMigrated, ResumeFromSync,
+// ckAboutToMigrate, ckJustRestored, its pup at a migration, its deletion), or
+// NULL (a group, the main chare, a Converse handler).
 static CkLocRec* chanActiveRec() {
-  Chare* obj = CkActiveObj();
+  Chare* obj = CkPostCurrentObject();
   return (obj && obj->ckInitialized) ? obj->getCkLocRec() : NULL;
 }
 
@@ -1411,6 +1413,7 @@ CkChannel::CkChannel()
     resolved(false), resolving(false), send_seq(0), credits(0), uncredited(0), pull_mode(false), tier(0),
     closed_epoch(0), in_flight(0), staged_outstanding(0), acct_seq(0), occupant_credit_due(false),
     close_ack_due(false), close_ack_pe(-1), my_token(0), sender_rec(NULL), holder_elem(0), holder_known(false),
+    unanswered(0), request_held(false),
     destroying(false), destroyed(false), destroy_hold(false), self_owned(false), closing_held(false),
     destroy_cb(CkCallback::ignore), closing_t0(0.0), resolve_t0(0.0), src_ep_last(0) {
   pending.valid = false;
@@ -1483,6 +1486,7 @@ void CkChannel::takeOver(const CkChannel& c) {
   o.pending.valid = false;
   o.done_cbs.clear(); o.direct_issued.clear(); o.dones_seen.clear();
   o.close_ack_due = false; o.sender_rec = NULL; o.holder_known = false;
+  o.unanswered = 0; o.request_held = false;   // the request hold, if any, is this copy's now
   o.busy = false; o.have_last = false; o.waiting.clear(); o.pulls.clear(); o.pulling = false;
   o.closing_rec = NULL; o.closing_gen = 0; o.closing_sent = false;
 }
@@ -1513,14 +1517,25 @@ CkChannel::CkChannel(const CkChannel& o)
     staged_outstanding(o.staged_outstanding), acct_seq(o.acct_seq), occupant_credit_due(o.occupant_credit_due),
     direct_issued(o.direct_issued), dones_seen(o.dones_seen), close_ack_due(o.close_ack_due),
     close_ack_pe(o.close_ack_pe), my_token(o.my_token), sender_rec(o.sender_rec), holder_elem(o.holder_elem),
-    holder_mgr(o.holder_mgr), holder_known(o.holder_known), destroying(o.destroying), destroyed(o.destroyed),
-    destroy_hold(o.destroy_hold), self_owned(false), closing_held(o.closing_held), destroy_cb(o.destroy_cb),
+    holder_mgr(o.holder_mgr), holder_known(o.holder_known), unanswered(o.unanswered), request_held(o.request_held),
+    destroying(o.destroying), destroyed(o.destroyed), destroy_hold(o.destroy_hold), self_owned(false), closing_held(o.closing_held), destroy_cb(o.destroy_cb),
     closing_t0(o.closing_t0), resolve_t0(o.resolve_t0), pending(o.pending), src_ep_last(o.src_ep_last) {
   takeOver(o);
 }
 
 CkChannel& CkChannel::operator=(const CkChannel& o) {
   if (this == &o) return *this;
+  // A channel is sent to its sender once: the same channel assigned again over
+  // a copy that has put would restart the copy's put numbering while the
+  // receiver goes on counting from the last put it took, and over a copy with a
+  // lookup out the receiver could handle that lookup last and take the gone
+  // copy for its sender.
+  if (!is_owner && channel_id != 0 && o.channel_id == channel_id && (o.send_seq < send_seq || unanswered > 0))
+    CkAbort("CkChannel: channel %llx was assigned again over a sender's copy that has made %llu put(s)%s. Send a "
+            "channel to its sender once: after either end migrates, the sender looks the receiver up again by itself "
+            "(manual, \"GPU Channels\", Ownership)\n",
+            (unsigned long long)channel_id, (unsigned long long)send_seq,
+            unanswered > 0 ? " and has its lookup of the receiver unanswered" : "");
   retire();   // what this object held goes first, as its destructor would release it
   dst = o.dst; arrived = o.arrived; control = o.control; channel_id = o.channel_id; generation = o.generation;
   cap = o.cap; is_owner = o.is_owner; owner_id = o.owner_id; owner_known = o.owner_known; owner_mgr = o.owner_mgr;
@@ -1542,6 +1557,7 @@ CkChannel& CkChannel::operator=(const CkChannel& o) {
   dones_seen = o.dones_seen; close_ack_due = o.close_ack_due; close_ack_pe = o.close_ack_pe;
   my_token = o.my_token; sender_rec = o.sender_rec;
   holder_elem = o.holder_elem; holder_mgr = o.holder_mgr; holder_known = o.holder_known;
+  unanswered = o.unanswered; request_held = o.request_held;
   destroying = o.destroying; destroyed = o.destroyed; destroy_hold = o.destroy_hold; closing_held = o.closing_held;
   destroy_cb = o.destroy_cb; closing_t0 = o.closing_t0; resolve_t0 = o.resolve_t0;
   pending = o.pending; src_ep_last = o.src_ep_last;
@@ -1569,8 +1585,19 @@ void CkChannel::retire() {
   // On another PE the bound PE's table entry would stay, pointing here. Not
   // checked once the exit sequence has begun.
   if (!channel_exiting) chanCheckSenderPe(my_token, channel_id, "assignment or destruction");
+  // A sender's copy ends only when its puts are done: a put's migration hold
+  // is released through this copy's token, which ends here. A lookup still out
+  // is not: its hold ends here, and its answer finds no copy and is dropped.
+  if (!is_owner && !channel_exiting && (in_flight > 0 || pending.valid))
+    CkAbort("CkChannel: a sender's copy of channel %llx was assigned over or destroyed with %d put(s) not done%s. "
+            "Keep the copy until every put's done callback has run; put through a copy you keep (peer = ch;), not "
+            "through an entry method's parameter (manual, \"GPU Channels\", Ownership)\n",
+            (unsigned long long)channel_id, in_flight + (pending.valid ? 1 : 0),
+            pending.valid ? ", one of them queued" : "");
   if (shm_waiting) { deviceChannelShmUnlist(this); shm_waiting = false; }
   if (is_owner) retireCreditSlot();
+  if (request_held && !channel_exiting) releaseRequestHold();
+  unanswered = 0;
   if (my_token != 0) {
     DeviceChannelTable* tab = CkpvAccess(device_channel_senders);
     auto it = tab->find(my_token);
@@ -1712,7 +1739,8 @@ void CkChannel::startDestroy(const CkCallback& cb, bool hold) {
   for (const Queued& q : pulls) dropAnnounce(q.ev);
   pulls.clear();
   // A closing already out (a migration's) is acknowledged first; the sender is
-  // then detached, and learns of the destroy at its next attach.
+  // then detached, and learns of the destroy at its next attach (if this
+  // element still exists: a request to a deleted one is never answered).
   if (sender_known && !sender_closed && !closing_sent) sendClosing(NULL);
   destroyCheck();
 }
@@ -1848,9 +1876,11 @@ const CkChannelEvent* CkChannel::event(CkDataMsg* m) {
 // One sender per channel. A resolve from another element while the current
 // sender's resolution is open would take the credits and the closings from
 // it, and both would write the buffer: refused. A resolve from the same
-// element (its copy moved, or it holds a second copy) replaces the resolution,
-// and so does any resolve once the current one is closed. An element is
-// (location manager, id); a sender outside an array element is not checked.
+// element (its copy migrated with it) replaces the resolution, and so does any
+// resolve once the current one is closed. A second copy in the same element
+// breaks the manual's "send a channel to its sender once" and is not detected
+// here. An element is (location manager, id); a sender outside an array
+// element is not checked.
 void CkChannel::checkOneSender(int pe, int mgr, CmiUInt8 elem) const {
   if (!sender_known || sender_closed || mgr == 0 || sender_mgr == 0) return;
   if (mgr == sender_mgr && elem == sender_elem) return;
@@ -1901,15 +1931,14 @@ void CkChannel::replyResolve(int pe, uint64_t token, int mgr, CmiUInt8 elem) {
   m->epoch = epoch;
   m->free = busy ? 0 : 1;
   // The last of the sender's puts to have entered the buffer: taken_seq once
-  // event() took it; before that, an announced put read (pull_ev; onPulled set
-  // busy and sent its DONE) or a direct put that landed before the pack and
-  // came with the pup (landed_seq, from the close ack). The sender counts only
-  // puts after this one as still on their way.
+  // event() took it; before that, landed_seq, the put that holds the buffer
+  // untaken (read by onPulled, or named by a closing ack), zero bytes
+  // included. The sender counts only puts after this one as still on their way.
   m->taken_seq = taken_seq;
-  if (busy && !have_last) {
-    if (landed_unseen > 0 && landed_unseen != SIZE_MAX) { if (landed_seq > m->taken_seq) m->taken_seq = landed_seq; }
-    else if (pull_ev.seq > m->taken_seq) m->taken_seq = pull_ev.seq;
-  }
+  if (busy && !have_last && landed_seq <= taken_seq)
+    CkAbort("CkChannel %llx: the buffer is held by a put not yet taken, but its sequence number %llu is not after the last taken, %llu\n",
+            (unsigned long long)channel_id, (unsigned long long)landed_seq, (unsigned long long)taken_seq);
+  if (busy && !have_last && landed_seq > m->taken_seq) m->taken_seq = landed_seq;
   m->desc_bytes = (int)n;
   m->dst_pe = pe;
   m->src_pe = CkMyPe();
@@ -2112,7 +2141,7 @@ void CkChannel::describeStall(const char* role) const {
   const bool sender_stuck = pending.valid || resolving || in_flight > 0 || close_ack_due || staged_outstanding > 0;
   const bool owner_stuck = is_owner && (!waiting.empty() || closing_sent || !pulls.empty() || destroying);
   if (!sender_stuck && !owner_stuck) return;
-  if (device_channel_watch_tally && !is_owner && pending.valid && resolved && credits == 0 && in_flight == 0) {
+  if (device_channel_watch_tally && !is_owner && pending.valid && resolved && credits <= 0 && in_flight == 0) {
     // Waiting for a credit that is not coming: ask the owner what it thinks.
     auto* m = deviceChannelMsg<DeviceChannelProbe>(device_channel_probe_handler);
     m->channel = channel_id; m->token = my_token; m->epoch = epoch; m->seq = send_seq; m->pe = CkMyPe();
@@ -2191,9 +2220,9 @@ CkDeviceStatus CkChannel::put(const void* src, size_t bytes, hapiStream_t stream
   // done, queued or not: the element does not migrate with a put of its
   // buffers in flight or waiting.
   if (sender_rec) sender_rec->noteMigrationHold(CkMigrationHoldKind::DeviceChannel);
-  // The balancers' communication edge, recorded here while the sending element
-  // is the running object: a put issued later from a credit or resolve handler
-  // would be charged to whatever object runs then.
+  // The balancers' communication edge, recorded at the put, not when a credit or
+  // resolve handler issues it later. LBDatabase::Send takes the source from the
+  // running object, so a put in ckJustMigrated or ResumeFromSync is charged to the PE.
   deviceChannelRecordSend(sender_rec, bytes, dst.pe, owner_known, owner_mgr, owner_id);
   if (deviceChannelDebug())
     CmiPrintf("[CHAN-PUT %d] channel %llx token %llx: put tag %llu: resolved %d resolving %d closed_epoch %llu credits %d staged %d pending %d\n",
@@ -2265,6 +2294,26 @@ void CkChannel::attach() {
   requestResolve();
 }
 
+// The sending element's record on this PE, found by id (some requests are
+// sent from a Converse handler), or NULL.
+CkLocRec* CkChannel::holderRecord() const {
+  CkLocMgr* mgr = holder_known ? (CkLocMgr*)CkLocalBranch(holder_mgr) : NULL;
+  return mgr ? mgr->localRecord(holder_elem) : NULL;
+}
+
+// An answer to one of this copy's resolve requests: a resolution (used or
+// stale) or the news of a destroy. The request hold ends with the last one.
+void CkChannel::noteAnswered() {
+  if (unanswered > 0) unanswered--;
+  if (unanswered == 0 && request_held) releaseRequestHold();
+}
+
+void CkChannel::releaseRequestHold() {
+  request_held = false;
+  CkLocRec* rec = holderRecord();
+  if (rec) rec->noteMigrationRelease();
+}
+
 CkDeviceStatus CkPut(CkChannel& ch, const void* src, size_t bytes, const CkPutOpts& opts) {
   return ch.put(src, bytes, static_cast<hapiStream_t>(opts.stream_), opts.done_, opts.tag_);
 }
@@ -2280,6 +2329,21 @@ void CkChannel::requestResolve() {
     deviceChannelMarkHeld();
   }
   resolving = true;
+  unanswered++;
+  // The sending element stays on this PE until every request of this copy is
+  // answered: the answer goes to this PE and token, and an element that left
+  // with one unanswered could have the receiver handle it after the request
+  // of its copy at the new PE, and take the copy that left for the current
+  // sender. A put's own hold does not cover this: a staged put's ends at the
+  // receiver's DONE, which can come before the answer. Taken before the
+  // request, which may be answered at once.
+  if (!request_held) {
+    CkLocRec* rec = holderRecord();
+    if (rec) {
+      rec->noteMigrationHold(CkMigrationHoldKind::DeviceChannel);
+      request_held = true;
+    }
+  }
   resolve_t0 = CkWallTimer();
   note(3, send_seq, epoch, dst.pe, -1, credits);
   CkChannelEvent ev;
@@ -2311,6 +2375,7 @@ void CkChannel::onResolved(const CkDeviceChannelEndpoint& ep, uint64_t gen_, int
                                  bool free, uint64_t epoch_, int credit_pe, int credit_slot_,
                                  uint64_t taken_seq_) {
   deviceChannelProgress();
+  noteAnswered();
   // Messages between two PEs are not ordered: the closing of this resolution
   // may have come (and been acked) before the resolution itself. An endpoint
   // already closed is never used; the request made at the closing (or the next
@@ -2402,7 +2467,7 @@ void CkChannel::onResolved(const CkDeviceChannelEndpoint& ep, uint64_t gen_, int
   // into it does not.
   tier = dst.mode();
   pull_mode = (tier == 2);
-  if (pending.valid && staged_outstanding == 0 && (pull_mode || credits > 0)) {
+  if (pending.valid && (pull_mode || credits > 0)) {
     Pending p = pending;
     pending.valid = false;
     if (!pull_mode) { credits--; uncredited++; }
@@ -2444,6 +2509,7 @@ void CkChannel::onClosing(uint64_t gen_, int owner_pe, uint64_t epoch_, int flag
   if (flags & CHAN_CLOSING_NOACK) {
     // The answer to an attach made after the destroy: nothing of this copy
     // reaches the buffer.
+    noteAnswered();
     resolved = false;
     resolving = false;
     credit_shm_slot = -1; credit_shm_pe = -1;
@@ -2752,23 +2818,7 @@ void CkChannel::issueStaged(const void* src, size_t bytes, hapiStream_t stream,
     (*CkpvAccess(device_channel_senders))[my_token] = this;
     deviceChannelMarkHeld();
   }
-  void* stage = nullptr;
-  if (bytes > 0) {
-    stage = CkDeviceMalloc(bytes);
-    if (stage == nullptr) {
-      // No device memory for the copy: wait for the new home. The queued put
-      // is issued directly once resolved and credited, and only behind the
-      // staged ones (onStagedDone).
-      if (pending.valid) {
-        CkAbort("CkChannel::put: a put is already queued on channel %llx while its receiver migrates, "
-                "and there is no device memory (%zu bytes) to stage another\n", (unsigned long long)channel_id, bytes);
-      }
-      pending.src = src; pending.bytes = bytes; pending.stream = stream; pending.done = src_done; pending.tag = tag;
-      pending.valid = true;
-      if (!resolved && !resolving) requestResolve();
-      return;
-    }
-  }
+  void* stage = bytes > 0 ? CkDeviceMalloc(bytes) : nullptr;   // aborts when the device has no memory
   const uint64_t seq = ++send_seq;   // in the one sequence with direct puts: the receiver reads in order
   CkDeviceChannelEndpoint sep;
   if (bytes > 0) {
@@ -2825,15 +2875,8 @@ void CkChannel::onStagedDone(uint64_t seq) {
   // free flag.
   if (!resolved) dones_seen.push_back(seq);
   else if (seq > acct_seq) credits--;
-  if (staged_outstanding == 0 && pending.valid && resolved && credits > 0) {
-    Pending p = pending;
-    pending.valid = false;
-    credits--;
-    uncredited++;
-    issue(p.src, p.bytes, p.stream, p.done, p.tag);
-  } else if (staged_outstanding == 0 && pending.valid) {
-    awaitShmCredit();   // the queued put now waits for a credit that may come through shared memory
-  }
+  // No put is queued behind staged ones: put() stages while any is outstanding.
+  CkAssert(!pending.valid);
 }
 
 // A credit under the current resolution frees one put: the one held at the
@@ -2892,8 +2935,10 @@ void CkChannel::onCredit(uint64_t seq, uint64_t epoch_) {
   credits++;
   if (uncredited > 0) uncredited--;
   creditedPut(seq);
-  if (staged_outstanding > 0) return;   // the queued put follows the staged ones (onStagedDone)
-  if (!pending.valid) return;
+  // As in pollShmCredit and onResolved: a credit can arrive
+  // after a later put's DONE has already debited the count (the two control
+  // messages are not ordered), and the buffer then still holds that put.
+  if (!pending.valid || credits <= 0) return;
   Pending p = pending;
   pending.valid = false;
   credits--;
@@ -2932,6 +2977,14 @@ void CkChannel::pup(PUP::er& p) {
   p|landed_seq;
   p|last_put_bytes;
   p|last_direct_seq;
+  // Direct puts not credited back travel too. A put's bytes are in the
+  // receiver's buffer before its note is taken, and the reply to the new
+  // home's resolve reports the buffer as of the receiver's last take, so
+  // onResolved counts each of these puts after that take against the credit.
+  int nd = (int)direct_issued.size();
+  p|nd;
+  if (p.isUnpacking()) direct_issued.resize(nd);
+  for (int i = 0; i < nd; i++) p|direct_issued[i];
   // Announced puts not yet read travel with the element; the sources stay
   // valid until DONE, which the new home sends after reading them.
   int np = (int)pulls.size();
@@ -2964,7 +3017,11 @@ void CkChannel::pup(PUP::er& p) {
     closed_epoch = 0;   // a new token: nothing stale can reach this copy
     in_flight = 0;
     staged_outstanding = 0;   // a holder does not move with a staged put unread (it holds the element)
-    acct_seq = 0; occupant_credit_due = false; direct_issued.clear(); dones_seen.clear();
+    acct_seq = 0; occupant_credit_due = false;
+    // The DONEs seen while unresolved pair with a reply to the old token, which
+    // is dropped; the reply to this copy's new resolve comes after those reads,
+    // and its taken_seq (landed_seq for a read not yet taken) includes them.
+    dones_seen.clear();
     close_ack_due = false;
     close_ack_pe = -1;
     my_token = 0;
@@ -2974,6 +3031,7 @@ void CkChannel::pup(PUP::er& p) {
     sender_rec = NULL;
     holder_elem = 0;
     holder_known = false;
+    unanswered = 0; request_held = false;
     pending.valid = false;
     src_ep = CkDeviceChannelEndpoint();
     src_ep_last = 0;
@@ -2982,6 +3040,8 @@ void CkChannel::pup(PUP::er& p) {
     destroying = false; destroy_hold = false; self_owned = false; closing_held = false;
     destroy_cb = CkCallback(CkCallback::ignore);
     closing_t0 = 0.0; resolve_t0 = 0.0;
+    // A restart: the channel is exchanged again, possibly under the same id (operator='s check).
+    if (p.isCheckpoint()) send_seq = 0;
   }
 }
 

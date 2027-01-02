@@ -249,6 +249,9 @@ public:
 	// counts). Called wherever a reducer is chosen for a batch of messages.
 	static void checkSameReducer(int n, CkReductionMsg *const *msgs);
 
+	// The registered reducers' names, by reducerType (checkpoint build identity).
+	static std::vector<const char*> reducerNames();
+
 private:
 	friend class CkReductionMgr;
  	friend class CkNodeReductionMgr;
@@ -826,7 +829,6 @@ public:
 struct CkReductionCounts {
   long sent = 0, handled = 0;
   long sectionContributed = 0, sectionReduced = 0;
-  long sectionsMade = 0;  // section records made here; none is ever destroyed
 };
 CkpvExtern(CkReductionCounts, _ckReductionCounts);
 // The reduction managers on this PE (groups, arrays, nodegroups) with a round

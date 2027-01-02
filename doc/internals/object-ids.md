@@ -40,9 +40,14 @@ with `CkNumNodes()`; a *PE* is a worker thread, counted by `CkNumPes()`.
          |   HOME KEY (H bits)   |        UNIQUE NUMBER (49 - H bits)           |
          +-----------------------+----------------------------------------------+
 
-**Tag.** Three bits name the layout: `000` standard, `001` wide. The other six
-values are reserved; they were set aside in the original header for a handle
-that could name other kinds of objects, and nothing writes or reads them.
+    Singleton chare (section 8):
+    bit   63 62 61 | 60                      33 | 32            0
+         +---------+----------------------------+----------------+
+         |  0 1 0  |   HOME KEY (28)            |  SERIAL (33)   |
+         +---------+----------------------------+----------------+
+
+**Tag.** Three bits name the layout: `000` standard, `001` wide, `010` a
+singleton chare. The other five values are reserved.
 
 **Collection.** The number of the chare array. PE 0 assigns it in
 `CkCreateArray` from a counter, densely and never reused: standard numbers run
@@ -238,9 +243,15 @@ The order of the `managers` map differs between the writing PE and the
 restoring PE when bound arrays were created from several PEs at once, and
 restoring on fewer PEs reads one PE's records in another's order. Only builds
 before 9.0.0-beta1 wrote records without the -2 marker (one chare type per
-manager, in map order), and the restart refuses such a checkpoint at the layout
-record ("OBJ3", `ck::objid::pupLayout`, read from RO.dat by `CkRestartMain`
-before any group or array data); a record without the marker aborts.
+manager, in map order), and the restart refuses such a checkpoint at the build
+identity that starts RO.dat and every `CkPupROData` (`pupBuildIdentity` in
+ckcheckpoint.C): the marker "OBJ4", `CmiCommitID`, the build options that change
+the layout (the id field widths among them) and an FNV-1a hash of the entry,
+chare, message, readonly and reducer tables. A file that does not start with the
+marker, and one whose commit, options or hash differ, aborts before anything
+else is read (`+checkpoint_test_other_build` changes the hash, for the test).
+The layout record (`ck::objid::pupLayout`) follows the readonlies, before any
+group or array data.
 In-memory checkpoints, including the on-disk copy kept by
 `CkDiskCheckPTInfo`, use the same code and so the same layout; the out-of-core
 swap file pups each element directly and does not reach it.
@@ -272,31 +283,116 @@ library that creates an array per operation takes the wide layout: TCharm (one
 array per AMPI communicator) and CkIO (one per write session, `WriteSession`,
 and one per read session, `BufferChares`).
 
-## 8. Not covered: singleton chares and groups
+## 8. Singleton chares
 
-Singleton chares have no `ObjID`. They are addressed by `CkChareID`, a PE number
-plus an object pointer (`charm.h`), or in builds without `CMK_CHARE_USE_PTR` an
-index into the per-PE chare table so that checkpoints can re-create them. That
-is the chare's own id (`thishandle`). The id that `ckNew` returns is a virtual
-id: a negative PE number (the creating PE) and, in those builds, an index into
-the creating PE's virtual id table (`vidblocks`), whose entry forwards to the
-chare once the chare exists; a deleted chare's entry is emptied
-(`DeleteVidMsg`). A deleted chare leaves its slot empty, and a disk restart on
-the same PE count re-creates both tables entry for entry, empty entries
-included (`CkPupChareData`, `ckcheckpoint.C`), so every surviving chare keeps
-both ids. The restart restores these tables before the mainchares
-(`CkRestartMain`): a mainchare's migration constructor may create a singleton
-chare, whose virtual id then takes the index after the restored ones. A restored chare deleted after the restart keeps its virtual id
-entry filled: the map from a chare's slot to its virtual id entry (`vmap`,
-`ck.C`), which the deletion uses to empty that entry, is not checkpointed
-(charm#4474), so a message through that virtual id is forwarded to the empty
-slot and aborts there. A restart on a different PE count restores neither table; a message
-through either id to an empty or missing entry aborts (`_singletonEntry`,
-`ck.C`, called at delivery for the chare's own id and at the creating PE for a
-virtual id). `CkSendMsgInline` to a chare's own id on the sending PE looks the
-slot up before it calls the entry, so it aborts at the sender when the chare
-does not exist. They do not migrate and have no location management. Groups and nodegroups are
-addressed by `CkGroupID` alone; no `ObjID` is ever minted for them.
+A chare created with `ckNew` has a permanent 64-bit id, tag `010`: a key and a
+serial number. It never changes and is never reused, and its home is the PE that
+made it. Every PE mints ids by itself, with one key at a time: `base +
+CkMyPe()`. The base is 0 in a new run. A restart, and a rescale that removes or
+adds PEs, take a new one, above every key used so far, so a PE that gets the
+number of one that left makes other ids.
+
+Every process has the same base (`keyBase`, `cksingleton.C`); a PE that joins gets
+it from PE 0 (`CkSingletonPupKeys`). An id does not tell its home. Those who need
+it have it: the handle from `ckNew`, the creation message, and the chare's entry in
+the table of its PE. A rescale moves no home entry and sends no notice. This needs
+the rule P73 (rescaleSingletonChare): a request to remove PEs is refused while a
+chare, or the PE that made its id, is at or above the first PE that leaves. The PEs
+below it keep their numbers. `CkLocalSingletons` is the table's size, since the
+table has just these two kinds of entries. A handle that names no PE of the run is
+that of a dead chare, or of one that a restart did not restore: a message through
+it aborts at the sender's PE. A run that uses up the 2^28 keys or a PE that uses up
+the 2^33 serials of its key aborts.
+
+**The handle.** `CkChareID` keeps its 16 bytes. For a singleton chare `objPtr`
+holds the id and `onPE` is a hint: the chare's PE in the chare's own
+`thishandle`, and `-(home + 1)` in the handle that `ckNew` returns, whose chare
+is not placed yet. Comparisons must use `objPtr` (`CkCallback::operator==`
+does). Main chares and group branches still have their address in `objPtr`;
+the tag bits of an address are `000`, which tells the two apart
+(`CkSingletonId`, `objid.h`).
+
+**The table.** Each PE has one hash table keyed by id (`ck::singleton::Table`),
+with an entry for every chare on the PE and for every live chare whose home it
+is. A chare's entry has its home. A home entry gives the chare's PE, or says that the chare is not placed
+yet, and then holds the messages for it. Entries are erased when the chare
+dies, so the table's size follows the number of live chares, not the number
+created.
+
+**Creation.** `ckNew` mints an id, enters it as not placed, and sends the
+creation message (`NewChareMsg`) with the id in it. The PE that constructs the
+chare enters it in its table before it calls the constructor and, if it is not
+the home, sends the home a location notice (`FillVidMsg`); the home then sends
+on the messages it held. The form with a null `CkChareID*` sends id 0: the
+constructing PE mints one and is the home, and no notice is sent.
+
+While the constructor runs, `PeState::constructing` has the chare's id and
+memory range, and every `Chare` base inside the range takes the id
+(`Chare::ckSetHandle`): a chare that inherits from two chares has two. Objects
+the constructor makes elsewhere do not. `CkSingletonConstruction` saves and
+restores it, because a constructor may run the scheduler and so another chare's
+constructor. A restart does the same around the migration constructor.
+
+**Sending.** `CkSingletonDest` only picks the PE, in this order: another PE that
+the handle names (chares do not move, so it is right; the stage that moves
+chares has to put the table and the cache first); this PE's table; the sender's
+cache; the home. A message for a chare that is not placed yet, or not restored
+yet, is therefore a queued message like any other. A home that is handed a
+message without having the chare sends it to the chare's PE, or holds it
+(`CkSingletonForward`). On any other PE a chare that is missing has died, since
+chares do not move, and the message aborts there.
+
+The first message that a PE sends through the home of an id asks for the
+location (`envelope::wantsLocation`, and a cache slot marked as asked); the home
+answers with one location notice when it forwards that message, and later sends
+go directly. So a burst, or messages held before the placement, cause one notice
+per sender. The cache is direct mapped, 1024 slots per PE allocated
+at the first question. A displaced entry costs one more trip through the home and
+one more notice.
+
+**Death.** `~Chare` erases the entry; if the PE is not the home it sends a death
+notice (`DeleteVidMsg`), at which the home erases its own. `CkSingletonDestroyed`
+acts only for a `Chare` base inside the memory of the chare in the table: a copy
+of a chare by value has the same handle. A `Chare`-typed subobject that ends
+before its owner (in a `std::optional`, for example) is not supported: its
+destructor removes the owner from the table. A death notice can reach the home
+before the location notice, which then finds no entry and is only counted. A
+message to a dead chare aborts at the home, or at the PE the chare was on
+(`CkSingletonGone`), naming the entry, the chare and the id.
+
+A chare message through a handle without an id aborts in `_prepareMsg` if it does
+not name a PE of this run: checkpoints of versions without ids have such handles.
+
+**Quiescence.** The notices are counted as messages. A message counts as created
+when it is sent, also if it is held at once, and as processed when it is
+delivered, so one that is held or on its way through the home keeps quiescence
+from being detected.
+
+**Checkpoint and restart.** Each PE writes its chares, with their ids, types and homes,
+and the locations it keeps as a home (`CkPupChareData`), also when it has none:
+the directory may hold an earlier checkpoint. A chare that is not constructed yet
+is not written, and neither is its creation message. A checkpoint therefore waits
+until no home has anything left to learn, and a rescale point does too: these
+count as migrations in progress (`CkMigrationStarted`) from `ckNew` until the
+home has the chare's location, and from the send of a death notice until the
+home has handled it. A creation with a null `CkChareID*` is not counted: no home
+waits for it. So the checkpoint has the chares whose handles were obtained before
+it started; a program that keeps creating or deleting chares while the checkpoint
+is being written is outside this guarantee (manual: a checkpoint is taken at a
+synchronization point), and can postpone it for as long as it does so. A
+singleton class with another polymorphic base before `Chare` can be used, but not
+checkpointed: the restore calls `pup` through the start of the object. The first
+unused key is at the end of the `RO` file; a restart, on any number of PEs,
+takes it as its base, so the chares it creates have ids that no earlier run
+used, also those created by a main chare's migration constructor. (A singleton
+chare's must not create any: P77, createInPup.) On the same PE count the restart restores the
+chares under their ids, and a message that one sends while it is restored is
+delivered after the restart; on another count it does not restore them, and a
+message to one aborts and says so. An older version's singleton chares are
+refused with a message.
+
+Singleton chares do not migrate. Groups and nodegroups are addressed by
+`CkGroupID` alone; no `ObjID` is minted for them.
 
 ## 9. Where in the source
 
@@ -308,4 +404,5 @@ addressed by `CkGroupID` alone; no `ObjID` is ever minted for them.
 | process-level location table, index table, retired ids | `src/ck-core/cklocnode.h`, `src/ck-core/cklocnode.C` (chapter [process-location-cache.md](process-location-cache.md)) |
 | collection numbers, delivery by id, buffering | `src/ck-core/ckarray.C` (`CkCreateArray`, `CkArray::deliver*`) |
 | array options (bounds, wide) | `src/ck-core/ckarrayoptions.h` |
-| tests | `tests/charm++/objid_bound`, `objid_home`, `objid_insert`, `objid_sections`, `objid_tranche`, `objid_wide`, `objid_migrate6`, `objid_loctable`, `ckpt_restart`, `unbounded_migration` |
+| singleton chares: minting, table, notices, checkpoint | `src/ck-core/cksingleton.h`, `src/ck-core/cksingleton.C`; delivery in `ck.C` (`_processHandler`) |
+| tests | `tests/charm++/singleton_ids`, `objid_bound`, `objid_home`, `objid_insert`, `objid_sections`, `objid_tranche`, `objid_wide`, `objid_migrate6`, `objid_loctable`, `ckpt_restart`, `unbounded_migration` |

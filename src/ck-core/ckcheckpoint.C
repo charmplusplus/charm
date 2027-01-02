@@ -21,6 +21,9 @@ using std::ostringstream;
 #include "charm++.h"
 #include "ck.h"
 #include "ckcheckpoint.h"
+#include "cksingleton.h"
+#include "pup_stl.h"
+#include "lbdb.h"
 #include "cksyncbarrier.h"
 #include "memory-isomalloc.h"
 #include "CkCheckpoint.decl.h"
@@ -36,7 +39,8 @@ void noopit(const char*, ...)
 CkGroupID _sysChkptWriteMgr;
 CkGroupID _sysChkptMgr;
 
-// On this PE: migrateMe requests sent and handled, array elements sent and received.
+// On this PE: migrateMe requests sent and handled, array elements sent and received,
+// notices sent to and handled by a singleton chare's home (cksingleton.C).
 struct PeMigrations
 {
   long long started = 0, finished = 0;
@@ -80,17 +84,6 @@ bool _inrestart = false;
 bool _restarted = false;
 int _oldNumPes = 0;
 bool _chareRestored = false;
-
-#ifndef CMK_CHARE_USE_PTR
-
-CkpvExtern(std::vector<void *>, chare_objs);
-CkpvExtern(std::vector<int>, chare_types);
-CkpvExtern(std::vector<VidBlock *>, vidblocks);
-CkpvExtern(int, currentChareIdx);
-
-#endif
-
-void CkCreateLocalChare(int epIdx, envelope *env);
 
 // helper class to get number of array elements
 class ElementCounter : public CkLocIterator {
@@ -308,8 +301,9 @@ public:
       {
         migrationWaitReported = true;
         CkPrintf("Checkpoint> waiting for %lld migrations in progress (array elements "
-                 "migrating, or zero-copy post messages waiting for their buffers or in "
-                 "flight); the checkpoint is written once none is.\n", started - finished);
+                 "migrating, zero-copy post messages waiting for their buffers or in "
+                 "flight, or singleton chares being created or deleted); the checkpoint "
+                 "is written once none is.\n", started - finished);
       }
       CcdCallFnAfter(recount, nullptr, migrationWaitDelayMs);
       migrationWaitDelayMs = std::min(2.0 * migrationWaitDelayMs, 100.0);
@@ -432,18 +426,16 @@ void CkCheckpointMgr::Checkpoint(const char *dirname, CkCallback cb, bool _reque
     success &= checkpointOne(dirname, cb, requestStatus);
   }
 
-#ifndef CMK_CHARE_USE_PTR
-  // only create chare checkpoint file if this PE actually has data
-  if (CkpvAccess(chare_objs).size() > 0 || CkpvAccess(vidblocks).size() > 0)
-  {
-    // save plain singleton chares into Chares.dat
+  // save singleton chares into Chares.dat; if this PE has none, remove the file
+  // of an earlier checkpoint in the directory
+  if (CkLocalSingletons() == 0) remove(getCheckpointFileName(dirname, "Chares", CkMyPe()).c_str());
+  else {
     FILE* fChares = openCheckpointFile(dirname, "Chares", "wb", CkMyPe());
     PUP::toDisk pChares(fChares, PUP::er::IS_CHECKPOINT);
     CkPupChareData(pChares);
     if (pChares.checkError()) success = false;
     if (CmiFclose(fChares) != 0) success = false;
   }
-#endif
 
   // save groups into Groups.dat
   // content of the file: numGroups, GroupInfo[numGroups], _groupTable(PUP'ed),
@@ -484,10 +476,15 @@ void CkCheckpointMgr::Checkpoint(const char *dirname, CkCallback cb, bool _reque
 	restartCB = cb;
 	DEBCHK("[%d]restartCB installed\n",CkMyPe());
 
+	// Before the barrier, so that the callback finds no checkpoint in progress.
+	auto *writer = CProxy_CkCheckpointWriteMgr(_sysChkptWriteMgr).ckLocalBranch();
+	CmiLock(writer->__nodelock);
+	writer->FinishedCheckpoint();
+	CmiUnlock(writer->__nodelock);
+
 	// Use barrier instead of contribute here:
 	// barrier is stateless and multiple calls to it do not overlap.
 	barrier(CkCallback(CkReductionTarget(CkCheckpointMgr, SendRestartCB), 0, thisgroup));
-	CProxy_CkCheckpointWriteMgr(_sysChkptWriteMgr)[CkMyNode()].FinishedCheckpoint();
 }
 
 void CkCheckpointMgr::SendRestartCB(void){
@@ -502,7 +499,223 @@ void CkCheckpointMgr::SendRestartCB(void){
 	  restartCB.send();
 }
 
-void CkPupROData(PUP::er &p)
+extern const char* const CmiCommitID;
+bool _ckptTestOtherBuild = false;  // +checkpoint_test_other_build (init.C): inverts the hash read
+
+// First in RO.dat and in every CkPupROData: a file written by a build without it
+// starts with its PE count or its readonly count instead.
+static const int IDENTITY_MARKER = 0x4F424A34;  // "OBJ4"
+
+// Build options and sizes that change what pup methods write.
+static std::vector<std::pair<const char*, int>> layoutOptions()
+{
+  return {
+#if CMK_ERROR_CHECKING
+      {"error checking", 1},
+#else
+      {"error checking", 0},
+#endif
+#if CMK_LBDB_ON
+      {"load balancing", 1},
+#else
+      {"load balancing", 0},
+#endif
+#if CMK_MEM_CHECKPOINT
+      {"in-memory checkpoint", 1},
+#else
+      {"in-memory checkpoint", 0},
+#endif
+#if CMK_GRID_QUEUE_AVAILABLE
+      {"grid queue", 1},
+#else
+      {"grid queue", 0},
+#endif
+#ifdef CMK_CHARE_USE_PTR
+      {"chare pointers", 1},
+#else
+      {"chare pointers", 0},
+#endif
+#ifdef BINOMIAL_TREE
+      {"binomial reduction tree", 1},
+#else
+      {"binomial reduction tree", 0},
+#endif
+#if CMK_AMPI_WITH_ROMIO
+      {"AMPI with ROMIO", 1},
+#else
+      {"AMPI with ROMIO", 0},
+#endif
+#if CMK_GPU
+      {"GPU", 1},
+#else
+      {"GPU", 0},
+#endif
+#if CMK_LB_CPUTIMER
+      {"LB CPU timer", 1},
+#else
+      {"LB CPU timer", 0},
+#endif
+#if CMK_LB_USER_DATA
+      {"LB user data", 1},
+#else
+      {"LB user data", 0},
+#endif
+#if COMPRESS_LDB
+      {"compressed LB data", 1},
+#else
+      {"compressed LB data", 0},
+#endif
+      {"LB time bytes", (int)sizeof(LBRealType)},
+      {"refnum bytes", (int)sizeof(CMK_REFNUM_TYPE)},
+      {"array index ints", CK_ARRAYINDEX_MAXLEN},
+      {"array listener ints", CK_ARRAYLISTENER_MAXLEN},
+      {"envelope bytes", (int)sizeof(envelope)},
+      {"collection bits", (int)ck::ObjID::bits::COLLECTION_BITS},
+      {"wide collection bits", (int)ck::ObjID::bits::WIDE_COLLECTION_BITS},
+  };
+}
+
+// FNV-1a over what the program registered, in registration order: checkpoints
+// hold entry, chare, message and reducer numbers and readonly bytes.
+static CmiUInt8 registrationHash()
+{
+  CmiUInt8 h = 0xcbf29ce484222325ULL;
+  auto addBytes = [&h](const void* bytes, size_t n) {
+    const unsigned char* b = (const unsigned char*)bytes;
+    for (size_t i = 0; i < n; ++i)
+    {
+      h ^= b[i];
+      h *= 0x100000001b3ULL;
+    }
+  };
+  auto addInt = [&](CmiInt8 v) { addBytes(&v, sizeof(v)); };
+  auto addName = [&](const char* s) {
+    if (s == nullptr) s = "";
+    addBytes(s, strlen(s) + 1);
+  };
+  addInt(_entryTable.size());
+  for (size_t i = 0; i < _entryTable.size(); ++i)
+  {
+    const EntryInfo* e = _entryTable[i];
+    addName(e ? e->name : nullptr);
+    addInt(e ? e->chareIdx : -1);
+    addInt(e ? e->msgIdx : -1);
+  }
+  addInt(_chareTable.size());
+  for (size_t i = 0; i < _chareTable.size(); ++i)
+  {
+    const ChareInfo* c = _chareTable[i];
+    addName(c ? c->name : nullptr);
+    addInt(c ? (CmiInt8)c->size : -1);
+    addInt(c ? c->chareType : -1);
+    // A CkDyn class registered with 0 dimensions takes its count at run time
+    // (noteDims, ckdyn.C).
+    addInt(c ? (c->isDynamic ? -2 : c->ndims) : -1);
+  }
+  addInt(_msgTable.size());
+  for (size_t i = 0; i < _msgTable.size(); ++i)
+  {
+    addName(_msgTable[i] ? _msgTable[i]->name : nullptr);
+    addInt(_msgTable[i] ? (CmiInt8)_msgTable[i]->size : -1);
+  }
+  addInt(_readonlyTable.size());
+  for (size_t i = 0; i < _readonlyTable.size(); ++i)
+  {
+    const ReadonlyInfo* r = _readonlyTable[i];
+    addName(r->name);
+    addName(r->type);
+    addInt(r->size);
+  }
+  addInt(_readonlyMsgs.size());
+  for (size_t i = 0; i < _readonlyMsgs.size(); ++i)
+  {
+    addName(_readonlyMsgs[i]->name);
+    addName(_readonlyMsgs[i]->type);
+  }
+  // An unnamed reducer hashes as its index, so two unnamed custom reducers that
+  // trade places are not detected.
+  const std::vector<const char*> reducers = CkReduction::reducerNames();
+  addInt(reducers.size());
+  for (size_t i = 0; i < reducers.size(); ++i)
+    addName(reducers[i] ? reducers[i] : ("(unnamed reducer " + std::to_string(i) + ")").c_str());
+  return h;
+}
+
+// The build identity as text, one item a line. A process that joins at a rescale
+// is refused before its admission if its text is not the job's
+// (CmiRescaleSetIdentity), so no process of another build unpacks PE 0's state.
+std::string _ckBuildIdentity()
+{
+  std::string s = std::string("Charm++ ") + CmiCommitID + "\n";
+  for (const auto& o : layoutOptions())
+    s += std::string(o.first) + " " + std::to_string(o.second) + "\n";
+  char hash[17];
+  snprintf(hash, sizeof(hash), "%016llx", (unsigned long long)registrationHash());
+  return s + "program with registrations " + hash + "\n";
+}
+
+// A restart refuses another build's checkpoint before reading anything else. A
+// process that joins had the job's identity at its start, and rescaleRefusal
+// refuses a request after a late registration (P84).
+static void refuseBuild(const std::string& why)
+{
+  if (_ckRescaleJoining())
+    CkAbort("This process cannot join the job: %s.\n", why.c_str());
+  CkAbort("%s. Restart with the program and Charm++ build that wrote the"
+          " checkpoint.\n", why.c_str());
+}
+
+static std::string describeOptions(const std::vector<int>& theirs, const std::vector<int>& ours,
+                                   const std::vector<std::pair<const char*, int>>& names)
+{
+  if (theirs.size() != ours.size()) return "a different set of options";
+  std::string d;
+  for (size_t i = 0; i < ours.size(); ++i)
+    if (theirs[i] != ours[i])
+      d += (d.empty() ? "" : "; ") + std::string(names[i].first) + " " +
+           std::to_string(theirs[i]) + " there, " + std::to_string(ours[i]) + " here";
+  return d;
+}
+
+// The marker, the Charm++ commit, the build options and the program's
+// registrations: a checkpoint restarts only with the program and Charm++ build
+// that wrote it.
+static void pupBuildIdentity(PUP::er& p)
+{
+  int marker = IDENTITY_MARKER;
+  p | marker;
+  if (p.isUnpacking() && marker != IDENTITY_MARKER)
+    refuseBuild("Checkpoint was written by another Charm++ build (one that did not record"
+                " its build); this build cannot restore it");
+  std::string commit = CmiCommitID;
+  p | commit;
+  if (p.isUnpacking() && commit != CmiCommitID)
+    refuseBuild(std::string("Checkpoint was written by Charm++ ") + commit +
+                "; this program uses Charm++ " + CmiCommitID);
+  const std::vector<std::pair<const char*, int>> named = layoutOptions();
+  std::vector<int> ours;
+  for (const auto& o : named) ours.push_back(o.second);
+  std::vector<int> options = ours;
+  p | options;
+  if (p.isUnpacking() && options != ours)
+  {
+    const std::string d = describeOptions(options, ours, named);
+    refuseBuild("Checkpoint was written by Charm++ " + commit + " built with different options"
+                    " (error checking or another option that changes the checkpoint layout: " +
+                    d + ")");
+  }
+  const CmiUInt8 current = registrationHash();
+  CmiUInt8 hash = current;
+  p | hash;
+  if (p.isUnpacking() && hash != (_ckptTestOtherBuild ? ~current : current))
+    refuseBuild("Checkpoint was written with the same Charm++ commit (" + commit +
+                    ") and options, but the program's entry methods, chares, messages,"
+                    " readonlies or reducers differ from this program's, or classes were"
+                    " registered after start-up (CkDyn late registration)");
+}
+
+// The readonlies, the element id layout and the readonly messages.
+static void pupReadonlies(PUP::er &p)
 {
 	int _numReadonlies = 0;
 	int _numReadonlyMsgs = 0;
@@ -510,10 +723,8 @@ void CkPupROData(PUP::er &p)
 
 	p|_numReadonlies;
 
-	if (p.isUnpacking()) {
-	  if (_numReadonlies != _readonlyTable.size())
-	    CkAbort("You cannot add readonlies and restore from checkpoint...");
-	}
+	// The build identity, read first, covers both readonly counts.
+	CkAssert(!p.isUnpacking() || _numReadonlies == (int)_readonlyTable.size());
 	for(int i=0;i<_numReadonlies;i++) _readonlyTable[i]->pupData(p);
 
 	// The element id layout of the launch that wrote the checkpoint: hash keys of
@@ -522,10 +733,17 @@ void CkPupROData(PUP::er &p)
 	ck::objid::pupLayout(p);
 	if (!p.isUnpacking()) _numReadonlyMsgs=_readonlyMsgs.size();
         p|_numReadonlyMsgs;
+	CkAssert(!p.isUnpacking() || _numReadonlyMsgs == (int)_readonlyMsgs.size());
 	for(int i=0;i<_numReadonlyMsgs; i++){
 		ReadonlyMsgInfo *c = _readonlyMsgs[i];
 		CkPupMessage(p,c->pMsg);
 	}
+}
+
+void CkPupROData(PUP::er &p)
+{
+	pupBuildIdentity(p);
+	pupReadonlies(p);
 }
 
 // handle main chare
@@ -545,16 +763,7 @@ void CkPupMainChareData(PUP::er &p, CkArgMsg *args)
 				obj = CkAllocateChare(chareIdx);
 				_mainTable[i]->setObj(obj);
 				//void *m = CkAllocSysMsg();
-#ifndef CMK_CHARE_USE_PTR
-				// Chare::Chare takes its slot from currentChareIdx, which the
-				// last restored singleton chare left set.
-				int callingChareIdx = CkpvAccess(currentChareIdx);
-				CkpvAccess(currentChareIdx) = -1;
-#endif
 				CkInvokeEP(obj, entryMigCtor, args);
-#ifndef CMK_CHARE_USE_PTR
-				CkpvAccess(currentChareIdx) = callingChareIdx;
-#endif
 			}
 			else 
 			 	obj = (Chare *)_mainTable[i]->getObj();
@@ -571,87 +780,6 @@ void CkPupMainChareData(PUP::er &p, CkArgMsg *args)
 		bdcastRO();
 
 }
-
-#ifndef CMK_CHARE_USE_PTR
-
-// handle plain non-migratable chare
-void CkPupChareData(PUP::er &p)
-{
-  int i, n = 0;
-  if (!p.isUnpacking()) n = CkpvAccess(chare_objs).size();
-  p|n;
-  for (i=0; i<n; i++) {
-        int chare_type = 0;
-	if (!p.isUnpacking()) {
-		chare_type = CkpvAccess(chare_types)[i];
-	}
-	p | chare_type;
-	bool pup_flag = true;
-	if (!p.isUnpacking()) {
-	  if(CkpvAccess(chare_objs)[i] == NULL){
-	    pup_flag = false;
-	  }
-	}
-	p|pup_flag;
-	// A chare's id holds its slot i in chare_objs, so on unpack every slot,
-	// present or not, must land at index i: CkCreateLocalChare appends the
-	// restored chare, and a chare deleted before the checkpoint is appended
-	// as an empty slot.
-	if (p.isUnpacking()) CkEnforce(CkpvAccess(chare_objs).size() == (size_t)i);
-	if(pup_flag)
-	{
-	  CkPupScope scope(chare_type);
-	  if (p.isUnpacking()) {
-		  int migCtor = _chareTable[chare_type]->migCtor;
-		  if(migCtor==-1) {
-			  CkAbort("Chare %s needs a migration constructor and PUP'er routine for restart.\n", _chareTable[chare_type]->name);
-		  }
-		  void *m = CkAllocSysMsg();
-		  envelope* env = UsrToEnv((CkMessage *)m);
-		  CkCreateLocalChare(migCtor, env);
-		  CkFreeSysMsg(m);
-	  }
-	  Chare *obj = (Chare*)CkpvAccess(chare_objs)[i];
-	  obj->virtual_pup(p);
-	}
-	else if (p.isUnpacking())
-	{
-	  CkpvAccess(chare_objs).push_back(NULL);
-	  CkpvAccess(chare_types).push_back(chare_type);
-	}
-  }
-
-  if (!p.isUnpacking()) n = CkpvAccess(vidblocks).size();
-  p|n;
-  for (i=0; i<n; i++) {
-	VidBlock *v;
-	bool pup_flag = true;
-	if (!p.isUnpacking()) {
-	  if(CkpvAccess(vidblocks)[i]==NULL)
-	  {
-	    pup_flag = false;
-	  }
-	}
-	p|pup_flag;
-	// A virtual id holds its index i in vidblocks, so as for chare_objs every
-	// entry lands at index i on unpack, a deleted chare's as an empty entry.
-	if (p.isUnpacking()) {
-	  CkEnforce(CkpvAccess(vidblocks).size() == (size_t)i);
-	  CkpvAccess(vidblocks).push_back(pup_flag ? new VidBlock() : NULL);
-	}
-	if(pup_flag)
-	{
-	  v = CkpvAccess(vidblocks)[i];
-	  v->pup(p);
-	}
-  }
-}
-#else
-void CkPupChareData(PUP::er &p)
-{
-   // not implemented
-}
-#endif
 
 typedef void GroupCreationFn(CkGroupID groupID, int constructorIdx, envelope *env);
 
@@ -883,14 +1011,16 @@ static bool checkpointOne(const char* dirname, CkCallback& cb, bool requestStatu
 	// save readonlys, and callback BTW
 	FILE* fRO = openCheckpointFile(dirname, "RO", "wb", -1);
 	PUP::toDisk pRO(fRO, PUP::er::IS_CHECKPOINT);
+	pupBuildIdentity(pRO);
 	int _numPes = CkNumPes();
 	pRO|_numPes;
 	int _numNodes = CkNumNodes();
 
 	pRO|_numNodes;
 	pRO|cb;
-	CkPupROData(pRO);
+	pupReadonlies(pRO);
 	pRO|requestStatus;
+	CkSingletonSaveKeys(pRO);
 
 	if(pRO.checkError())
 	{
@@ -969,49 +1099,43 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
 	FILE* fRO = openCheckpointFile(dirname, "RO", "rb", -1);
 	int _numPes = -1;
 	PUP::fromDisk pRO(fRO, PUP::er::IS_CHECKPOINT);
+	pupBuildIdentity(pRO);
 	pRO|_numPes;
 	int _numNodes = -1;
 	pRO|_numNodes;
 	pRO|globalCb;
-	if (CmiMyRank() == 0) CkPupROData(pRO);
+	if (CmiMyRank() == 0) pupReadonlies(pRO);
 	bool requestStatus = false;
 	pRO|requestStatus;
+	if (CkpvAccess(_singletons).nextSerial != 1)
+	  CkAbort("Restart: singleton chares were created on PE %d before its singleton chares "
+	          "were restored [combo P51]. Create chares after the restart callback.\n", CkMyPe());
+	// Chares created from here on get keys that the checkpointed run did not use.
+	if (CmiMyRank() == 0) CkSingletonRestoreKeys(fRO, _numPes);
 	CmiFclose(fRO);
 	DEBCHK("[%d]CkRestartMain: readonlys restored\n",CkMyPe());
         _oldNumPes = _numPes;
 
 	CmiNodeBarrier();
 
-#ifndef CMK_CHARE_USE_PTR
         // restore chares only when number of pes is the same
         if (CkNumPes() == _numPes)
         {
-          // A chare checkpoint file only exists when the PE actually contained singleton
-          // chares at checkpoint time, so check to see if the file exists before trying
-          // to restore
+          // There is no file for a PE without singleton chares.
           std::string filename = getCheckpointFileName(dirname, "Chares", CkMyPe());
           FILE* fChares = CmiFopen(filename.c_str(), "rb");
           if (fChares)
           {
             PUP::fromDisk pChares(fChares, PUP::er::IS_CHECKPOINT);
-            // Restored chares and virtual ids keep their indices, so both
-            // tables must still be empty.
-            if (!CkpvAccess(chare_objs).empty() || !CkpvAccess(vidblocks).empty())
-              CkAbort("Restart: PE %d has %zu singleton chares and %zu virtual ids "
-                      "created before its singleton chares were restored "
-                      "[combo P51]. Create chares after the restart callback.\n",
-                      CkMyPe(),
-                      CkpvAccess(chare_objs).size(), CkpvAccess(vidblocks).size());
             CkPupChareData(pChares);
             CmiFclose(fChares);
             _chareRestored = true;
           }
         }
-#endif
 
         // Restore mainchares on PE 0, after the singleton chares: a mainchare's
-        // migration constructor may create a singleton chare (ChaNGa's does), and
-        // its virtual id must take the index after the restored ones.
+        // migration constructor may create a singleton chare or use a restored one
+        // (ChaNGa's does the first).
         if (CkMyPe() == 0)
         {
           FILE* fMain = openCheckpointFile(dirname, "MainChares", "rb");

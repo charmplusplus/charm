@@ -533,9 +533,12 @@ entries. Its limits:
 - With the trace-summary or trace-utilization modules, executing an entry of
   a late class aborts (their per-entry tables are sized at start-up);
   trace-projections works.
-- A checkpoint holding objects of a late class restarts only if the
-  restarted program registers the same classes, in the same order, at
-  start-up.
+- A checkpoint written after a late registration does not restart: the
+  restart compares the registrations of the program at start-up with those
+  recorded in the checkpoint and aborts, naming CkDyn late registration
+  among the causes. A rescale request that adds PEs after a late
+  registration is refused (``[combo P84]``). Register every class at
+  start-up in a program that checkpoints or rescales.
 
 Array dimensions
 ----------------
@@ -953,7 +956,7 @@ method with a NULL view.
 
 **Singleton chares.** ``CkDynCreateChare(idx, on_pe, ctor, &out)`` creates
 one chare on ``on_pe``, or, with ``CKDYN_PE_ANY``, where the seed balancer
-places it. ``out`` receives a virtual chare id usable at once.
+places it. ``out`` receives the chare's id, usable at once.
 
 **Groups and constrained groups.** ``CkDynCreateGroup`` returns the group id;
 a branch is constructed on every PE. To construct branches only on a list of

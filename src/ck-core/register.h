@@ -370,6 +370,8 @@ extern void _registerDone(void);
  * see doc/internals/ckdyn.md, Registration. */
 extern void _registerLateBegin(void);
 extern void _registerLateEnd(void);
+/* The number of late registrations so far, of classes and reducers. */
+extern int _registeredLate(void);
 /* True after _registerDone: start-up registration is over. */
 extern int _registerIsDone(void);
 

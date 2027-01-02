@@ -6,7 +6,6 @@
  */
 #ifndef __SEARCHENGINEAPI__
 #define __SEARCHENGINEAPI__
-#include "cmipool.h"
 /*   framework for search engine */
 
 #include <vector>

@@ -17,6 +17,8 @@ putcost.o: putcost.C putcost.decl.h
 test: all
 	$(call run, ./putcost +p2 -n 200 -reps 2 )
 	$(call run, ./putcost +p2 -n 200 -reps 2 -bytes 4096 +put_message_max_bytes 65536 )
+	$(call run, ./putcost +p2 -n 200 -reps 2 -done )
+	$(call run, ./putcost +p2 -n 200 -reps 2 -done -get )
 
 clean:
 	rm -f *.decl.h *.def.h conv-host *.o putcost charmrun

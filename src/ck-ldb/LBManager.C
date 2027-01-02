@@ -27,6 +27,8 @@ void LBObjLoadsCcsHandler(char* msg);
 #include <cstdarg>
 #include <climits>
 
+extern int _ckRecordReplay;  // ck.C
+
 CkGroupID _lbmgr;
 // CkLBSetAsync called before the LBManager group exists (see LBMgrInit):
 // remembered here and broadcast once it does. Whether it exists is whether the
@@ -371,6 +373,8 @@ void _loadbalancerInit()
   CmiGetArgIntDesc(argv, "+LBVersion", &_lb_args.lbversion(),
                    "LB database file version number");
   CmiGetArgIntDesc(argv, "+LBCentPE", &_lb_args.central_pe(), "CentralLB processor");
+  // The option is the job's, which sends the PE with its state (ckrescale.C).
+  if (CmiRescaleJoining()) _lb_args.central_pe() = 0;
   if (_lb_args.central_pe() < 0 || _lb_args.central_pe() >= CkNumPes())
     CmiAbort("+LBCentPE %d is not a PE of this run (0 to %d)\n", _lb_args.central_pe(),
              CkNumPes() - 1);
@@ -542,9 +546,11 @@ void _loadbalancerInit()
   // turn instrumentation of communication on at startup
   _lb_args.traceComm() = CmiGetArgFlagDesc(
     argv, "+LBCommOn", "Turn load balancer instrumentation of communication on");
-  // Two users of the communication data besides the balancers: MetaBalancer's
-  // model takes features from it, and +LBDump writes it for any balancer to read.
-  if ((_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr) || _lb_dump_activated)
+  // Three users of the communication data besides the balancers: MetaBalancer's
+  // model takes features from it, +LBDump writes it for any balancer to read, and
+  // +LBPrintSummary counts the messages between PEs.
+  if ((_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr) || _lb_dump_activated ||
+      _lb_args.printSummary())
     _lb_args.traceComm() = true;
 
   // +LBCommOff is deprecated as instrumentation of communication is off by default
@@ -1780,6 +1786,11 @@ bool rescaleStepCause(const int* v, char* buf, size_t n, const char** remedy)
 
 }  // namespace
 
+int LBManager::rescaleSendSections(const CkCallback& arrived) const
+{
+  return step_rescale_drops ? CkSectionsSend(decided_avail, arrived) : 0;
+}
+
 void LBManager::rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer,
                                    int pendingArrivals) const
 {
@@ -1789,10 +1800,7 @@ void LBManager::rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer,
   v[kRescalePeriod] = _lb_args.lbperiod() != -1.0 ? 1 : 0;
   v[kRescaleRounds] = (int)CkReductionOpenRounds(balancer);
   const CkReductionCounts& r = CkpvAccess(_ckReductionCounts);
-  v[kRescaleSectionsMade] =
-      (step_rescale_drops || step_rescale_adds) && !_lb_args.rescaleTestEvacuate()
-          ? (int)r.sectionsMade
-          : 0;
+  v[kRescaleTrees] = step_rescale_drops ? CkSectionsRefusingRemoval(decided_avail) : 0;
   v[kRescaleSections] = (int)(r.sectionContributed - r.sectionReduced);
   v[kRescaleHolds] = (int)CkMigrationHeldRecords();
   v[kRescaleArrivals] = pendingArrivals;
@@ -1855,6 +1863,11 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
              "[combo P26]: give it a migration constructor and a pup routine", why);
     return buf;
   }
+  // A new process registers its classes and reducers at start-up only.
+  if (joining > 0 && _registeredLate() > 0)
+    return "the request adds PEs, and the program registered classes (CkDyn late registration) or "
+           "reducers after start-up, which a new process does not have [combo P84]: register "
+           "every class at start-up and every reducer in an initnode routine";
   // +rescale_test_evacuate only empties the PEs.
   if ((kept < CkNumPes() || joining > 0) && !_lb_args.rescaleTestEvacuate())
   {
@@ -1889,6 +1902,9 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
       return buf;
     }
   }
+  if (_ckRecordReplay)
+    return "a rescale request (+rescalable) in a run that records or replays its messages (+record, "
+           "+replay) is not supported [combo P85]: run without these options to rescale";
 #if CMK_MEM_CHECKPOINT
   return "a rescale request (+rescalable) in a build with the in-memory checkpoint "
          "(--enable-syncft) is not supported [combo M35]: build Charm++ without it";
@@ -1934,12 +1950,11 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
            "out, and this run has none [combo M55]: link one and choose it, for example "
            "-module CommonLBs and +balancer GreedyRefineCentralLB";
   if (v == nullptr) return nullptr;
-  if (v[kRescaleSectionsMade] > 0)
-    snprintf(buf, n, "%s, the program has made sections (CkMulticast or CkDyn; %d records), "
-             "whose trees name the PEs of now: a rescale that removes or adds PEs is not "
-             "supported in a program with sections [combo P49]; "
-             "request it before the program makes its first section, or use array broadcasts "
-             "and reductions instead", when, v[kRescaleSectionsMade]);
+  if (v[kRescaleTrees] > 0)
+    snprintf(buf, n, "%s, %d sections delegated to CkMulticastMgr cannot be kept when these PEs leave "
+             "[combo P49]: they are group or CkDyn sections, or their "
+             "reduction client is on a PE that is unavailable at the step: a C function there, or "
+             "an entry method of one group branch or chare there", when, v[kRescaleTrees]);
   else
     return nullptr;
   return buf;
@@ -2021,8 +2036,10 @@ void LBManager::RescaleExpired(int seq, bool announced)
 void LBManager::RescaleHomesInformed(CkReductionMsg* m)
 {
   delete m;
-  _ckRescaleHomesInformed();
+  _ckRescaleStageDone();
 }
+
+void LBManager::RescaleSectionStage() { _ckRescaleSectionStage(); }
 
 void LBManager::rescaleFinished(int seq)
 {

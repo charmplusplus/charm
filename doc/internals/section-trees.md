@@ -85,8 +85,8 @@ A member may contribute with a copy of its section proxy's cookie
 (`proxy.ckGetSectionInfo()`) instead of a cookie from `CkGetSectionInfo`, as
 a program must whose section only reduces and never receives a multicast
 (charm issue #3351). `contribute` sends such a contribution to the cookie's
-PE, the home PE. There `recvRedMsg` sees the record's tag and hands the
-message to the record's `cur` as a contribution sent on from an old tree
+PE, the home PE. There `recvRedMsg` sees that the cookie has no `home`, as
+only a proxy's cookie, and hands the message to the record's `cur` as a contribution sent on from an old tree
 (`sourceFlag` 0, `rebuilt` 0): it is counted only in `gcount`, and the root
 completes the reduction (`mixTreeUp`) when every member has contributed.
 The proxy cookie's `redNo` starts at 0 and each copy counts the
@@ -193,15 +193,98 @@ seeds with the order switched off; with 40 rounds, 10 of 20). The same test cove
 while sub-section results are arriving, a client set from inside an inline
 client, and the load balancer's record of a multicast sent off home.
 
+## Rescale
+
+A proxy's cookie, whose copies are anywhere in the program's data, names the
+section by a pair that never changes: the address of its record on its first
+home PE, and the number that PE's process had at the start of the run
+(`_ckRescaleStartNode`; a process that joined has the next number no process
+had before). `sectionHomes`, the same on every PE, gives for each such number
+the PE that has its sections now; it is empty, and the number is the PE,
+until a rescale changes the PEs. On that PE the record is at the address in
+the cookie if the PE made the section, else in `inherited`.
+
 A rescale (`rescale.md`) in which every PE stays leaves the sections as they
-are. One that removes or adds PEs is refused once any PE has made a section
-(`CkReductionCounts::sectionsMade`, counted in `setProxyCookie`;
-[feature-combinations.md](feature-combinations.md), P49). To support it, the
-records and root entries of the sections homed on a PE that leaves would have
-to move, and the forwarding order (`seqTo`, `seqFrom`, `early`), which is keyed
-by PE number, would have to be reset: after a renumbering a PE's `seqTo` no
-longer matches the home's `seqFrom` for its new number, and a new PE that
-reuses a number starts below it.
+are. One that adds PEs only adds them to `sectionHomes`; they get the table
+from PE 0.
+
+A PE that leaves hands its sections over. At the end of a step that carries a
+request to remove PEs, every unavailable PE sends the records of its array
+sections (name, members, branching factor, reduction number, client; the
+records of a cross-array section together, with its final client) to one
+of the available PEs, `heirOf`, which every PE computes from the step's
+availability vector (`CkSectionsSend`). It contributes its values for the
+step (`CentralLB::RescaleSectionsArrived`) after the answer, so the rescale
+point is ordered when every record has arrived. The receiver keeps them
+packed, and unpacks them only in a rescale in which the sender leaves and it
+is the sender's heir: a request can be refused after its step has sent the
+records, and at the next request the heir of the same PE can be another one.
+At the rescale point a PE that leaves packs its records once more; if the
+bytes differ from those it sent (a section was made, given another client or
+used for a reduction), the point is postponed (vote entry 8), and the next
+step sends them again.
+
+A record lives as long as the program, also when its array is destroyed. Such a
+section refuses no removal, whatever its client, and `buildTrees` empties its
+member list, so its new tree has no member (test: `shrink -deadsection`).
+
+The sub-sections of a cross-array section have the same home, so they get the
+same next home, which makes a new final reducer and shared callback for them
+(`pupSection`). The result of one sub-section can wait in the reducer
+for the others. Each result counts there as a section contribution until the
+last one arrives, so the vote postpones the point while one waits.
+
+After a rescale that removes PEs, `rescaleReset` runs on every PE that stays.
+Nothing is in flight then: the vote at the rescale point has found no section contribution open
+and no entry method message (entries 2 and 6). It
+
+- unpacks the records from PEs that left into `homes` and `inherited`;
+- replaces each section's root entry by a new one, as a rebuild does, with
+  the old one's member list, branching factor, reduction number and client,
+  whose PE is renumbered;
+- frees every other tree entry;
+- clears `seqTo` and `seqFrom`, which are keyed by PE number;
+- adds 1 to `_ckSectionEpoch`, the number of rescales that removed PEs. A PE
+  that joins gets the number from PE 0.
+
+`sectionsRefusingRemoval` counts the sections that cannot be kept, and the
+request is refused at its step ([combo P49],
+[feature-combinations.md](feature-combinations.md)): group sections, whose
+member list is PE numbers, and sections whose client runs on a PE that is
+unavailable at the step (a C function there, or an entry
+method of one group branch, nodegroup branch or chare there; `clientStays`).
+It is refused too on any PE that has made a CkDyn section ([ckdyn.md](ckdyn.md),
+"Sections"): `CkDynMgr`'s table and its section ids hold PE numbers.
+
+Then the trees are built again, before the program goes on, in a second stage
+of the end of the rescale (`_ckRescaleStageDone` in `ckrescale.C`). It follows
+the first, in which the homes of the array elements learn where these are. The
+home PE of each section asks the elements' homes for the members' PEs
+(`buildTrees`, `locateMembers`) and sets the tree up over these
+(`initCookie`), without a message to any member. The rescale is complete when
+every root is ready.
+
+A member's cookie, a variable of the program, names a tree entry that is gone,
+but also holds the section's name (`home`, `name`) and the epoch it was made
+in. The setup records the new entry of each PE under the section's name in
+`treeEntries`. `contribute`, which has the cookie by reference, replaces the
+entry in a cookie of an older epoch by the one of its PE
+(`CkSectionRefreshCookie`) and keeps the reduction number. So does
+`CkSectionInfo::pup` when it packs a cookie: a member that moves takes along
+the entry of the PE it was on at the rescale, which counts its contributions.
+So a cookie of an older epoch is always on the PE where its member was at the
+last rescale that removed PEs. Copies of a cookie get the same entry. The
+trees must be complete before a member contributes, because a reduction with
+contributions through two trees can stall (issue #4670).
+
+A member's copy of the proxy's cookie (above) has no `home`; it names the
+section and not an entry. `contribute` sends to the PE that has the section now
+(`homePe`), and `recvRedMsg` finds the record there (`findRecord`).
+
+A cookie that the program packs as bytes, or takes from a multicast message
+that was buffered while its element moved after the rescale, is not replaced
+when it leaves the PE. `contribute` aborts if the section has no entry on the
+new PE ([combo P49]); if it has one, the reduction does not complete.
 
 The proxy itself holds the manager's group id, not a pointer to a branch
 (`CProxy::ckDelegatedTo` in `charm++.h` looks the calling PE's branch up at

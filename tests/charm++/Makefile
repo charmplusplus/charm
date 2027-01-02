@@ -6,6 +6,7 @@ DIRS = \
   simplearrayhello \
   cxx_standard \
   ckdyn \
+  ckloop \
   migratable_threads \
   provisioning \
   load_balancing \
@@ -28,6 +29,8 @@ DIRS = \
   io_post_tag \
   io_serveread \
   groupdep_creator \
+  singleton_ids \
+  create_in_init \
   sparse \
   sparse-coro \
   reductionTesting \

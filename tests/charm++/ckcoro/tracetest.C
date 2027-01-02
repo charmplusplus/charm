@@ -9,8 +9,14 @@
 // constructor, outside any coroutine). fan() runs FAN_TASKS tasks that never
 // wait: their runs are part of fan()'s one execution, so the logs hold
 // exactly TRACE_ELEMS begin events for fan().
+// The main chare registers a user event and a user stat from strings it
+// overwrites and frees right after, and each element logs one note and one
+// bracketed note: the names must be in the .sts file and the notes in the
+// logs (also checked by trace-test).
 #include "tracetest.decl.h"
 #include "ckcoro.h"
+#include <cstdlib>
+#include <cstring>
 
 #define TRACE_ELEMS 4
 #define TRACE_ROUNDS 10
@@ -23,6 +29,14 @@ public:
   TraceMain(CkArgMsg* m) {
     delete m;
     traceMain = thisProxy;
+    char* name = strdup("tracetest-event");
+    traceRegisterUserEvent(name, 911);
+    memset(name, 'x', strlen(name));
+    free(name);
+    name = strdup("tracetest-stat");
+    traceRegisterUserStat(name, 912);
+    memset(name, 'x', strlen(name));
+    free(name);
     CProxy_Stepper a = CProxy_Stepper::ckNew(TRACE_ELEMS);
     a.fan();
     a.run();
@@ -57,6 +71,8 @@ public:
 
   ck::coroutine run() {
     CK_MIGRATABLE {
+      traceUserSuppliedNote("tracetest-note");
+      traceUserSuppliedBracketedNote("tracetest-bracket", 911, CkWallTimer(), CkWallTimer());
       for (round = 0; round < TRACE_ROUNDS; round++) {
         CK_LABEL("work") {
           for (int i = 1; i <= 1000; i++) sum += 1.0 / i;

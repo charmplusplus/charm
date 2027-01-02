@@ -13,9 +13,10 @@
  *             has a contribution open (start with +rescale_max_postponements 1:
  *             the request must not be refused).
  *   refused   as nostep, with a request that is refused at once.
- *   section   the program has a section, so the step refuses the request. The
- *             restarted run asks again to remove the last PE: carried out, or
- *             refused if it is given -delegate and delegates the section again.
+ *   step      the step refuses the request: the program has a section of a group.
+ *             The restarted run has none, and removes its last PE.
+ *   join      as nostep. The restarted run adds a process that waits to join
+ *             (run it with expand.sh).
  *   second    a request without a give-up time removes the last PE; then as nostep.
  *   middle    as second, but the PE removed is PE 1, so the PEs after it are
  *             renumbered (4 or more PEs).
@@ -38,6 +39,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "ckmulticast.h"
 #include "ckrescale.h"
 #include "giveup.decl.h"
 
@@ -53,7 +55,7 @@ class Main : public CBase_Main {
   int it = 0, last = 0;  // last: the iteration that ends a restarted run
   int seq = 0, outcome = 0, expiredSeq = 0, requests = 0, startPes = 0;
   int stepEvery = 2;  // a load balancing step at every such iteration; 0: none
-  CProxySection_Cell section;  // mode section
+  CProxySection_Member section;  // mode step
   bool inPoint = false;  // mode inpoint: the time passed in the rescale point
   double giveUpAt = 0;
   bool restarted = false, waitOver = false, lastLeft = false, otherDone = false;
@@ -86,13 +88,6 @@ class Main : public CBase_Main {
   }
   // A timer set after a request's, for at least as long, fires after it.
   void waitAfter(double s) { CcdCallFnAfter([](void *, double) { mainProxy.waited(); }, nullptr, s * 1000); }
-  // -delegate, an option of the restarted run
-  static bool delegates() {
-    char **argv = CkGetArgv();
-    for (int i = 1; argv[i] != nullptr; i++)
-      if (!strcmp(argv[i], "-delegate")) return true;
-    return false;
-  }
   bool saves() const { return mode != "intime" && mode != "replaced" && mode != "other" && !holds(); }
 
  public:
@@ -105,11 +100,17 @@ class Main : public CBase_Main {
     mainProxy = thisProxy;
     startPes = CkNumPes();
     withhold = mode == "postponed";
-    if (mode == "nostep" || mode == "refused" || mode == "other") stepEvery = 0;
+    if (mode == "nostep" || mode == "join" || mode == "refused" || mode == "other") stepEvery = 0;
     if (holds()) stepEvery = 1;
     if (mode == "inpoint") CcdCallOnConditionKeep(CcdSCHEDLOOP, passTime, this);
     cells = CProxy_Cell::ckNew(CELLS);
-    if (mode == "section") section = CProxySection_Cell::ckNew(cells, 0, CELLS - 1, 2);
+    if (mode == "step") {
+      std::vector<int> pes(CkNumPes());
+      for (int pe = 0; pe < CkNumPes(); pe++) pes[pe] = pe;
+      const CkGroupID members = CProxy_Member::ckNew();
+      section = CProxySection_Member(members, pes.data(), CkNumPes());
+      section.ckSectionDelegate(CProxy_CkMulticastMgr(CProxy_CkMulticastMgr::ckNew()).ckLocalBranch());
+    }
     if (holds()) {
       CProxy_Hole holes = CProxy_Hole::ckNew();
       holes.doneInserting();
@@ -121,7 +122,6 @@ class Main : public CBase_Main {
 
   void pup(PUP::er &p) {
     p | mode; p | dir; p | it; p | startPes;
-    if (mode == "section") p | section;
     if (p.isUnpacking()) {
       restarted = true;
       last = it + 4;
@@ -177,12 +177,12 @@ class Main : public CBase_Main {
       return;
     }
     outcome = r.outcome;
-    if (mode == "section" && outcome == CK_RESCALE_REFUSED && !strstr(r.text, "[combo P49]"))
+    if (mode == "step" && !restarted &&
+        (outcome != CK_RESCALE_REFUSED || !strstr(r.text, "[combo P49]")))
       CkAbort("giveup: the request was not refused for the section\n");
     const bool first = (mode == "second" || mode == "middle") && r.seq == 1;
-    const int expected = restarted && !delegates() ? CK_RESCALE_CARRIED_OUT
-                         : mode == "refused" || mode == "other" || mode == "section"
-                             ? CK_RESCALE_REFUSED
+    const int expected = restarted ? CK_RESCALE_CARRIED_OUT
+                         : mode == "refused" || mode == "other" || mode == "step" ? CK_RESCALE_REFUSED
                          : first || mode == "replaced" ? CK_RESCALE_CARRIED_OUT
                          : mode == "intime" && outcome == CK_RESCALE_CARRIED_OUT
                              ? CK_RESCALE_CARRIED_OUT  // or expired, on a slow machine
@@ -212,7 +212,13 @@ class Main : public CBase_Main {
     const CmiInt8 want = (CmiInt8)it * CELLS + CELLS * (CELLS - 1) / 2;
     if (s != want)
       CkAbort("giveup: iteration %d: sum %lld, expected %lld\n", it, (long long)s, (long long)want);
-    if (restarted && it >= last && (mode != "section" || outcome != 0)) {
+    if (restarted && mode == "join" && requests == 0) {
+      last = it + 4;
+      if (CkRescaleWaiting() > 0) request(CkNumPes() + 1, {}, 0);
+    }
+    const int change = mode == "step" ? -1 : mode == "join" ? 1 : 0;
+    if (restarted && it >= last && (change == 0 || outcome != 0)) {
+      if (change != 0 && CkNumPes() != startPes + change) CkAbort("giveup: %d PEs\n", CkNumPes());
       CkPrintf("giveup: PASSED after the restart, %d PEs\n", CkNumPes());
       CkExit();
       return;
@@ -266,10 +272,7 @@ class Main : public CBase_Main {
   // Also called at the restart, with no status.
   void written(CkCheckpointStatusMsg *m) {
     if (restarted) {
-      if (mode == "section") {
-        if (delegates()) section.ckAutoDelegate();
-        requestLast(0);
-      }
+      if (mode == "step") requestLast(0);
       next();
       return;
     }
@@ -304,6 +307,12 @@ class Cell : public CBase_Cell {
   void ResumeFromSync() {
     if (!withhold || thisIndex == 0) give();
   }
+};
+
+class Member : public CBase_Member {
+ public:
+  Member() {}
+  Member(CkMigrateMessage *m) : CBase_Member(m) {}
 };
 
 class Hole : public CBase_Hole {

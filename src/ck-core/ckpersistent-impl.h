@@ -324,7 +324,7 @@ struct CkPersistentMigrationCounts {
   uint64_t msgCopiesParked;   // such copies whose completion the test gate held (CkPersistentGateCopiesForTest)
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
-// For tests: whether +region_messages is on (Message mode).
+// Whether +region_messages is on (Message mode).
 bool CkPersistentMessageMode();
 // For tests: the bytes of the header of a put or get by message, which one
 // message's limit leaves room for, with 1 KiB more (M121).

@@ -12,7 +12,17 @@ mainmodule shrink {
   readonly CProxy_Grid grid;
   readonly int numCells;
   readonly bool startup;
+  initproc void earlyChare();
+  initnode void otherProgram();
   readonly bool loops;
+  readonly bool setClientOften;
+  readonly bool cross;
+  readonly bool copies;
+  readonly bool half;
+  readonly bool atResume;
+  readonly bool staleMap;
+  readonly bool resetGroup;
+  readonly bool regionMessages;
   readonly CkGroupID mcastId;
   readonly CProxySection_Cell sectionProxy;
   message SectionMsg;
@@ -20,6 +30,7 @@ mainmodule shrink {
     entry Main(CkArgMsg *m);
     entry void next();
     entry void inserted();
+    entry void halfDone();
     entry void earlyArrived();
     entry void reusedArrived();
     entry void gridPinged();
@@ -27,7 +38,9 @@ mainmodule shrink {
     entry void ioReady(Ck::IO::SessionReadyMsg *m);
     entry [reductiontarget] void sum(CmiInt8 s);
     entry [reductiontarget] void sectionSum(CmiInt8 s);
-    entry void dynMade();
+    entry [reductiontarget] void partSum(CmiInt8 s);
+    entry [reductiontarget] void ownDone();
+    entry [reductiontarget] void lateSectionSum(CmiInt8 s);
     entry void passed();
     entry [reductiontarget] void census(int n[len], int len);
     entry [reductiontarget] void branchCount(int n);
@@ -40,15 +53,22 @@ mainmodule shrink {
     entry void writeCheckpoint();
     entry void written();
     entry [reductiontarget] void marksChecked();
+    entry void destroyDead();
     entry [reductiontarget] void freshCount(int n);
     entry [reductiontarget] void lateNodeCount(int n);
     entry void lateNodeMade(CkGroupID g);
     entry void pingLateNodes();
     entry void heard(int pe, int leaving);
     entry void workerAnswered(int pe);
+    entry void briefMade(CmiUInt8 id);
+    entry void briefsAreGone();
+    entry void workerMade(CkChareID w);
     entry void demandMade();
     entry void propMade();
     entry [reductiontarget] void keptCount(int n);
+    entry void donePart();
+    entry void doneDestroyed();
+    entry [reductiontarget] void countedCount(int n, int made[n]);
   };
   array [1D] Cell {
     entry Cell(bool twin);
@@ -56,10 +76,25 @@ mainmodule shrink {
     entry void recv(int it, CmiInt8 v);
     entry void balance();
     entry void section(SectionMsg *m);
+    entry void contributeAgain(bool wrong);
+    entry void takeCopy(CProxySection_Cell s);
+    entry void multicastOwn();
+    entry void contributeOwn();
+    entry void ownSection(SectionMsg *m);
+    entry void release();
+    entry [reductiontarget] void ownSum(CmiInt8 s);
   };
-  chare Worker {
+  chare Brief {
+    entry Brief();
+    entry Brief(int, int);
+    entry void tell();
+  };
+  chare [migratable] Worker {
     entry Worker();
     entry void ping();
+  };
+  array [1D] Dead {
+    entry Dead();
   };
   array [1D] Demand {
     entry Demand();
@@ -88,6 +123,12 @@ mainmodule shrink {
   array [6D] Fresh {
     entry Fresh(int start);
   };
+  array [1D] Holder {
+    entry Holder(int round);
+    entry void landed();
+    entry void destroyRegion();
+    entry void destroyed();
+  };
   nodegroup [migratable] LateNode {
     entry LateNode();
     entry [exclusive] void ping();
@@ -103,6 +144,9 @@ mainmodule shrink {
   };
   array [1D] Kept {
     entry Kept();
+  };
+  array [2D] Counted {
+    entry Counted();
   };
   array [1D] Mapped {
     entry Mapped();
@@ -120,6 +164,12 @@ mainmodule shrink {
   };
   group [migratable] Branch {
     entry Branch();
+    entry void useChares(CProxy_Worker worker);
+    entry void briefsGone(int workerPe, int makerPe);
+    entry void makeWorker(int pe);
+    entry void deadChare();
+    entry void pokeChare(CProxy_Brief b);
+    entry void pokeAgain();
     entry void make(int round, CProxy_Fresh fresh);
     entry void pingLate();
     entry void ping(int it);
@@ -128,12 +178,18 @@ mainmodule shrink {
     entry void pingReused();
     entry void announced(CkDataMsg *m);
     entry void makeLateChare();
+    entry void makeDead(CProxy_Dead dead);
     entry void checkpointLate();
     entry void mark();
     entry void checkMark();
-    entry void makeSection(int kind);
+    entry void makeSection(int cClient, bool lateClient, bool partClients);
+    entry void dynSection(int run);
     entry void haveSection(CProxySection_Cell s);
+    entry [reductiontarget] void sectionSum(CmiInt8 s);
     entry void multicast(int it);
+    entry void doneTarget(CkTarget t, int owner, int round);
+    entry void putDone();
+    entry void getDone();
   };
   nodegroup [migratable] NodeBranch {
     entry NodeBranch();

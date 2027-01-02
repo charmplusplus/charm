@@ -51,9 +51,6 @@ CkpvExtern(int, _lb_obj_index);  // for lbdb user data for obj index
 #endif                           // CMK_LBDB_ON
 
 CpvExtern(std::vector<NcpyOperationInfo*>, newZCPupGets);  // used for ZC Pup
-#ifndef CMK_CHARE_USE_PTR
-CkpvExtern(int, currentChareIdx);
-#endif
 
 #if CMK_GPU
 #include <deque>
@@ -503,6 +500,14 @@ public:
     }
   }  // End of indexInit
 
+  // The arrays without an end share handle 1, whose homes are hashed.
+  int registerArray(const CkArrayIndex& numElements, CkArrayID aid)
+  {
+    if (numElements.dimension != 0) return 0;
+    dynamicIns[1] = true;
+    return 1;
+  }
+
   int procNum(int arrayHdl, const CkArrayIndex& i)
   {
     if (i.dimension == 1)
@@ -687,6 +692,7 @@ public:
     int idx = amaps.size();
     amaps.resize(idx + 1);
     amaps[idx] = new arrayMapInfo(numElements);
+    if (numElements.dimension == 0) dynamicIns[idx] = true;  // for RRMap::procNum
     return idx;
   }
 
@@ -702,7 +708,6 @@ public:
     auto& info = amaps[arrayHdl];
     if (info->_nelems.dimension == 0)
     {
-      dynamicIns[arrayHdl] = true;
       return RRMap::procNum(arrayHdl, i);
     }
 
@@ -1204,7 +1209,7 @@ public:
       CkAbort("CkArrayIndex has more than 6 dimensions!");
     }
 
-    return mapping[flati];
+    return (flati >= 0 && flati < (int)mapping.size()) ? mapping[flati] : -1;
   }
 
   void pup(PUP::er& p)
@@ -1271,7 +1276,7 @@ public:
       CkAbort("CkArrayIndex has more than 1 dimension for a 1D map!");
     }
 
-    return mapping[flati];
+    return (flati >= 0 && flati < (int)mapping.size()) ? mapping[flati] : -1;
   }
 
   void pup(PUP::er& p){
@@ -1619,7 +1624,7 @@ public:
     CkpvInitialize(double*, rem);
     DEBC((AA "Creating PropMap\n" AB));
   }
-  PropMap(CkMigrateMessage* m) {}
+  PropMap(CkMigrateMessage* m) { CkpvInitialize(double*, rem); }
   int registerArray(const CkArrayIndex& numElements, CkArrayID aid)
   {
     int idx = arrs.size();
@@ -3642,39 +3647,10 @@ static int ceilLog2(CmiUInt8 n)
 
 const Layout& getLayout() { return CksvAccess(_objidLayout); }
 
-// Precedes the layout in a checkpoint and also marks the format of the group
-// records read after it, so that a checkpoint written without one (by a build
-// before the 64-bit object id redesign), with "OBJ1" (no collection widths) or
-// with "OBJ2" (LBManager record without useBarrier) fails here, not by misreading
-// what follows.
-static const int LAYOUT_MARKER = 0x4F424A33;  // "OBJ3"
-static const int LAYOUT_MARKER_OBJ2 = 0x4F424A32;
-
+// The build identity that precedes the readonlies (CkPupROData) makes a
+// checkpoint of another build or with other field widths fail before this.
 void pupLayout(PUP::er& p)
 {
-  int marker = LAYOUT_MARKER;
-  p | marker;
-  if (p.isUnpacking() && marker == LAYOUT_MARKER_OBJ2)
-    CkAbort("Checkpoint was written by an older Charm++ 9 build (9.0.0-beta1 or an"
-            " earlier development build), whose group records this build cannot read;"
-            " rewrite the checkpoint with this build.\n");
-  if (p.isUnpacking() && marker != LAYOUT_MARKER)
-    CkAbort("Checkpoint has no current object id layout record (written by a Charm++"
-            " build before the 64-bit object id redesign or its part 2, or corrupt);"
-            " this build cannot restore it.\n");
-  // The field widths of both layouts: ids restored from the checkpoint were cut
-  // with them, so a build with other widths must not misdecode them.
-  int collectionBits = ObjID::bits::COLLECTION_BITS;
-  int wideCollectionBits = ObjID::bits::WIDE_COLLECTION_BITS;
-  p | collectionBits;
-  p | wideCollectionBits;
-  if (p.isUnpacking() && (collectionBits != ObjID::bits::COLLECTION_BITS ||
-                          wideCollectionBits != ObjID::bits::WIDE_COLLECTION_BITS))
-    CkAbort("Checkpoint was written by a Charm++ build with %d collection bits in"
-            " element ids (%d wide); this build has %d (%d wide). Restore it with a"
-            " build of the same -DCMK_OBJID_COLLECTION_BITS.\n",
-            collectionBits, wideCollectionBits, (int)ObjID::bits::COLLECTION_BITS,
-            (int)ObjID::bits::WIDE_COLLECTION_BITS);
   if (p.isUnpacking())
   {
     Layout restored;
@@ -4448,7 +4424,6 @@ void CkLocMgr::informHome(const CkArrayIndex& idx, const CkLocEntry& e)
 
 void CkLocMgr::rescaleReset()
 {
-  map->rescaleReset();
   homeLives.clear();
   std::map<int, std::pair<std::vector<CkArrayIndex>, std::vector<CkLocEntry>>> notices;
   for (const auto& entry : hash)
@@ -4495,9 +4470,73 @@ void CkLocationRescaleReset()
     // index's new home cannot trace to the index.
     ck::objid::indexTable().forgetAll();
   }
-  const int numGroups = CkpvAccess(_groupIDTable)->size();
-  int i;
+  // By number: a map's rescaleReset() that creates a group is found below.
+  const size_t numGroups = CkpvAccess(_groupIDTable)->size();
+  for (size_t g = 0; g < numGroups; g++)
+  {
+    const CkGroupID id = (*CkpvAccess(_groupIDTable))[g];
+    if (auto* map = dynamic_cast<CkArrayMap*>(CkpvAccess(_groupTable)->find(id).getObj()))
+      map->rescaleReset();
+    if (CkpvAccess(_groupIDTable)->size() != numGroups)
+      CkAbort("Rescale: rescaleReset() of the array map %s created a group or an array. It may "
+              "only recompute the map's own data (manual, \"Array Map\") [combo P26]\n",
+              _chareTable[CkpvAccess(_groupTable)->find(id).getcIdx()]->name);
+  }
   CKLOCMGR_LOOP(mgr->rescaleReset(););
+}
+
+// Up to 64 indices spread over the extent, the last one included: a block map's
+// answers for the elements on PE 0 can be right when others are wrong. Their
+// distances vary: a cyclic map's answers for the multiples of one stride can agree.
+void CkLocMgr::rescaleHomes(std::vector<int>& homes, size_t* next)
+{
+  if (!compressor) return;  // hashed homes do not depend on the map
+  const bool shorts = bounds.dimension > 3;
+  auto extent = [&](int d) { return (CmiUInt8)(shorts ? bounds.indexShorts[d] : bounds.index[d]); };
+  CmiUInt8 size = 1;
+  for (int d = 0; d < bounds.dimension; d++) size *= extent(d);
+  const CmiUInt8 n = std::min(size, (CmiUInt8)64);
+  for (CmiUInt8 i = 0; i < n; i++)
+  {
+    CmiUInt8 at = n > 1 ? i * (size - 1) / (n - 1) : 0;
+    if (i + 1 < n) at += i * i % ((i + 1) * (size - 1) / (n - 1) - at);
+    CkArrayIndex idx = bounds;
+    for (int d = bounds.dimension - 1; d >= 0; d--)
+    {
+      if (shorts)
+        idx.indexShorts[d] = (short)(at % extent(d));
+      else
+        idx.index[d] = (int)(at % extent(d));
+      at /= extent(d);
+    }
+    const int mine = homePe(idx);
+    if (next == nullptr)
+    {
+      homes.push_back(mine);
+      continue;
+    }
+    if (*next >= homes.size())
+      CkAbort("Rescale: PE %d has joined, and has more arrays than PE 0 told it of\n", CkMyPe());
+    const int home = homes[(*next)++];
+    if (home != mine)
+      CkAbort("Rescale: PE %d has joined, and its array map %s gives index %s the home PE %d, "
+              "but PE 0's gives PE %d. A map that keeps the number of PEs, or something computed "
+              "from it, must compute it again in rescaleReset(), and its pup must restore the "
+              "rest of its state on the new PE (manual, \"Array Map\") [combo P26]\n",
+              CkMyPe(), _chareTable[CkpvAccess(_groupTable)->find(mapID).getcIdx()]->name,
+              idx2str(idx), mine, home);
+  }
+}
+
+void CkLocationRescaleGetHomes(std::vector<int>& homes)
+{
+  CKLOCMGR_LOOP(mgr->rescaleHomes(homes, nullptr););
+}
+
+void CkLocationRescaleCheckHomes(std::vector<int>& homes)
+{
+  size_t next = 0;
+  CKLOCMGR_LOOP(mgr->rescaleHomes(homes, &next););
 }
 
 // Life tags (section 3.5): unique per creation in the run, so the home can tell a
@@ -4634,15 +4673,7 @@ bool CkLocMgr::addElementToRec(CkLocRec* rec, CkArray* mgr, CkMigratable* elt,
   i.locRec = rec;
   i.chareType = _entryTable[ctorIdx]->chareIdx;
 
-#ifndef CMK_CHARE_USE_PTR
-  int callingChareIdx = CkpvAccess(currentChareIdx);
-  CkpvAccess(currentChareIdx) = -1;
-#endif
-
   const bool alive = rec->invokeEntry(elt, ctorMsg, ctorIdx, true);
-#ifndef CMK_CHARE_USE_PTR
-  CkpvAccess(currentChareIdx) = callingChareIdx;
-#endif
   if (!alive) return false;
 
 #if CMK_OUT_OF_CORE

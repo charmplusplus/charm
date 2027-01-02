@@ -30,6 +30,11 @@ or example that needs one of their modules (`tests/charm++/collide`,
 `examples/charm++/wave2d`) runs in that job, and its directory is in the job's
 list in `.github/ci/plan.py`.
 
+`reconverse-linux-arm8` also builds AMPI with `--with-production` and runs
+`tests/ampi/chkpt` and `tests/ampi/async_migrate`, whose ranks resume on another
+PE. On arm64, optimized code can keep the address of a PE's thread-local data in
+a register across a suspend; the `-g` builds of the other jobs do not.
+
 ## What a pull request's changed files leave out
 
 The `plan` job (`.github/ci/plan.py`) lists the files a pull request changes

@@ -1,0 +1,22 @@
+mainmodule chanrestart {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_F f;
+
+  mainchare [migratable] Main {
+    entry Main(CkArgMsg* m);
+    entry void quiet();
+    entry void checkpointed();
+    entry void ids(CmiUInt8 restored, CmiUInt8 fresh);
+    entry void ev(int kind, int a);
+    entry void wrong(int tag, int index, double expected, double got);
+  };
+
+  array [1D] F {
+    entry F();
+    entry void setup();
+    entry void take(CkChannel ch);
+    entry void put(int tag);
+    entry void arrived(CkDataMsg* m);
+    entry void sent();
+  };
+};
