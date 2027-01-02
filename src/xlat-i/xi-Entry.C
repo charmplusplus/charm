@@ -159,16 +159,17 @@ void Entry::check() {
                      "sends [combo P61]",
                      first_line_);
 
-  // The direct call of an [inline] or [local] entry method would pass the
-  // buffer descriptor itself: no transfer, post entry method or source
-  // callback runs on that path.
+  // Rule P88: [inline] and [local] entry methods take plain parameters only.
+  // One rule for every container and parameter kind, though the shapes it
+  // refuses differed (some did not compile, some worked, and a chare or group
+  // [inline] call on the receiver's PE skipped the transfer): none has a user.
   if ((isInline() || isLocal()) && param && param->hasRdma()) {
+    const char* attr = isInline() ? "'inline'" : "'local'";
     XStr msg;
-    msg << "the " << (isInline() ? "'inline'" : "'local'") << " entry method "
-        << container->baseName(0) << "::" << name
-        << " cannot take nocopy, nocopypost or nocopydevice parameters: its direct "
-           "call makes no zero-copy transfer; use plain parameters, or drop the "
-        << (isInline() ? "'inline'" : "'local'") << " attribute [combo P88]";
+    msg << "the " << attr << " entry method " << container->baseName(0) << "::" << name
+        << " cannot take nocopy, nocopypost or nocopydevice parameters: [inline] and "
+           "[local] entry methods take plain parameters only; remove the "
+        << attr << " attribute, or use plain parameters [combo P88]";
     XLAT_ERROR_NOCOL(msg.get_string(), first_line_);
   }
 

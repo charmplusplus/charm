@@ -480,7 +480,7 @@ void Parameter::marshallRdmaParameters(XStr& str) {
     // broadcast, passes here: a CK_BUFFER_NOREG source is refused. Not a
     // point-to-point send of an entry that also has a nocopydevice parameter:
     // it takes the device marshalling branch, which does not call this. ([inline]
-    // and [local] entries with such a parameter are refused, Entry::check.)
+    // and [local] entries take plain parameters only: rule P88, Entry::check.)
     str << "  if (ncpyBuffer_" << name << ".regMode == CK_BUFFER_NOREG)\n"
         << "    CkAbort(\"The source of parameter " << name << " of the entry method "
         << entry->getContainer()->baseName(0) << "::" << entry->name

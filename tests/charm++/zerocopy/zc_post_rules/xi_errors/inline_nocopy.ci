@@ -1,4 +1,4 @@
-// error: the 'inline' entry method A::f cannot take nocopy, nocopypost or nocopydevice parameters: its direct call makes no zero-copy transfer; use plain parameters, or drop the 'inline' attribute [combo P88]
+// error: the 'inline' entry method A::f cannot take nocopy, nocopypost or nocopydevice parameters: [inline] and [local] entry methods take plain parameters only; remove the 'inline' attribute, or use plain parameters [combo P88]
 module xe_inline_nocopy {
   array [1D] A {
     entry A();

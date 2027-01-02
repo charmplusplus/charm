@@ -1,4 +1,4 @@
-// error: the 'local' entry method G::f cannot take nocopy, nocopypost or nocopydevice parameters: its direct call makes no zero-copy transfer; use plain parameters, or drop the 'local' attribute [combo P88]
+// error: the 'local' entry method G::f cannot take nocopy, nocopypost or nocopydevice parameters: [inline] and [local] entry methods take plain parameters only; remove the 'local' attribute, or use plain parameters [combo P88]
 module xe_local_nocopy {
   group G {
     entry G();
