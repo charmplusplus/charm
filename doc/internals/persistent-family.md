@@ -249,9 +249,13 @@ PE's Converse counters (at most 65,536, `+counter_table`) until `cb` runs;
 past the limit `CmiCounterCreate` aborts. The manual points to `.local` for
 many transfers. No `.done` counter outlives its transfer, so a rescale that
 gives the process another PE number finds none: quiescence detection counts
-each from the moment it is made (at the issue; for a get in message mode at
-the reply, and the request and reply messages before that) until its action
-runs, and the rescale point checks quiescence.
+each from the moment it is made until its action runs, and the rescale point
+checks quiescence. It is made at the issue; in message mode at the
+transfer's completion: for a get in `getComplete`, at the reply or, for a
+destination in device memory, once the reply's copy into it has completed
+(`runCopy`), and for a put through a device region in `runCopy`, once its
+source has been read (the request, reply and data messages and the copies
+before that are counted themselves).
 
 The load-balancer edge: for an array owner, `recordEdge` adds the transfer's
 bytes to the load-balancing database's communication graph as a message from
@@ -1403,7 +1407,8 @@ run), and an element may keep using its targets after its `AtSync` (M42:
 suspended (for example in a get's `.done` with `CkCallbackResumeThread`): its
 thread does not migrate, and the manual's rule (Kale's decision Q252) forbids
 its migration until the entry method returns. The Gets hold ends in
-`handleGetReply` before `.done` resumes such a thread. Regions and counters still abort under
+`getComplete` (from `handleGetReply`, or from `runCopy` once a reply's copy
+into device memory has completed) before `.done` resumes such a thread. Regions and counters still abort under
 `+LBNoSyncResume` (P62): no program needs the flag with them. The choice is static, made from the owner's kind alone on both sides
 (`msgKind`: at the origin from the target's owner, at the owner from its
 record, `msgOwner`): a target goes by messages when its owner is an array
@@ -1498,9 +1503,13 @@ destination) may be used again. A put's source is copied into the message,
 so `putMsg` completes it at once with `CmiCounterContribute` on the `.local`
 counter (`localIssued` counted as for a direct put) or on the transfer's
 `.done` counter (`doneCounter`): the action or callback runs from the
-scheduler, as a direct in-process put's does (`putSourceDone`). A get's
-completes in `getComplete`, which `handleGetReply` calls once the reply's
-bytes are in its destination. Neither needs an acknowledgement from the owner.
+scheduler, as a direct in-process put's does (`putSourceDone`). Through a
+device region (`putStaged`, for more than 0 bytes or with a stream) the
+source is read only after its stream's work, so `putSourceDone` runs in
+`runCopy`, once the put's message has been sent ("Device regions" below). A
+get's completes in `getComplete`, which `handleGetReply` calls once the
+reply's bytes are in its destination, or `runCopy` once a reply's copy into
+device memory has completed. Neither needs an acknowledgement from the owner.
 
 **Counts** (hazard 1 of the survey). Each origin entry counts its message
 transfers in `staged` (puts, signals and gets), apart from `issued`; both
