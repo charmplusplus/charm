@@ -19,8 +19,9 @@
 // keeps running until the exit, so the Pingee can migrate after Main sent the
 // check, and the reduction of an earlier migration can still be on its way to
 // Main: Main's count is at most the Pingee's. RotateLB migrates each object to
-// the next PE at every step, so the Pingee's PE follows from its count, and
-// with more than one PE it must have migrated at least once. Each failed check
+// the next PE at every step, so the Pingee's PE follows from its count. With
+// more than one PE, Main holds the check until the Pingee's first migration
+// and aborts if none comes within 30 s. Each failed check
 // adds to the countErrors reduction, so a production build, where CkAssert
 // does nothing, checks the same.
 
@@ -56,6 +57,7 @@ class Main : public CBase_Main
 private:
   int migrations{0};
   bool errorsCounted{false};
+  bool checkWaits{false};  // with several PEs the check waits for a migration
 
 public:
   Main(CkArgMsg* msg)
@@ -76,6 +78,12 @@ public:
 
   void check()
   {
+    if (CkNumPes() > 1 && migrations == 0)
+    {
+      checkWaits = true;  // the balancer's timer keeps running; migrated() resumes
+      CcdCallFnAfter(noMigration, this, 30000);
+      return;
+    }
     CkPrintf("Main is in phase check\n");
     pingeesProxy.check(migrations);
     CkStartQD(CkCallback(CkIndex_Main::exit(), mainProxy));
@@ -91,10 +99,20 @@ public:
     CkExit();
   }
 
+  static void noMigration(void* main, double)
+  {
+    if (((Main*)main)->checkWaits) CkAbort("Pingee 0 has not migrated within 30 s\n");
+  }
+
   void migrated()
   {
     ++migrations;
     CkPrintf("Migrations done: %i\n", migrations);
+    if (checkWaits)
+    {
+      checkWaits = false;
+      check();
+    }
   }
 
   void countErrors(const int errors)
