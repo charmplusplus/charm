@@ -476,10 +476,11 @@ void CkPersistentReadyMigrateOff(CkMigratable* elt);
 // clears): the owners that arrived here at the step may destroy and be deleted
 // again, as at ResumeFromSync.
 void CkPersistentQuietStepResumed();
-// The runtime's entry methods of an array element for its regions, counters
-// and targets (ckPersistentControl, ckPersistentData), which run during a quiet
-// step (CkLocRec::invokeEntry).
-bool CkPersistentRuntimeEntry(int epIdx);
+// A delivery to array element elt during its PE's quiet step
+// (CkLocRec::invokeEntry): true for the regions' control entry
+// (ckPersistentControl), which the step's migrations need; aborts for
+// ckPersistentData, a write still in flight at the call; false otherwise.
+bool CkPersistentQuietEntry(int epIdx, const char* elt);
 // A load-balancing migration that CkPersistentBeforeMigrate let through is dropped
 // without a pack: the counts its owners asked for are let go.
 void CkPersistentMigrationDropped(CkLocRec* rec);

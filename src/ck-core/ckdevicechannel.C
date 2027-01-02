@@ -1421,8 +1421,41 @@ CkChannel::CkChannel()
   memset(&pull_ev, 0, sizeof(pull_ev));
 }
 
+// The program's promise at a quiet step (cell M147 quietCkChannel), checked in
+// error-checking builds on the calling PE.
+static void chanCheckNotQuiet(const char* call) {
+#if CMK_ERROR_CHECKING && CMK_LBDB_ON
+  const LBManager* m = LBManager::Object();
+  if (m != nullptr && m->quietStepInFlight())
+    CkAbort("%s: called on PE %d during a quiet step [combo M147]: from CkStartQuietStep until its done callback, "
+            "no object puts into, attaches to, releases, constructs or destroys a channel, an array element's "
+            "ckAboutToMigrate, pup and ckJustMigrated included (reopen and arriving in the receiver's pup are "
+            "allowed). Make the call before CkStartQuietStep, or from done on\n",
+            call, CkMyPe());
+#else
+  (void)call;
+#endif
+}
+
+// A delivery to ckDeviceChannelControl during the PE's quiet step: a sender's
+// lookup (RESOLVE) passes; an announced put was still in flight at the call.
+bool CkDeviceChannelQuietEntry(int epIdx, void* msg, const char* elt) {
+  if (epIdx != CkIndex_ArrayElement::idx_ckDeviceChannelControl_CkMessage()) return false;
+  CkDataMsg* m = (CkDataMsg*)msg;
+  CkChannelEvent ev;
+  if (m->getLength() < (int)sizeof(ev)) return true;   // CkDeviceChannelControl aborts on it
+  memcpy(&ev, m->getData(), sizeof(ev));
+  if (ev.kind == CkChannelEvent::ANNOUNCE)
+    CkAbort("CkPut: put %llu of PE %d into channel %llx of array element %s reached PE %d during a quiet step "
+            "[combo M147]: the put was still in flight at CkStartQuietStep. Call CkStartQuietStep only after "
+            "every put has landed (its receiver took the arrived event and released it)\n",
+            (unsigned long long)ev.seq, ev.sender_pe, (unsigned long long)ev.channel, elt, CkMyPe());
+  return ev.kind == CkChannelEvent::RESOLVE;
+}
+
 CkChannel::CkChannel(void* dst_, size_t capacity, CkMem kind, int device, const CkCallback& arrived_)
   : CkChannel() {
+  chanCheckNotQuiet("CkChannel (constructor)");
   if (kind != CkMem::Device) {
     CkAbort("CkChannel: only device memory (CkMem::Device) is implemented\n");
   }
@@ -1704,6 +1737,7 @@ void CkChannel::reopen(void* new_dst) {
 
 void CkChannel::destroy(const CkCallback& cb) {
   checkLive("destroy");
+  chanCheckNotQuiet("CkChannel::destroy");
   deviceChannelProgress();
   if (destroying || destroyed) {
     CkAbort("CkChannel::destroy: channel %llx is already destroyed\n", (unsigned long long)channel_id);
@@ -1988,6 +2022,7 @@ void CkChannel::pollShmCredit() {
 
 void CkChannel::release() {
   checkLive("release");
+  chanCheckNotQuiet("CkChannel::release");
   deviceChannelProgress();
   if (!have_last) {
     printHist(is_owner ? "owner" : "copy");
@@ -2202,6 +2237,7 @@ void CkChannel::packForMigration() {
 CkDeviceStatus CkChannel::put(const void* src, size_t bytes, hapiStream_t stream,
                                     const CkCallback& src_done, uint64_t tag) {
   checkLive("put (CkPut)");
+  chanCheckNotQuiet("CkPut (into a CkChannel)");
   chanCheckSenderPe(my_token, channel_id, "put (CkPut)");
   deviceChannelProgress();
   deviceChannelLateInit();
@@ -2284,6 +2320,7 @@ void CkChannel::noteHolder() {
 
 void CkChannel::attach() {
   checkLive("attach");
+  chanCheckNotQuiet("CkChannel::attach");
   chanCheckSenderPe(my_token, channel_id, "attach");
   if (channel_id == 0) CkAbort("CkChannel::attach: the channel was never constructed by its receiver\n");
   if (destroyed) {

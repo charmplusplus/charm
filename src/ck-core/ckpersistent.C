@@ -4211,9 +4211,15 @@ void CkPersistentQuietStepResumed() {
   for (auto& kv : pe().byInc) kv.second->stepArrived = false;
 }
 
-bool CkPersistentRuntimeEntry(int epIdx) {
-  return epIdx == CkIndex_ArrayElement::idx_ckPersistentControl_CkMessage() ||
-         epIdx == CkIndex_ArrayElement::idx_ckPersistentData_CkMessage();
+bool CkPersistentQuietEntry(int epIdx, const char* elt) {
+  if (epIdx == CkIndex_ArrayElement::idx_ckPersistentControl_CkMessage()) return true;
+  if (epIdx == CkIndex_ArrayElement::idx_ckPersistentData_CkMessage())
+    CkAbort("ckPersistentData: a region write by message (+region_messages) reached array element %s on PE %d "
+            "during a quiet step [combo M146]: it was still in flight at CkStartQuietStep. Call CkStartQuietStep "
+            "only after every write, signal and get has landed (each counter's round fired, each get's done "
+            "callback run)\n",
+            elt, CkMyPe());
+  return false;
 }
 
 CkPersistentStats& CkPersistentStatsHere() { return pe().stats; }

@@ -3311,17 +3311,30 @@ void CkLocRec::destroy(void) { myLocMgr->reclaim(this); }
 
 /****************************************************************************/
 
+#if CMK_ERROR_CHECKING && CMK_LBDB_ON
+// A delivery to migratable element elt during its PE's quiet step: true for the
+// runtime's own messages of the step's migrations (cells M143 quietRegions,
+// M147 quietCkChannel). A region write or channel put still in flight at the
+// call aborts with its own text.
+static bool quietStepTraffic(void* msg, int epIdx, const char* elt)
+{
+  if (CkPersistentQuietEntry(epIdx, elt)) return true;
+#  if CMK_GPU
+  if (CkDeviceChannelQuietEntry(epIdx, msg, elt)) return true;
+#  endif
+  return false;
+}
+#endif
+
 bool CkLocRec::invokeEntry(CkMigratable* obj, void* msg, int epIdx, bool doFree)
 {
   DEBS((AA "   Invoking entry %d on element %s\n" AB, epIdx, idx2str(idx)));
 #if CMK_ERROR_CHECKING && CMK_LBDB_ON
   // The program promised that no migratable element runs an entry method from
   // its CkStartQuietStep until the step's done callback. The migration
-  // constructor of an element arriving at the step is not one, and the regions'
-  // own messages of the step's migrations run (cell M143 quietRegions).
+  // constructor of an element arriving at the step is not one.
   if (lbmgr->quietStepInFlight() && epIdx != _chareTable[_entryTable[epIdx]->chareIdx]->migCtor &&
-      !CkPersistentRuntimeEntry(epIdx) &&
-      lbmgr->getLBDB()->LbObj(ldHandle)->ObjData().migratable)
+      lbmgr->getLBDB()->LbObj(ldHandle)->ObjData().migratable && !quietStepTraffic(msg, epIdx, idx2str(idx)))
     CkAbort("Entry method %s delivered to migratable array element %s on PE %d during a quiet "
             "step: from CkStartQuietStep until its done callback, the program must not send to "
             "migratable array elements\n",
