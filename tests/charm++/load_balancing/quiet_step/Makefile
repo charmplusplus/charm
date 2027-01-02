@@ -43,8 +43,8 @@ test: quiet_step
 	$(call expect_abort,,+p2,no balancer is loaded)
 	$(call expect_abort,,+p2 -refuse twice +balancer GreedyRefineCentralLB,CkStartQuietStep)
 	@$(call run, ./quiet_step +p2 -refuse deliver +balancer GreedyRefineCentralLB) > deliver.out 2>&1; rc=$$?; cat deliver.out; \
-	if ! grep -q 'skipped' deliver.out && { [ $$rc -eq 0 ] || ! grep -q 'during a quiet step' deliver.out; }; then \
-	  echo "quiet_step -refuse deliver: expected an abort naming 'during a quiet step'"; exit 1; fi; rm -f deliver.out
+	if ! grep -q 'skipped' deliver.out && { [ $$rc -eq 0 ] || ! grep -q 'delivered to migratable array element' deliver.out; }; then \
+	  echo "quiet_step -refuse deliver: expected the runtime's abort 'delivered to migratable array element'"; exit 1; fi; rm -f deliver.out
 ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./quiet_step +p3 -expect rotate +balancer RotateLB)
