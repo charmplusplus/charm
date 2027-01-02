@@ -20,13 +20,17 @@
 #include <cstring>
 
 #include "../commbench.h"
+#include "ckpersistent-impl.h"  // CkPersistentMessageMode, CkPersistentMigrationCountsHere
 
-const char *const kRegionPathName[RP_COUNT] = {"memcpy", "ipc_arena", "xpmem", "put_signal", "message"};
+const char *const kRegionPathName[RP_COUNT] = {"memcpy",     "ipc_arena", "xpmem",
+                                               "put_signal", "message",   "charm_message"};
 
 // How a put from this PE reaches a region on peerPe; see
 // contrib/reconverse/src/conv-region-shm.cpp (attachSameHost) and
-// +region_verbose.
-int regionPathIndex(int peerPe, bool alloc) {
+// +region_verbose. Under +region_messages an array element's region is
+// reached by a Charm++ message to the element (ckpersistent.C, msgKind).
+int regionPathIndex(int peerPe, bool alloc, bool arrayOwner) {
+  if (arrayOwner && CkPersistentMessageMode()) return RP_CHARM_MESSAGE;
   int node = CmiNodeOf(peerPe);
   if (node == CmiMyNode()) return RP_MEMCPY;
   if (CmiIpcReaches(node)) {
@@ -36,7 +40,9 @@ int regionPathIndex(int peerPe, bool alloc) {
   return CmiUseCopyBasedRDMA ? RP_MESSAGE : RP_PUT_SIGNAL;
 }
 
-const char *regionPathTo(int peerPe, bool alloc) { return kRegionPathName[regionPathIndex(peerPe, alloc)]; }
+const char *regionPathTo(int peerPe, bool alloc, bool arrayOwner) {
+  return kRegionPathName[regionPathIndex(peerPe, alloc, arrayOwner)];
+}
 
 namespace {
 
@@ -45,6 +51,7 @@ class RegionCase : public Case {
   CkCounter ctr;
   char *land = nullptr;  // where the peer's puts land
   int destroysPending = 0;
+  uint64_t msgSent0 = 0;  // this PE's puts sent as messages before the case
 
   bool alloc() const { return kMethods[s.method].regionAlloc; }
 
@@ -67,7 +74,8 @@ class RegionCase : public Case {
     }
     ctr = CkCounter(1, s.link->regionActionCallback(), CkCounter::AutoRearm);
     s.link->sendTarget(s.link->peerTarget(reg, ctr));
-    s.regionPath = regionPathTo(s.peerPe, alloc());
+    s.regionPath = regionPathTo(s.peerPe, alloc(), s.link->arrayOwner());
+    msgSent0 = CkPersistentMigrationCountsHere().msgSent;
     s.auxNote = std::string("\"region_path\":\"") + s.regionPath + '"';
   }
 
@@ -85,6 +93,13 @@ class RegionCase : public Case {
 
   void onDestroyed() override {
     if (--destroysPending > 0) return;
+    // the path taken: every put by message under +region_messages, none otherwise
+    const uint64_t byMsg = CkPersistentMigrationCountsHere().msgSent - msgSent0;
+    s.auxNote += ",\"region_msgs_sent\":" + std::to_string(byMsg);
+    const uint64_t want = !strcmp(s.regionPath, "charm_message") ? (uint64_t)s.pings : 0;
+    if (byMsg != want)
+      s.error += std::string(s.error.empty() ? "" : "; ") + std::to_string(byMsg) + " of " +
+                 std::to_string(s.pings) + " puts went as messages on path " + s.regionPath;
     reg = CkRegion();
     ctr = CkCounter();
     s.finishEnd();  // deletes this case: nothing may follow

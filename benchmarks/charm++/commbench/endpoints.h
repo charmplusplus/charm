@@ -86,6 +86,7 @@ class ArrayEP : public EP<CBase_ArrayEP, CProxyElement_ArrayEP, CkIndex_ArrayEP,
  public:
   ArrayEP() {}
   ArrayEP(CkMigrateMessage *m) : EP(m) {}
+  bool arrayOwner() const override { return true; }
 };
 
 class HandlerEP

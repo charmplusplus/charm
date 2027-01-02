@@ -377,6 +377,7 @@ RtCopies regionCopies(const char *path) {
   if (!path) return {-1, "?"};
   if (!strcmp(path, "put_signal")) return {0, "rdma"};
   if (!strcmp(path, "message")) return {-1, "copy_based_rdma"};
+  if (!strcmp(path, "charm_message")) return {-1, "charm_message"};
   return {1, path};  // memcpy, ipc_arena, xpmem: one copy by the origin
 }
 

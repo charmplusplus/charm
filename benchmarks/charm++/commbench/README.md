@@ -74,7 +74,12 @@ nodegroup cannot be a region origin, so nodegroup cases are skip records.
 `aux.region_path` names how a put reaches the peer: `memcpy` (same process),
 `ipc_arena` (`region.alloc` to a peer reached by `+ipc`), `xpmem` (`region`
 to such a peer under `+ipcmode xpmem`), `put_signal` (a network put that also
-updates the counter), or `message` (copy-based RDMA).
+updates the counter), `message` (copy-based RDMA), or `charm_message` (the
+`array` entity under `+region_messages`: each put is a Charm++ message to the
+owner element, whatever the placement; the other entities stay direct).
+`aux.region_msgs_sent` counts the side's puts that went as messages; a sample
+whose count is not every put on the `charm_message` path, or 0 on the others,
+fails validation. The runtime copy estimate is `null` on `charm_message`.
 
 The `handler` entity runs Converse-level methods; setup arrives through a
 group, the timed traffic uses Converse handlers only:
@@ -269,6 +274,11 @@ in which any item fails validation writes a skip record for it and exits
 with status 1. The metric
 is `round_us`: the largest over elements of the time from the element's start
 of the timed rounds to the end of its last round, divided by `iters`.
+`aux.setup_us` is the time on PE 0 from the setup broadcast to the reduction
+that ends the target exchange (for `region` and `region.alloc`: the regions
+and counters made, every target sent and received), and `aux.teardown_us`
+from the teardown broadcast to the reduction after every destroy callback;
+`marshal` gives the broadcast and reduction alone.
 `aux` records the elements, partners, grid, `bytes_per_element_round`
 (K x size), the partner pairs by locality class, for `region` and
 `region.alloc` the partner pairs by the path their puts take (`region_path`,
