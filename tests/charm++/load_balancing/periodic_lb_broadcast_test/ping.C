@@ -14,6 +14,17 @@
 // iteration, and that for each iteration, the std::unordered_multiset contains
 // one entry for each Pinger.
 
+// Main counts the Pingee's migrations (each ckJustMigrated contributes to
+// Main::migrated) and sends its count with the check broadcast. The balancer
+// keeps running until the exit, so the Pingee can migrate after Main sent the
+// check, and the reduction of an earlier migration can still be on its way to
+// Main: Main's count is at most the Pingee's. RotateLB migrates each object to
+// the next PE at every step, so the Pingee's PE follows from its count. With
+// more than one PE, Main holds the check until the Pingee's first migration
+// and aborts if none comes within 30 s. Each failed check
+// adds to the countErrors reduction, so a production build, where CkAssert
+// does nothing, checks the same.
+
 #include "ping.decl.h"
 
 #include <chrono>
@@ -45,6 +56,8 @@ class Main : public CBase_Main
 {
 private:
   int migrations{0};
+  bool errorsCounted{false};
+  bool checkWaits{false};  // with several PEs the check waits for a migration
 
 public:
   Main(CkArgMsg* msg)
@@ -65,6 +78,12 @@ public:
 
   void check()
   {
+    if (CkNumPes() > 1 && migrations == 0)
+    {
+      checkWaits = true;  // the balancer's timer keeps running; migrated() resumes
+      CcdCallFnAfter(noMigration, this, 30000);
+      return;
+    }
     CkPrintf("Main is in phase check\n");
     pingeesProxy.check(migrations);
     CkStartQD(CkCallback(CkIndex_Main::exit(), mainProxy));
@@ -73,17 +92,32 @@ public:
   void exit()
   {
     CkPrintf("Main is in phase exit\n");
+    if (!errorsCounted)
+    {
+      CkAbort("Quiescence before the Pingees' error count arrived\n");
+    }
     CkExit();
+  }
+
+  static void noMigration(void* main, double)
+  {
+    if (((Main*)main)->checkWaits) CkAbort("Pingee 0 has not migrated within 30 s\n");
   }
 
   void migrated()
   {
     ++migrations;
     CkPrintf("Migrations done: %i\n", migrations);
+    if (checkWaits)
+    {
+      checkWaits = false;
+      check();
+    }
   }
 
   void countErrors(const int errors)
   {
+    errorsCounted = true;
     if (errors > 0)
     {
       CkPrintf("Errors: %i\n", errors);
@@ -129,14 +163,36 @@ public:
 
   void check(const int migrationsRecordedByMain)
   {
-    CkAssert(migrations == migrationsRecordedByMain);
-    // RotateLB should increase proc at each migration
-    CkAssert(CkMyPe() == ((initialProc + migrations) % CkNumPes()));
-
     int errors = 0;
+    // Main's count lags by the migrations whose reductions had not reached
+    // Main when it sent the check.
+    if (migrationsRecordedByMain > migrations)
+    {
+      ++errors;
+      CkPrintf("Pingee %i migrated %i times, but Main recorded %i\n", thisIndex,
+               migrations, migrationsRecordedByMain);
+    }
+    // RotateLB migrates the Pingee to the next PE at every step.
+    if (CkMyPe() != (initialProc + migrations) % CkNumPes())
+    {
+      ++errors;
+      CkPrintf("Pingee %i is on PE %i after %i migrations from PE %i\n", thisIndex,
+               CkMyPe(), migrations, initialProc);
+    }
+    if (CkNumPes() > 1 && migrations == 0)
+    {
+      ++errors;
+      CkPrintf("Pingee %i has not migrated\n", thisIndex);
+    }
+
     for (int i = 1; i <= NUMBER_OF_ITERATIONS; ++i)
     {
-      CkAssert(pings.count(i) == 1);
+      if (pings.count(i) != 1)
+      {
+        errors += NUM_PINGERS;
+        CkPrintf("Pingee %i received no ping on iteration %i\n", thisIndex, i);
+        continue;
+      }
       for (int p = 0; p < NUM_PINGERS; ++p)
       {
         if (pings.at(i).count(p) != 1)
